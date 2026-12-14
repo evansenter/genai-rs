@@ -203,6 +203,7 @@ for want in "$BASE/old/spec.json (served from $BASE/drifted/spec.json) has drift
     "<!-- spec-watch: "; do
     logged "$want" || fail "the issue lacks: $want"$'\n'"$(cat "$WORK/gh.log")"
 done
+logged "'--spec" && fail "the refresh command is garbled after the quoted URL"
 logged "$BASE/same/spec.json" && fail "the issue names the matching URL"
 [ "$(calls "edit 7")" = 0 ] || fail "edited the bindings sweep's issue"
 

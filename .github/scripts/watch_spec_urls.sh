@@ -179,12 +179,16 @@ print("\t".join([snapshot["source"], snapshot["fetched"], snapshot.get("version"
         echo '</details>'
         echo
     } >>"$work/findings.md"
-    flag=""
+    flag="--spec-<version>"
+    source_flag="--spec-<version>-source"
     case "$api_version" in
-        v1beta | v1) flag="--spec-$api_version" ;;
+        v1beta | v1)
+            flag="--spec-$api_version"
+            source_flag="--spec-$api_version-source"
+            ;;
     esac
     refresh+=("curl -fsSL -o spec-$n.json '$url'"
-        ".github/scripts/refresh_api_snapshot.sh ${flag:-"--spec-<version>"} spec-$n.json ${flag:+$flag-source '$url'}${flag:- --spec-<version>-source '$url'}")
+        ".github/scripts/refresh_api_snapshot.sh $flag spec-$n.json $source_flag '$url'")
 done
 
 # `--state all`: a closed issue reopens rather than a duplicate being filed.
