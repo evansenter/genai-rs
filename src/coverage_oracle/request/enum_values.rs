@@ -21,7 +21,11 @@ use super::cases;
 
 /// Values of a request-only enumeration the crate never sends, each with
 /// its reason, as `Enumeration=value`.
-pub(in crate::coverage_oracle) const NOT_SENT_VALUES: &[Allowed] = &[];
+pub(in crate::coverage_oracle) const NOT_SENT_VALUES: &[Allowed] = &[(
+    "interactions.ModelInteractionCacheControlEnum=off",
+    "Cache control, new in the 3.9.0 baseline: not sent until it is \
+     modeled.",
+)];
 
 /// The enumerations `classes` reach, by the name
 /// [`Surface::reachable_literals`] gives each, with their values.

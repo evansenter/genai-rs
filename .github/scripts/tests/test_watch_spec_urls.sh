@@ -199,7 +199,7 @@ expect_rc "drift, no issue" 0
 logged "--title $TITLE --label api-sweep" || fail "the issue lacks its title or label: $(cat "$WORK/gh.log")"
 for want in "$BASE/old/spec.json (served from $BASE/drifted/spec.json) has drifted" \
     '+    "size_bytes": {' \
-    "refresh_api_snapshot.sh --spec-v1beta spec-2.json --spec-source '$BASE/old/spec.json'" \
+    "refresh_api_snapshot.sh --spec-v1beta spec-2.json --spec-v1beta-source '$BASE/old/spec.json'" \
     "<!-- spec-watch: "; do
     logged "$want" || fail "the issue lacks: $want"$'\n'"$(cat "$WORK/gh.log")"
 done

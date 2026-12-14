@@ -799,6 +799,46 @@ const ENDPOINTS_WITHOUT_A_VERB: &[(&str, &str)] = &[
          docs/INTERACTIONS_API_GAP.md \"Resource residue\").",
     ),
     (
+        "DELETE /{}/agents/templates/{}",
+        "New in the 3.9.0 baseline (agent templates): no verb calls it yet; enumerated \
+         debt until modeled.",
+    ),
+    (
+        "DELETE /{}/interactions/{}/auth_tokens/{}",
+        "New in the 3.9.0 baseline (interaction auth tokens): no verb calls it yet; enumerated \
+         debt until modeled.",
+    ),
+    (
+        "GET /{}/agents/templates",
+        "New in the 3.9.0 baseline (agent templates): no verb calls it yet; enumerated \
+         debt until modeled.",
+    ),
+    (
+        "GET /{}/agents/templates/{}",
+        "New in the 3.9.0 baseline (agent templates): no verb calls it yet; enumerated \
+         debt until modeled.",
+    ),
+    (
+        "PATCH /{}/agents/templates/{}",
+        "New in the 3.9.0 baseline (agent templates): no verb calls it yet; enumerated \
+         debt until modeled.",
+    ),
+    (
+        "PATCH /{}/agents/{}",
+        "New in the 3.9.0 baseline (agent update): no verb calls it yet; enumerated \
+         debt until modeled.",
+    ),
+    (
+        "POST /{}/agents/templates",
+        "New in the 3.9.0 baseline (agent templates): no verb calls it yet; enumerated \
+         debt until modeled.",
+    ),
+    (
+        "POST /{}/interactions/{}/auth_tokens",
+        "New in the 3.9.0 baseline (interaction auth tokens): no verb calls it yet; enumerated \
+         debt until modeled.",
+    ),
+    (
         "POST /{}/interactions",
         "Sent by `client.interaction()...create()` / `create_stream()` \
          (`InteractionBuilder`, not a handle), which every interaction test calls.",
