@@ -23,7 +23,7 @@ make_tree() {
     mkdir -p "$root/types/interactions" "$root/models" "$root/_hooks"
     cat >"$root/types/interactions/videocontent.py" <<EOF
 from .. import BaseModel
-from typing import Literal, Optional, Union
+from typing import ClassVar, FrozenSet, Literal, Optional, Union
 
 Mime = Union[Literal["video/webm", "video/mp4"], str]
 
@@ -93,6 +93,33 @@ fi
 if ! grep -qx 'revision 2026-05-20' <<<"$dump_a"; then
     fail "revision line missing"
 fi
+
+# google-genai 3.7.0 widened a bytes field to bytearray/memoryview and
+# 3.9.0 added ClassVar _sensitive_fields: the first two dump as bytes, the
+# ClassVar is class-level SDK state and dumps nowhere. Either crashing is
+# the #596 sweep outage.
+make_tree "$work/bytes" '    uri: Optional[str] = None
+    data: Optional[bytearray] = None
+    view: Optional[memoryview] = None
+    _sensitive_fields: ClassVar[FrozenSet[str]] = frozenset()' '/{api_version}/interactions/{id}'
+dump_bytes=$(python3 "$DUMP" "$work/bytes")
+if grep -q '_sensitive_fields' <<<"$dump_bytes"; then
+    fail "a ClassVar field was dumped as wire surface"
+fi
+json_bytes=$(python3 "$DUMP" --json "$work/bytes")
+checks=$(python3 -c '
+import json, sys
+fields = json.loads(sys.stdin.read())["classes"]["interactions.VideoContent"]["fields"]
+ok = [
+    set(fields) == {"uri", "data", "view"},
+    fields["data"]["type"] == {"kind": "bytes"},
+    fields["view"]["type"] == {"kind": "bytes"},
+]
+print(" ".join("ok" if x else f"fail{i}" for i, x in enumerate(ok)))
+' <<<"$json_bytes")
+case "$checks" in
+    *fail*) fail "bytearray/memoryview/ClassVar handling wrong: $checks" ;;
+esac
 
 # A new query parameter is surface: one added line.
 make_tree "$work/q" '    uri: Optional[str] = None' '/{api_version}/interactions/{id}'
