@@ -25,14 +25,20 @@ tracker() {
 > |-------|-------|
 > | **Last swept against** | \`google-genai\` **$1** |
 > | **Swept on** | 2026-11-01 |
+
+The committed snapshots were fetched on 2026-11-01.
 MD
 }
+
+mkdir -p "$WORK/snapshots"
+printf '{"fetched": "2026-11-01"}\n' > "$WORK/snapshots/openapi-v1beta.json"
+printf '{"fetched": "2026-11-01"}\n' > "$WORK/snapshots/openapi-v1.json"
 
 run_check() {
   local baseline="$1" tracker_file="$2"
   printf '%s\n' "$baseline" > "$WORK/baseline"
   rc=0
-  out=$(BASELINE_FILE="$WORK/baseline" TRACKER="$tracker_file" bash "$SCRIPT" 2>&1) || rc=$?
+  out=$(BASELINE_FILE="$WORK/baseline" TRACKER="$tracker_file" SNAPSHOT_DIR="$WORK/snapshots" bash "$SCRIPT" 2>&1) || rc=$?
 }
 
 expect() {
@@ -76,6 +82,16 @@ expect "an empty baseline fails" 1 "is empty"
 rc=0
 out=$(BASELINE_FILE="$WORK/baseline" TRACKER="$WORK/missing.md" bash "$SCRIPT" 2>&1) || rc=$?
 expect "a missing tracker is named" 1 "$WORK/missing.md not found"
+
+# One snapshot's fetched moved without the tracker: that fails (#576), as
+# does a tracker whose fetched sentence is gone.
+printf '{"fetched": "2026-11-20"}\n' > "$WORK/snapshots/openapi-v1.json"
+run_check 2.34.0 "$WORK/agree.md"
+expect "a snapshot fetched after the tracker date fails" 1 "records 2026-11-20"
+printf '{"fetched": "2026-11-01"}\n' > "$WORK/snapshots/openapi-v1.json"
+sed 's/committed snapshots were fetched on/committed snapshots date from/' "$WORK/agree.md" > "$WORK/nodate.md"
+run_check 2.34.0 "$WORK/nodate.md"
+expect "a tracker without the fetched sentence fails" 1 "moved or changed shape"
 
 # The real tree, from the repo root: the defaults still point at it.
 rc=0
