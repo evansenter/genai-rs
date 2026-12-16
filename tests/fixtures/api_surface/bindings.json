@@ -1,5 +1,5 @@
 {
-  "sdk_version": "3.9.0",
+  "sdk_version": "3.10.0",
   "api_revision": "2026-05-20",
   "endpoints": {
     "DELETE /{}/agents/templates/{}": {"query": []},
@@ -141,8 +141,6 @@
     "interactions.ImageResponseFormatImageSize": {"kind": "literal", "open": true, "values": ["1K", "2K", "4K", "512", "8K"]},
     "interactions.ImageResponseFormatMimeType": {"kind": "literal", "open": true, "values": ["image/jpeg", "image/png"]},
     "interactions.InteractionAgentConfig": {"arms": [{"kind": "ref", "name": "interactions.AntigravityAgentConfig"}, {"kind": "ref", "name": "interactions.CodeMenderAgentConfig"}, {"kind": "ref", "name": "interactions.DeepResearchAgentConfig"}, {"kind": "ref", "name": "interactions.DynamicAgentConfig"}], "kind": "union"},
-    "interactions.InteractionCacheControl": {"arms": [{"kind": "ref", "name": "interactions.InteractionCacheControlEnum"}, {"kind": "ref", "name": "interactions.RequestCacheControl"}], "kind": "union"},
-    "interactions.InteractionCacheControlEnum": {"kind": "literal", "open": true, "values": ["off"]},
     "interactions.InteractionEnvironment": {"arms": [{"kind": "ref", "name": "interactions.Environment"}, {"kind": "str"}], "kind": "union"},
     "interactions.InteractionResponseFormat": {"arms": [{"item": {"kind": "ref", "name": "interactions.ResponseFormat"}, "kind": "list"}, {"kind": "ref", "name": "interactions.ResponseFormat"}], "kind": "union"},
     "interactions.InteractionSSEEvent": {"arms": [{"kind": "ref", "name": "interactions.ErrorEvent"}, {"kind": "ref", "name": "interactions.InteractionCompletedEvent"}, {"kind": "ref", "name": "interactions.InteractionCreatedEvent"}, {"kind": "ref", "name": "interactions.InteractionStatusUpdate"}, {"kind": "ref", "name": "interactions.StepDelta"}, {"kind": "ref", "name": "interactions.StepStart"}, {"kind": "ref", "name": "interactions.StepStop"}], "kind": "union"},
@@ -156,7 +154,7 @@
     "interactions.MediaResolution": {"kind": "literal", "open": true, "values": ["high", "low", "medium", "ultra_high"]},
     "interactions.Method": {"kind": "literal", "open": true, "values": ["probability", "severity"]},
     "interactions.Mode": {"kind": "literal", "open": true, "values": ["scan", "verify"]},
-    "interactions.Model": {"kind": "literal", "open": true, "values": ["gemini-2.5-flash", "gemini-2.5-flash-image", "gemini-2.5-flash-lite", "gemini-2.5-pro", "gemini-3-flash-preview", "gemini-3-pro-image", "gemini-3.1-flash-image", "gemini-3.1-flash-lite", "gemini-3.1-flash-lite-image", "gemini-3.1-flash-tts-preview", "gemini-3.1-pro-preview", "gemini-3.1-pro-preview-customtools", "gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.5-transcribe", "gemini-3.6-flash", "gemini-3.7-flash", "gemini-3.8-flash", "gemini-3.8-flash-lite-tts", "gemini-3.8-flash-tts", "gemini-4-argon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-neon", "gemini-flash-latest", "gemini-flash-lite-latest", "gemini-nano-banana-2.1", "gemini-nano-banana-3", "gemini-omni-1.1-flash", "gemini-omni-1.2-flash", "gemini-omni-flash-preview", "gemini-pro-latest", "gemini-robotics-er-1.6-preview", "gemini-robotics-er-2-preview", "gemma-4-26b-a4b-it", "gemma-4-31b-it", "lyria-3-clip-preview", "lyria-3-pro-preview", "lyria-3.5", "nano-banana-pro-preview"]},
+    "interactions.Model": {"kind": "literal", "open": true, "values": ["gemini-2.5-flash", "gemini-2.5-flash-image", "gemini-2.5-flash-lite", "gemini-2.5-pro", "gemini-3-flash-preview", "gemini-3-pro-image", "gemini-3.1-flash-image", "gemini-3.1-flash-lite", "gemini-3.1-flash-lite-image", "gemini-3.1-flash-tts-preview", "gemini-3.1-pro-preview", "gemini-3.1-pro-preview-customtools", "gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.5-transcribe", "gemini-3.6-flash", "gemini-3.7-flash", "gemini-3.8-flash", "gemini-3.8-flash-lite-tts", "gemini-3.8-flash-tts", "gemini-4-argon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-neon", "gemini-flash-latest", "gemini-flash-lite-latest", "gemini-nano-banana-2.1", "gemini-nano-banana-3", "gemini-omni-1.1-flash", "gemini-omni-1.2-flash", "gemini-omni-flash-preview", "gemini-pro-latest", "gemini-robotics-er-1.6-preview", "gemini-robotics-er-2-preview", "gemma-4-26b-a4b-it", "gemma-4-31b-it", "lyria-3-clip-preview", "lyria-3-pro-preview", "lyria-3.5", "lyria-4", "nano-banana-pro-preview"]},
     "interactions.ModelInteractionCacheControlEnum": {"kind": "literal", "open": false, "values": ["off"]},
     "interactions.Network": {"arms": [{"kind": "ref", "name": "interactions.EnvironmentNetworkEgressAllowlist"}, {"kind": "ref", "name": "interactions.NetworkEnum"}], "kind": "union"},
     "interactions.NetworkEnum": {"kind": "literal", "open": true, "values": ["disabled"]},
@@ -878,7 +876,6 @@
     "interactions.Interaction": {"file": "_gaos/types/interactions/interaction.py", "open": false, "fields": {
       "agent": {"deprecated": false, "required": false, "type": {"kind": "ref", "name": "interactions.AgentOption"}},
       "agent_config": {"deprecated": false, "required": false, "type": {"kind": "ref", "name": "interactions.InteractionAgentConfig"}},
-      "cache_control": {"deprecated": false, "required": false, "type": {"kind": "ref", "name": "interactions.InteractionCacheControl"}},
       "cached_content": {"deprecated": true, "required": false, "type": {"kind": "str"}},
       "continuation_ids": {"deprecated": false, "required": false, "type": {"item": {"kind": "str"}, "kind": "list"}},
       "continuation_token": {"deprecated": false, "required": false, "type": {"kind": "str"}},

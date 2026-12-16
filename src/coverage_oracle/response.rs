@@ -175,7 +175,6 @@ pub(super) const GAPS: &[Allowed] = &[
     ("interactions.ImageResponseFormat.background", GAP_FIELD),
     ("ImageResponseFormat.background", GAP_FIELD),
     ("interactions.ImageResponseFormat.gcs_uri", GAP_FIELD),
-    ("interactions.Interaction.cache_control", GAP_FIELD),
     ("Interaction.cache_control", GAP_FIELD),
     ("interactions.MCPServer.defer_loading", GAP_FIELD),
     ("interactions.SpeakerConfig.text_normalization", GAP_FIELD),

@@ -4,7 +4,7 @@
 >
 > | | |
 > |---|---|
-> | **Last swept against** | `google-genai` **3.9.0** |
+> | **Last swept against** | `google-genai` **3.10.0** |
 > | **Sweep date** | **2026-12-13** |
 > | **Baseline in CI** | `.github/last-swept-sdk-version` |
 >
