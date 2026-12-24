@@ -660,10 +660,8 @@ fn wheel_with_a_dead_port(version: &str) -> (tempfile::TempDir, PathBuf) {
 
 /// Each gate 0.1.23 lets a subagent past, as the words the refusal names it
 /// by and a function that sets it.
-#[cfg(unix)]
 type Gate = (&'static str, fn(AgentBuilder) -> AgentBuilder);
 
-#[cfg(unix)]
 const GATES: [Gate; 4] = [
     ("pre-tool hook", |b| {
         b.on_pre_tool(|_| PreToolDecision::Allow)
@@ -676,7 +674,6 @@ const GATES: [Gate; 4] = [
 ];
 
 /// An agent offering subagents, with a policy that refuses nothing.
-#[cfg(unix)]
 fn subagent_agent(harness: &std::path::Path) -> AgentBuilder {
     AntigravityAgent::builder()
         .with_harness_path(harness)
@@ -730,5 +727,68 @@ async fn test_spawn_refuses_an_old_harness_only_for_subagents_beside_a_gate() {
             matches!(err, AntigravityError::InitFailed { .. }),
             "{case}: {err:?}"
         );
+    }
+}
+
+#[test]
+fn test_an_old_harness_is_refused_by_the_gates_it_skips() {
+    let refusal = |builder: AgentBuilder, version| {
+        builder
+            .refuse_subagents_an_old_harness_lets_loose(version)
+            .err()
+            .map(|e| e.to_string())
+    };
+    let path = std::path::Path::new("localharness");
+    let every_gate = || {
+        GATES
+            .into_iter()
+            .fold(subagent_agent(path), |b, (_, apply)| apply(b))
+    };
+    let message = refusal(every_gate(), Some("0.1.23")).expect("refused");
+    for (gate, _) in GATES {
+        assert!(message.contains(gate), "{gate}: {message}");
+    }
+    assert!(
+        message.contains(&format!(
+            "google-antigravity=={}",
+            crate::antigravity::SUPPORTED_HARNESS_VERSION
+        )),
+        "{message}"
+    );
+    assert_eq!(refusal(every_gate(), Some("0.1.24")), None);
+    assert_eq!(refusal(every_gate(), None), None);
+
+    // Neither is a gate 0.1.23 skips: an allow rule refuses nothing, and the
+    // agent's sandbox held for its subagents there too.
+    let allowed = subagent_agent(path)
+        .add_policy(policy::allow("view_file"))
+        .with_capabilities(
+            Capabilities::read_only()
+                .enable(BuiltinTool::InvokeSubagent)
+                .enable(BuiltinTool::RunCommand)
+                .with_run_command(crate::antigravity::RunCommandOptions::new().with_sandbox(true)),
+        );
+    assert!(allowed.sandboxes_commands());
+    assert_eq!(refusal(allowed, Some("0.1.23")), None);
+}
+
+#[test]
+fn test_only_a_release_known_to_be_older_lets_subagents_loose() {
+    use super::validate::lets_subagents_loose;
+    for old in ["0.1.23", "0.1.9", "0.0.99", "0.1.23.post1", "0.1.23rc1"] {
+        assert!(lets_subagents_loose(old), "{old}");
+    }
+    // A 0.1.24 pre-release counts as 0.1.24.
+    for other in [
+        "0.1.24",
+        "0.1.24rc1",
+        "0.1.100",
+        "0.2.0",
+        "1.0.0",
+        "0.1",
+        "0.1.x",
+        "",
+    ] {
+        assert!(!lets_subagents_loose(other), "{other}");
     }
 }

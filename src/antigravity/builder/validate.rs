@@ -19,12 +19,21 @@ fn config(message: impl Into<String>) -> AntigravityError {
 /// gates (D-078).
 const SUBAGENTS_GATED_SINCE: [u64; 3] = [0, 1, 24];
 
-/// Whether `version` is a release before [`SUBAGENTS_GATED_SINCE`]. False
-/// for a version that is not three dotted numbers, which says nothing
-/// either way.
-fn lets_subagents_loose(version: &str) -> bool {
-    let parts: Option<Vec<u64>> = version.split('.').map(|part| part.parse().ok()).collect();
-    parts.is_some_and(|parts| parts.len() == 3 && parts[..] < SUBAGENTS_GATED_SINCE[..])
+/// Whether `version` is known to come before [`SUBAGENTS_GATED_SINCE`],
+/// going by its leading `X.Y.Z`: a suffix (`0.1.23.post1`, `0.1.23rc1`)
+/// does not change the line it belongs to. False for a version that does not
+/// start with three dotted numbers, which says nothing either way.
+pub(super) fn lets_subagents_loose(version: &str) -> bool {
+    let mut parts = version.splitn(3, '.');
+    let mut next = || {
+        let part = parts.next()?;
+        let digits = part.find(|c: char| !c.is_ascii_digit());
+        part[..digits.unwrap_or(part.len())].parse::<u64>().ok()
+    };
+    let (Some(major), Some(minor), Some(patch)) = (next(), next(), next()) else {
+        return false;
+    };
+    [major, minor, patch] < SUBAGENTS_GATED_SINCE
 }
 
 impl AgentBuilder {
@@ -346,27 +355,4 @@ pub(super) fn overlapping_mcp_servers<'a>(
                 .map(move |long| (short, long))
         })
         .collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::lets_subagents_loose;
-
-    #[test]
-    fn only_a_release_known_to_be_older_lets_subagents_loose() {
-        for old in ["0.1.23", "0.1.9", "0.0.99"] {
-            assert!(lets_subagents_loose(old), "{old}");
-        }
-        for other in [
-            "0.1.24",
-            "0.1.100",
-            "0.2.0",
-            "1.0.0",
-            "0.1.24rc1",
-            "0.1",
-            "",
-        ] {
-            assert!(!lets_subagents_loose(other), "{other}");
-        }
-    }
 }
