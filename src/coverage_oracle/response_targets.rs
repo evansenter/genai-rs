@@ -234,11 +234,10 @@ pub(super) fn targets() -> Vec<Target> {
             Some("ListVoicesResponse"),
             probe::<VoiceListResponse>,
         ),
-        // The published specs do not list the decisions resource yet.
         t(
             "CreateDecisionResponse",
             Some("decisions.CreateDecisionResponse"),
-            None,
+            Some("CreateDecisionResponse"),
             probe::<CreateDecisionResponse>,
         ),
         t(

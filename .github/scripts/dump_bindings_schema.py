@@ -105,6 +105,14 @@ def split_top(text):
     return parts
 
 
+def is_classvar(node):
+    """A `ClassVar[...]` annotation: class-level SDK state (3.9.0's
+    `_sensitive_fields`), not a wire field, so no dump line and no oracle
+    field. Reversible: drop this filter to snapshot them."""
+    node, _, _ = unwrap(node)
+    return ast.unparse(node).split("[")[0].split(".")[-1] == "ClassVar"
+
+
 def is_model(cls):
     return any(ast.unparse(b).split(".")[-1] == "BaseModel" for b in cls.bases)
 
@@ -116,7 +124,11 @@ def dump_types(root, out):
         for stmt in tree.body:
             if isinstance(stmt, ast.ClassDef) and is_model(stmt):
                 for item in stmt.body:
-                    if isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name):
+                    if (
+                        isinstance(item, ast.AnnAssign)
+                        and isinstance(item.target, ast.Name)
+                        and not is_classvar(item.annotation)
+                    ):
                         _, alias, deprecated = unwrap(item.annotation)
                         wire = alias or item.target.id
                         flags = (" required" if item.value is None else "") + (
@@ -577,6 +589,9 @@ SCALARS = {
     "float": {"kind": "float"},
     "bool": {"kind": "bool"},
     "bytes": {"kind": "bytes"},
+    # 3.7.0 widened Base64FileInput to these; on the wire, bytes.
+    "bytearray": {"kind": "bytes"},
+    "memoryview": {"kind": "bytes"},
     "Any": {"kind": "any"},
     "object": {"kind": "any"},
     "datetime": {"kind": "datetime"},
@@ -808,7 +823,9 @@ class Resolver:
         out += [
             item
             for item in cls.body
-            if isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name)
+            if isinstance(item, ast.AnnAssign)
+            and isinstance(item.target, ast.Name)
+            and not is_classvar(item.annotation)
         ]
         return out
 

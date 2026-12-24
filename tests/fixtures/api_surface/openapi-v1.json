@@ -1,11 +1,18 @@
 {
  "endpoints": [
   "DELETE /{api_version}/interactions/{id}",
+  "DELETE /{api_version}/webhooks/{id}",
   "GET /{api_version}/interactions/{id}",
+  "GET /{api_version}/webhooks",
+  "GET /{api_version}/webhooks/{id}",
+  "PATCH /{api_version}/webhooks/{id}",
   "POST /{api_version}/interactions",
-  "POST /{api_version}/interactions/{id}/cancel"
+  "POST /{api_version}/interactions/{id}/cancel",
+  "POST /{api_version}/webhooks",
+  "POST /{api_version}/webhooks/{id}:ping",
+  "POST /{api_version}/webhooks/{id}:rotateSigningSecret"
  ],
- "fetched": "2026-11-14",
+ "fetched": "2026-12-13",
  "operations": {
   "DELETE /{api_version}/interactions/{id}": {
    "header": {},
@@ -61,6 +68,33 @@
         "error"
        ],
        "type": "object"
+      }
+     }
+    }
+   }
+  },
+  "DELETE /{api_version}/webhooks/{id}": {
+   "header": {},
+   "path": {
+    "api_version": {
+     "required": true,
+     "schema": {
+      "type": "string"
+     }
+    },
+    "id": {
+     "required": true,
+     "schema": {
+      "type": "string"
+     }
+    }
+   },
+   "query": {},
+   "responses": {
+    "default": {
+     "content": {
+      "application/json": {
+       "$ref": "#/components/schemas/Empty"
       }
      }
     }
@@ -140,6 +174,103 @@
         "error"
        ],
        "type": "object"
+      }
+     }
+    }
+   }
+  },
+  "GET /{api_version}/webhooks": {
+   "header": {},
+   "path": {
+    "api_version": {
+     "required": true,
+     "schema": {
+      "type": "string"
+     }
+    }
+   },
+   "query": {
+    "page_size": {
+     "required": false,
+     "schema": {
+      "format": "int32",
+      "type": "integer"
+     }
+    },
+    "page_token": {
+     "required": false,
+     "schema": {
+      "type": "string"
+     }
+    }
+   },
+   "responses": {
+    "default": {
+     "content": {
+      "application/json": {
+       "$ref": "#/components/schemas/ListWebhooksResponse"
+      }
+     }
+    }
+   }
+  },
+  "GET /{api_version}/webhooks/{id}": {
+   "header": {},
+   "path": {
+    "api_version": {
+     "required": true,
+     "schema": {
+      "type": "string"
+     }
+    },
+    "id": {
+     "required": true,
+     "schema": {
+      "type": "string"
+     }
+    }
+   },
+   "query": {},
+   "responses": {
+    "default": {
+     "content": {
+      "application/json": {
+       "$ref": "#/components/schemas/Webhook"
+      }
+     }
+    }
+   }
+  },
+  "PATCH /{api_version}/webhooks/{id}": {
+   "body": {
+    "content": {
+     "application/json": {
+      "$ref": "#/components/schemas/UpdateWebhookRequest"
+     }
+    },
+    "required": true
+   },
+   "header": {},
+   "path": {
+    "api_version": {
+     "required": true,
+     "schema": {
+      "type": "string"
+     }
+    },
+    "id": {
+     "required": true,
+     "schema": {
+      "type": "string"
+     }
+    }
+   },
+   "query": {},
+   "responses": {
+    "default": {
+     "content": {
+      "application/json": {
+       "$ref": "#/components/schemas/Webhook"
       }
      }
     }
@@ -275,6 +406,96 @@
      }
     }
    }
+  },
+  "POST /{api_version}/webhooks": {
+   "body": {
+    "content": {
+     "application/json": {
+      "$ref": "#/components/schemas/CreateWebhookRequest"
+     }
+    },
+    "required": true
+   },
+   "header": {},
+   "path": {
+    "api_version": {
+     "required": true,
+     "schema": {
+      "type": "string"
+     }
+    }
+   },
+   "query": {
+    "webhook_id": {
+     "required": false,
+     "schema": {
+      "type": "string"
+     }
+    }
+   },
+   "responses": {
+    "default": {
+     "content": {
+      "application/json": {
+       "$ref": "#/components/schemas/Webhook"
+      }
+     }
+    }
+   }
+  },
+  "POST /{api_version}/webhooks/{id}:ping": {
+   "header": {},
+   "path": {
+    "api_version": {
+     "required": true,
+     "schema": {
+      "type": "string"
+     }
+    },
+    "id": {
+     "required": true,
+     "schema": {
+      "type": "string"
+     }
+    }
+   },
+   "query": {},
+   "responses": {
+    "default": {
+     "content": {
+      "application/json": {
+       "$ref": "#/components/schemas/PingWebhookResponse"
+      }
+     }
+    }
+   }
+  },
+  "POST /{api_version}/webhooks/{id}:rotateSigningSecret": {
+   "header": {},
+   "path": {
+    "api_version": {
+     "required": true,
+     "schema": {
+      "type": "string"
+     }
+    },
+    "id": {
+     "required": true,
+     "schema": {
+      "type": "string"
+     }
+    }
+   },
+   "query": {},
+   "responses": {
+    "default": {
+     "content": {
+      "application/json": {
+       "$ref": "#/components/schemas/RotateSigningSecretResponse"
+      }
+     }
+    }
+   }
   }
  },
  "schemas": {
@@ -282,7 +503,8 @@
    "enum": [
     "deep-research-preview-04-2026",
     "deep-research-max-preview-04-2026",
-    "antigravity-preview-05-2026"
+    "antigravity-preview-05-2026",
+    "antigravity-preview-09-2026"
    ],
    "type": "string",
    "x-speakeasy-enum-format": "union",
@@ -370,6 +592,19 @@
      ],
      "type": "string"
     },
+    "processing": {
+     "oneOf": [
+      {
+       "$ref": "#/components/schemas/AudioMediaProcessing"
+      },
+      {
+       "enum": [
+        "static"
+       ],
+       "type": "string"
+      }
+     ]
+    },
     "sample_rate": {
      "format": "int32",
      "type": "integer"
@@ -440,6 +675,14 @@
    "type": "object",
    "x-speakeasy-model-namespace": "interactions"
   },
+  "AudioMediaProcessing": {
+   "oneOf": [
+    {
+     "$ref": "#/components/schemas/AudioStaticMediaProcessing"
+    }
+   ],
+   "x-speakeasy-model-namespace": "interactions"
+  },
   "AudioResponseFormat": {
    "properties": {
     "bit_rate": {
@@ -470,6 +713,26 @@
     },
     "type": {
      "const": "audio"
+    }
+   },
+   "required": [
+    "type"
+   ],
+   "type": "object",
+   "x-speakeasy-model-namespace": "interactions"
+  },
+  "AudioStaticMediaProcessing": {
+   "properties": {
+    "end_offset": {
+     "format": "google-duration",
+     "type": "string"
+    },
+    "start_offset": {
+     "format": "google-duration",
+     "type": "string"
+    },
+    "type": {
+     "const": "static"
     }
    },
    "required": [
@@ -785,6 +1048,9 @@
     "updated": {
      "readOnly": true,
      "type": "string"
+    },
+    "webhook_config": {
+     "$ref": "#/components/schemas/WebhookConfig"
     }
    },
    "required": [
@@ -799,6 +1065,19 @@
     "background": {
      "type": "boolean",
      "writeOnly": true
+    },
+    "cache_control": {
+     "oneOf": [
+      {
+       "$ref": "#/components/schemas/RequestCacheControl"
+      },
+      {
+       "enum": [
+        "off"
+       ],
+       "type": "string"
+      }
+     ]
     },
     "continuation_token": {
      "format": "byte",
@@ -880,6 +1159,9 @@
     "updated": {
      "readOnly": true,
      "type": "string"
+    },
+    "webhook_config": {
+     "$ref": "#/components/schemas/WebhookConfig"
     }
    },
    "required": [
@@ -888,6 +1170,18 @@
    ],
    "x-speakeasy-model-namespace": "interactions",
    "x-speakeasy-name-override": "CreateModelInteraction"
+  },
+  "CreateWebhookRequest": {
+   "properties": {
+    "webhook": {
+     "$ref": "#/components/schemas/Webhook"
+    }
+   },
+   "required": [
+    "webhook"
+   ],
+   "type": "object",
+   "x-speakeasy-model-namespace": "interactions"
   },
   "DocumentContent": {
    "properties": {
@@ -912,6 +1206,22 @@
       "application/vnd.oasis.opendocument.spreadsheet"
      ],
      "type": "string"
+    },
+    "processing": {
+     "oneOf": [
+      {
+       "$ref": "#/components/schemas/DocumentMediaProcessing"
+      },
+      {
+       "enum": [
+        "static"
+       ],
+       "type": "string"
+      }
+     ]
+    },
+    "resolution": {
+     "$ref": "#/components/schemas/MediaResolution"
     },
     "type": {
      "const": "document"
@@ -963,6 +1273,32 @@
    "type": "object",
    "x-speakeasy-model-namespace": "interactions"
   },
+  "DocumentMediaProcessing": {
+   "oneOf": [
+    {
+     "$ref": "#/components/schemas/DocumentStaticMediaProcessing"
+    }
+   ],
+   "x-speakeasy-model-namespace": "interactions"
+  },
+  "DocumentStaticMediaProcessing": {
+   "properties": {
+    "page_options": {
+     "$ref": "#/components/schemas/PageProcessingOptions"
+    },
+    "spreadsheet_options": {
+     "$ref": "#/components/schemas/SpreadsheetProcessingOptions"
+    },
+    "type": {
+     "const": "static"
+    }
+   },
+   "required": [
+    "type"
+   ],
+   "type": "object",
+   "x-speakeasy-model-namespace": "interactions"
+  },
   "DynamicAgentConfig": {
    "additionalProperties": {},
    "properties": {
@@ -973,6 +1309,10 @@
    "required": [
     "type"
    ],
+   "type": "object",
+   "x-speakeasy-model-namespace": "interactions"
+  },
+  "Empty": {
    "type": "object",
    "x-speakeasy-model-namespace": "interactions"
   },
@@ -1216,10 +1556,19 @@
        "items": {
         "oneOf": [
          {
+          "$ref": "#/components/schemas/AudioContent"
+         },
+         {
+          "$ref": "#/components/schemas/DocumentContent"
+         },
+         {
           "$ref": "#/components/schemas/ImageContent"
          },
          {
           "$ref": "#/components/schemas/TextContent"
+         },
+         {
+          "$ref": "#/components/schemas/VideoContent"
          }
         ]
        },
@@ -1261,10 +1610,19 @@
        "items": {
         "oneOf": [
          {
+          "$ref": "#/components/schemas/AudioContent"
+         },
+         {
+          "$ref": "#/components/schemas/DocumentContent"
+         },
+         {
           "$ref": "#/components/schemas/ImageContent"
          },
          {
           "$ref": "#/components/schemas/TextContent"
+         },
+         {
+          "$ref": "#/components/schemas/VideoContent"
          }
         ]
        },
@@ -1736,6 +2094,27 @@
    "type": "string",
    "x-speakeasy-model-namespace": "interactions"
   },
+  "HttpBody": {
+   "properties": {
+    "content_type": {
+     "type": "string"
+    },
+    "data": {
+     "format": "byte",
+     "type": "string",
+     "x-speakeasy-base64-input-mode": "file"
+    },
+    "extensions": {
+     "items": {
+      "additionalProperties": {},
+      "type": "object"
+     },
+     "type": "array"
+    }
+   },
+   "type": "object",
+   "x-speakeasy-model-namespace": "interactions"
+  },
   "ImageContent": {
    "properties": {
     "data": {
@@ -1877,6 +2256,19 @@
      "type": "boolean",
      "writeOnly": true
     },
+    "cache_control": {
+     "oneOf": [
+      {
+       "$ref": "#/components/schemas/RequestCacheControl"
+      },
+      {
+       "enum": [
+        "off"
+       ],
+       "type": "string"
+      }
+     ]
+    },
     "continuation_token": {
      "format": "byte",
      "type": "string"
@@ -1980,6 +2372,9 @@
     "usage": {
      "$ref": "#/components/schemas/Usage",
      "readOnly": true
+    },
+    "webhook_config": {
+     "$ref": "#/components/schemas/WebhookConfig"
     }
    },
    "required": [
@@ -2191,6 +2586,21 @@
    ],
    "x-speakeasy-model-namespace": "interactions"
   },
+  "ListWebhooksResponse": {
+   "properties": {
+    "next_page_token": {
+     "type": "string"
+    },
+    "webhooks": {
+     "items": {
+      "$ref": "#/components/schemas/Webhook"
+     },
+     "type": "array"
+    }
+   },
+   "type": "object",
+   "x-speakeasy-model-namespace": "interactions"
+  },
   "McpServer": {
    "properties": {
     "allowed_tools": {
@@ -2286,10 +2696,19 @@
        "items": {
         "oneOf": [
          {
+          "$ref": "#/components/schemas/AudioContent"
+         },
+         {
+          "$ref": "#/components/schemas/DocumentContent"
+         },
+         {
           "$ref": "#/components/schemas/ImageContent"
          },
          {
           "$ref": "#/components/schemas/TextContent"
+         },
+         {
+          "$ref": "#/components/schemas/VideoContent"
          }
         ]
        },
@@ -2331,10 +2750,19 @@
        "items": {
         "oneOf": [
          {
+          "$ref": "#/components/schemas/AudioContent"
+         },
+         {
+          "$ref": "#/components/schemas/DocumentContent"
+         },
+         {
           "$ref": "#/components/schemas/ImageContent"
          },
          {
           "$ref": "#/components/schemas/TextContent"
+         },
+         {
+          "$ref": "#/components/schemas/VideoContent"
          }
         ]
        },
@@ -2396,13 +2824,26 @@
   },
   "ModelOption": {
    "enum": [
-    "models/gemini-2.5-flash-lite",
-    "models/gemini-2.5-flash-image",
-    "models/gemini-3.1-flash-lite",
-    "models/gemini-3.1-flash-image",
-    "models/gemini-3.5-flash",
-    "models/gemini-3.6-flash",
-    "models/gemini-3.7-flash"
+    "gemma-4-26b-a4b-it",
+    "gemma-4-31b-it",
+    "gemini-2.5-flash",
+    "gemini-2.5-pro",
+    "gemini-2.5-flash-lite",
+    "gemini-3.5-flash-lite",
+    "gemini-2.5-flash-image",
+    "gemini-3.1-flash-lite",
+    "gemini-3.1-flash-lite-image",
+    "gemini-3-pro-image",
+    "gemini-3.1-flash-image",
+    "gemini-nano-banana-2.1",
+    "gemini-3.5-flash",
+    "gemini-3.6-flash",
+    "gemini-3.7-flash",
+    "gemini-3.8-flash",
+    "gemini-4-argon",
+    "gemini-4-carbon",
+    "gemini-4-hydrogen",
+    "gemini-4-neon"
    ],
    "type": "string",
    "x-speakeasy-enum-format": "union",
@@ -2435,6 +2876,46 @@
    "required": [
     "type"
    ],
+   "type": "object",
+   "x-speakeasy-model-namespace": "interactions"
+  },
+  "PageProcessingOptions": {
+   "properties": {
+    "content_layers": {
+     "items": {
+      "enum": [
+       "page_image",
+       "page_text"
+      ],
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "end_page": {
+     "format": "int32",
+     "type": "integer"
+    },
+    "start_page": {
+     "format": "int32",
+     "type": "integer"
+    }
+   },
+   "type": "object",
+   "x-speakeasy-model-namespace": "interactions"
+  },
+  "PingWebhookRequest": {
+   "properties": {
+    "id": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "id"
+   ],
+   "type": "object",
+   "x-speakeasy-model-namespace": "interactions"
+  },
+  "PingWebhookResponse": {
    "type": "object",
    "x-speakeasy-model-namespace": "interactions"
   },
@@ -2526,6 +3007,21 @@
    "type": "object",
    "x-speakeasy-model-namespace": "interactions"
   },
+  "RequestCacheControl": {
+   "properties": {
+    "mode": {
+     "enum": [
+      "off"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "mode"
+   ],
+   "type": "object",
+   "x-speakeasy-model-namespace": "interactions"
+  },
   "ResponseFormat": {
    "oneOf": [
     {
@@ -2574,6 +3070,35 @@
    "type": "object",
    "x-speakeasy-model-namespace": "interactions"
   },
+  "RotateSigningSecretRequest": {
+   "properties": {
+    "id": {
+     "type": "string"
+    },
+    "revocation_behavior": {
+     "enum": [
+      "revoke_previous_secrets_after_h24",
+      "revoke_previous_secrets_immediately"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "id"
+   ],
+   "type": "object",
+   "x-speakeasy-model-namespace": "interactions"
+  },
+  "RotateSigningSecretResponse": {
+   "properties": {
+    "secret": {
+     "readOnly": true,
+     "type": "string"
+    }
+   },
+   "type": "object",
+   "x-speakeasy-model-namespace": "interactions"
+  },
   "SafetySetting": {
    "properties": {
     "method": {
@@ -2612,8 +3137,58 @@
    "type": "string",
    "x-speakeasy-model-namespace": "interactions"
   },
+  "SigningSecret": {
+   "properties": {
+    "expire_time": {
+     "format": "date-time",
+     "readOnly": true,
+     "type": "string"
+    },
+    "truncated_secret": {
+     "readOnly": true,
+     "type": "string"
+    }
+   },
+   "type": "object",
+   "x-speakeasy-model-namespace": "interactions"
+  },
+  "SpreadsheetProcessingOptions": {
+   "properties": {
+    "content_layers": {
+     "items": {
+      "enum": [
+       "visual",
+       "data",
+       "formulas"
+      ],
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "sheet_index": {
+     "format": "int32",
+     "type": "integer"
+    },
+    "visible_cells": {
+     "type": "string"
+    }
+   },
+   "type": "object",
+   "x-speakeasy-model-namespace": "interactions"
+  },
   "StaticMediaProcessing": {
    "properties": {
+    "content_layers": {
+     "items": {
+      "enum": [
+       "frames",
+       "audio",
+       "transcript"
+      ],
+      "type": "string"
+     },
+     "type": "array"
+    },
     "end_offset": {
      "format": "google-duration",
      "type": "string"
@@ -2941,7 +3516,8 @@
     "minimal",
     "low",
     "medium",
-    "high"
+    "high",
+    "xhigh"
    ],
    "type": "string",
    "x-speakeasy-model-namespace": "interactions"
@@ -3057,6 +3633,27 @@
      "$ref": "#/components/schemas/AllowedTools"
     }
    },
+   "type": "object",
+   "x-speakeasy-model-namespace": "interactions"
+  },
+  "UpdateWebhookRequest": {
+   "properties": {
+    "id": {
+     "type": "string"
+    },
+    "update_mask": {
+     "format": "google-fieldmask",
+     "pattern": "^(\\s*[^,\\s.]+(\\s*[,.]\\s*[^,\\s.]+)*)?$",
+     "type": "string"
+    },
+    "webhook": {
+     "$ref": "#/components/schemas/WebhookUpdate"
+    }
+   },
+   "required": [
+    "id",
+    "webhook"
+   ],
    "type": "object",
    "x-speakeasy-model-namespace": "interactions"
   },
@@ -3467,6 +4064,104 @@
    "required": [
     "type"
    ],
+   "type": "object",
+   "x-speakeasy-model-namespace": "interactions"
+  },
+  "Webhook": {
+   "properties": {
+    "create_time": {
+     "format": "date-time",
+     "readOnly": true,
+     "type": "string"
+    },
+    "id": {
+     "readOnly": true,
+     "type": "string"
+    },
+    "name": {
+     "type": "string"
+    },
+    "new_signing_secret": {
+     "readOnly": true,
+     "type": "string"
+    },
+    "signing_secrets": {
+     "items": {
+      "$ref": "#/components/schemas/SigningSecret"
+     },
+     "readOnly": true,
+     "type": "array"
+    },
+    "state": {
+     "enum": [
+      "enabled",
+      "disabled",
+      "disabled_due_to_failed_deliveries"
+     ],
+     "readOnly": true,
+     "type": "string"
+    },
+    "subscribed_events": {
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "update_time": {
+     "format": "date-time",
+     "readOnly": true,
+     "type": "string"
+    },
+    "uri": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "subscribed_events",
+    "uri"
+   ],
+   "type": "object",
+   "x-speakeasy-model-namespace": "interactions"
+  },
+  "WebhookConfig": {
+   "properties": {
+    "uris": {
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "user_metadata": {
+     "additionalProperties": {},
+     "type": "object"
+    }
+   },
+   "type": "object",
+   "x-speakeasy-model-namespace": "interactions"
+  },
+  "WebhookUpdate": {
+   "properties": {
+    "name": {
+     "type": "string"
+    },
+    "state": {
+     "enum": [
+      "enabled",
+      "disabled",
+      "disabled_due_to_failed_deliveries"
+     ],
+     "type": "string"
+    },
+    "subscribed_events": {
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "uri": {
+     "type": "string"
+    }
+   },
    "type": "object",
    "x-speakeasy-model-namespace": "interactions"
   }
