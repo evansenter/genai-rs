@@ -6,7 +6,7 @@
 # Usage:
 #   .github/scripts/refresh_api_snapshot.sh [--version X.Y.Z] [--out DIR]
 #       [--spec-v1beta FILE] [--spec-v1 FILE] [--spec-fetched YYYY-MM-DD]
-#       [--spec-source TEXT]
+#       [--spec-v1beta-source TEXT] [--spec-v1-source TEXT]
 #   .github/scripts/refresh_api_snapshot.sh --check [--offline]
 #
 # --version        Bump `.github/last-swept-sdk-version` to this google-genai
@@ -25,8 +25,12 @@
 #                  when it drifts from its snapshot or stops serving):
 #                  without these flags the committed spec snapshots are kept.
 # --spec-fetched   The download date recorded with the spec (default today).
-# --spec-source    Where the spec came from, recorded with it (default
-#                  "manual"): the URL it was downloaded from.
+# --spec-v1beta-source, --spec-v1-source
+#                  Where that spec came from, recorded with it: the URL it
+#                  was downloaded from. Each defaults to the source its
+#                  committed snapshot records ("manual" when it records
+#                  none), so refreshing both specs in one run cannot stamp
+#                  one spec with the other's URL (#559).
 # --check          Write nothing; exit 1 when the committed bindings.json is
 #                  wrong. First, offline: it must be JSON whose `sdk_version`
 #                  is exactly the baseline in `.github/last-swept-sdk-version`
@@ -61,7 +65,8 @@ out="$committed"
 version=""
 spec_v1beta=""
 spec_v1=""
-spec_source="manual"
+spec_v1beta_source=""
+spec_v1_source=""
 check=false
 offline=false
 fetched=$(date -u +%Y-%m-%d)
@@ -73,7 +78,8 @@ while [ $# -gt 0 ]; do
         --spec-v1beta) spec_v1beta=${2:?--spec-v1beta needs a file}; shift 2 ;;
         --spec-v1) spec_v1=${2:?--spec-v1 needs a file}; shift 2 ;;
         --spec-fetched) fetched=${2:?--spec-fetched needs a date}; shift 2 ;;
-        --spec-source) spec_source=${2:?--spec-source needs a value}; shift 2 ;;
+        --spec-v1beta-source) spec_v1beta_source=${2:?--spec-v1beta-source needs a value}; shift 2 ;;
+        --spec-v1-source) spec_v1_source=${2:?--spec-v1-source needs a value}; shift 2 ;;
         --check) check=true; shift ;;
         --offline) offline=true; shift ;;
         -h | --help)
@@ -185,14 +191,34 @@ if [ "$check" = true ]; then
     exit 0
 fi
 
+# A spec's recorded source: the flag, else what its committed snapshot
+# records, else "manual" (which the daily watch skips).
+spec_source() {
+    local flag=$1 committed_file=$2 recorded=""
+    if [ -n "$flag" ]; then
+        printf '%s' "$flag"
+        return
+    fi
+    if [ -f "$committed_file" ]; then
+        recorded=$(python3 -I -c 'import json, sys
+try:
+    print(json.load(open(sys.argv[1])).get("source") or "")
+except Exception:
+    pass' "$committed_file")
+    fi
+    printf '%s' "${recorded:-manual}"
+}
+
 written=(bindings.json)
 if [ -n "$spec_v1beta" ]; then
-    python3 "$script_dir/snapshot_openapi.py" "$spec_v1beta" "$spec_source" "$fetched" \
+    python3 "$script_dir/snapshot_openapi.py" "$spec_v1beta" \
+        "$(spec_source "$spec_v1beta_source" "$committed/openapi-v1beta.json")" "$fetched" \
         >"$work/openapi-v1beta.json"
     written+=(openapi-v1beta.json)
 fi
 if [ -n "$spec_v1" ]; then
-    python3 "$script_dir/snapshot_openapi.py" "$spec_v1" "$spec_source" "$fetched" \
+    python3 "$script_dir/snapshot_openapi.py" "$spec_v1" \
+        "$(spec_source "$spec_v1_source" "$committed/openapi-v1.json")" "$fetched" \
         >"$work/openapi-v1.json"
     written+=(openapi-v1.json)
 fi

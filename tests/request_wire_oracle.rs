@@ -703,11 +703,30 @@ const QUERY_ALLOWED: &[(&str, &str)] = &[
 /// Binding query parameters no verb sends, each with its reason, by site.
 const NOT_SENT: &[(&str, &str)] = &[
     (
-        "GET /{}/agents?parent",
-        "Not modeled: the endpoint takes it and ignores it, so a listing with any value \
-         or none lists every agent (live 2026-11-09, docs/INTERACTIONS_API_GAP.md \
-         \"Spec-only query parameters\"). `ListAgents::with_parent`, which sent it, was \
-         removed (#551, D-060).",
+        "GET /{}/agents?template",
+        "New in the 3.9.0 baseline, replacing `parent` (which the endpoint took \
+         and ignored, live 2026-11-09): not sent until agent templates are \
+         modeled.",
+    ),
+    (
+        "GET /{}/environments?mode",
+        "New in the 3.9.0 baseline (environment mode): not sent until modeled.",
+    ),
+    (
+        "GET /{}/agents/templates?page_size",
+        "New in the 3.9.0 baseline (agent templates): no verb calls it yet.",
+    ),
+    (
+        "GET /{}/agents/templates?page_token",
+        "New in the 3.9.0 baseline (agent templates): no verb calls it yet.",
+    ),
+    (
+        "PATCH /{}/agents/templates/{}?update_mask",
+        "New in the 3.9.0 baseline (agent templates): no verb calls it yet.",
+    ),
+    (
+        "PATCH /{}/agents/{}?update_mask",
+        "New in the 3.9.0 baseline (agent update): no verb calls it yet.",
     ),
     (
         "GET /{}/triggers?filter",
