@@ -234,7 +234,8 @@ const WILDCARD: &str = "*";
 /// Policies are declarative allow/deny/ask rules over tool names, with
 /// optional conditions on the arguments. This client evaluates them in the
 /// harness's pre-tool callback, which gates the agent's tool calls
-/// and its subagents' (builtin, custom, MCP, `invoke_subagent`) before they run; the harness
+/// and its subagents' (builtin, custom, MCP, `invoke_subagent`) before they
+/// run; the harness
 /// enforces the verdict. The exception is [`policy::auto`], the harness's
 /// own model-judged assessment, which runs harness-side and asks this
 /// client only about the calls it flags (D-022).

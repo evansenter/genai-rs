@@ -167,7 +167,8 @@ fn insert_request_text(step: &StepUpdate, args: &mut Value) {
 /// Since harness 0.1.18 no observed flow — builtins, custom tools, MCP,
 /// `invoke_subagent` — waits on a confirmation at all: the agent's
 /// calls, and since 0.1.24 a subagent's, are gated by the pre-tool hook
-/// instead (see `pre_tool_invocation`). This path is kept because the protocol still defines it,
+/// instead (see `pre_tool_invocation`). This path is kept because the
+/// protocol still defines it,
 /// and the reference SDK still answers it.
 /// 3. **No recognized action but unrecognized step fields** — most likely a
 ///    harness builtin newer than this client, whose confirmation is its
