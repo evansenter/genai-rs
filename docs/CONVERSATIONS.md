@@ -294,7 +294,7 @@ an array of steps tagged by `type`:
 
 ```json
 {
-  "model": "gemini-3.8-flash",
+  "model": "gemini-helium",
   "input": [
     { "type": "user_input", "content": [{ "type": "text", "text": "Hello" }] },
     { "type": "model_output", "content": [{ "type": "text", "text": "Hi!" }] },

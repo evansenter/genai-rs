@@ -1175,6 +1175,9 @@ mod structured_output {
                 .with_text("What is the current population of Tokyo, Japan? Use search.")
                 .with_google_search()
                 .with_response_format(schema)
+                // The model can search in a loop above `low`, as url_context
+                // does (docs/INTERACTIONS_API_GAP.md).
+                .with_thinking_level(ThinkingLevel::Low)
                 .create()
                 .await
         })
@@ -1479,39 +1482,32 @@ mod image_generation {
 mod thinking {
     use super::*;
 
-    /// `DEFAULT_MODEL` rejects `Minimal` (documented in `ThinkingLevel` and
-    /// `docs/THINKING_MODE.md`). The request reaching the API with the
-    /// wire value is what the 400 proves; if the model starts accepting the
-    /// level, this fails so the docs get updated.
+    /// `DEFAULT_MODEL` takes the two levels most models reject (documented in
+    /// `ThinkingLevel` and `docs/THINKING_MODE.md`). A stored read returns
+    /// the level, so it was applied to the request, not dropped.
     #[tokio::test]
     #[ignore = "Requires API key"]
-    async fn test_generation_config_thinking_level_minimal_rejected() {
+    async fn test_generation_config_thinking_level_minimal_and_xhigh() {
         let Some(client) = get_client() else {
             println!("Skipping: GEMINI_API_KEY not set");
             return;
         };
 
-        // A 400 is not retried; a transient 5xx or 429 is.
-        let result = retry_request!([client] => {
-            stateful_builder(&client)
-                .with_text("What is 2 + 2?")
-                .with_thinking_level(ThinkingLevel::Minimal)
-                .create()
-                .await
-        });
-
-        // The wording changed once already ("'minimal' is not a supported
-        // thinking level" until 2026-09-24), so match the level, not the text.
-        match result {
-            Err(genai_rs::GenaiError::Api {
-                status_code: 400,
-                message,
-                ..
-            }) => assert!(
-                message.to_lowercase().contains("minimal"),
-                "400 does not name the rejected level: {message}"
-            ),
-            other => panic!("expected DEFAULT_MODEL to reject Minimal with a 400, got: {other:?}"),
+        for level in [ThinkingLevel::Minimal, ThinkingLevel::XHigh] {
+            let response = retry_request!([client, level] => {
+                stateful_builder(&client)
+                    .with_text("What is 2 + 2?")
+                    .with_thinking_level(level)
+                    .create()
+                    .await
+            })
+            .unwrap_or_else(|e| panic!("DEFAULT_MODEL should take {level:?}: {e:?}"));
+            let id = response.id.expect("stored interaction id");
+            let stored = client.interactions().get(&id).await;
+            let _ = client.interactions().delete(&id).await;
+            assert_eq!(response.status, InteractionStatus::Completed);
+            let config = stored.expect("get").generation_config.expect("config");
+            assert_eq!(config.thinking_level, Some(level));
         }
     }
 
