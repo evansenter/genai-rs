@@ -18,6 +18,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `serde_json::Map` in your program keeps insertion order too, so JSON you
   relied on being sorted no longer is (D-076).
 
+### Added
+
+- `VideoProcessing::Auto` (`"auto"`) lets the API choose how it processes a
+  video.
+
 ### Changed
 
 - **`CONTINUATION_MODEL` is `gemini-4-carbon`**, no longer

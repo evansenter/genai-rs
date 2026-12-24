@@ -344,6 +344,10 @@ const VARIANTS_WITHOUT_EXTRA: &[(&str, &str)] = &[
         "the bare string `\"agentic\"`, which has no fields",
     ),
     (
+        "src/content/video_processing.rs:VideoProcessing::Auto",
+        "the bare string `\"auto\"`, which has no fields",
+    ),
+    (
         "src/environments/spec.rs:NetworkConfig::Disabled",
         "the bare string `\"disabled\"`, which has no fields",
     ),

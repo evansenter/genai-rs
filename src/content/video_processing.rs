@@ -29,6 +29,7 @@ use std::fmt;
 /// |---------|------|
 /// | [`Static`](Self::Static) | `"static"` |
 /// | [`Agentic`](Self::Agentic) | `"agentic"` |
+/// | [`Auto`](Self::Auto) | `"auto"` |
 /// | [`StaticSegment`](Self::StaticSegment) | `{"type": "static", "start_offset": "10.5s", "end_offset": "30s", "fps": 1.0}` |
 ///
 /// [`Static`](Self::Static) and [`StaticSegment`](Self::StaticSegment) are kept
@@ -86,6 +87,9 @@ pub enum VideoProcessing {
     /// as [`Static`](Self::Static), so treat this as a moving figure (see
     /// [`VideoProcessing`]).
     Agentic,
+    /// The API chooses the mode (wire: the bare string `"auto"`). It has
+    /// measured the same video tokens as [`Static`](Self::Static).
+    Auto,
     /// Static processing with an explicit segment window and/or frame rate
     /// (wire: `{"type": "static", ...}`).
     ///
@@ -217,6 +221,7 @@ impl Serialize for VideoProcessing {
         match self {
             Self::Static => serializer.serialize_str("static"),
             Self::Agentic => serializer.serialize_str("agentic"),
+            Self::Auto => serializer.serialize_str("auto"),
             Self::StaticSegment {
                 start_offset,
                 end_offset,
@@ -254,11 +259,12 @@ impl<'de> Deserialize<'de> for VideoProcessing {
     {
         let value = serde_json::Value::deserialize(deserializer)?;
 
-        // Bare mode string: "static" | "agentic".
+        // Bare mode string: "static" | "agentic" | "auto".
         if let Some(mode) = value.as_str() {
             return Ok(match mode {
                 "static" => Self::Static,
                 "agentic" => Self::Agentic,
+                "auto" => Self::Auto,
                 other => {
                     tracing::warn!(
                         "Encountered unknown VideoProcessing mode '{}'. \
@@ -318,6 +324,7 @@ impl fmt::Display for VideoProcessing {
         match self {
             Self::Static | Self::StaticSegment { .. } => write!(f, "static"),
             Self::Agentic => write!(f, "agentic"),
+            Self::Auto => write!(f, "auto"),
             Self::Unknown {
                 processing_type, ..
             } => write!(f, "{processing_type}"),

@@ -23,6 +23,7 @@ pub(super) fn arb_video_processing() -> impl Strategy<Value = VideoProcessing> {
     prop_oneof![
         Just(VideoProcessing::Static),
         Just(VideoProcessing::Agentic),
+        Just(VideoProcessing::Auto),
         (
             proptest::option::of(arb_offset()),
             proptest::option::of(arb_offset()),

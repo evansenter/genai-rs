@@ -22,6 +22,13 @@ const IMAGE_ANNOTATION: &str = "New in the 3.9.0 baseline (image \
 const FIELD_BATCH: &str = "New in the 3.9.0 baseline: not sent until it is \
      modeled in the field batch.";
 
+const LIVE_ONLY: &str = "Live sessions only: 400 `only supported for live \
+     interactions` on a request (live 2026-12-24, docs/INTERACTIONS_API_GAP.md, \"Sweep 3.10.0 \
+     → 3.12.0\"), and the crate opens no live session.";
+const AUDIO_TIMING: &str = "New in the 3.12.0 baseline: a response annotation \
+     no live response had carried on 2026-12-24, so there is none to \
+     send back.";
+
 /// Request fields the crate never sends.
 pub(in crate::coverage_oracle) const NOT_SENT: &[Allowed] = &[
     // Deprecated in the bindings, and either superseded or rejected live.
@@ -180,4 +187,33 @@ pub(in crate::coverage_oracle) const NOT_SENT: &[Allowed] = &[
     ("interactions.ToolSearchResultStep.type", TOOL_SEARCH),
     ("interactions.URLCitation.image_url", FIELD_BATCH),
     ("interactions.WordInfo.language_code", FIELD_BATCH),
+    (
+        "interactions.AudioConfig.end_of_speech_sensitivity",
+        LIVE_ONLY,
+    ),
+    ("interactions.AudioConfig.input_stream", LIVE_ONLY),
+    ("interactions.AudioConfig.prefix_padding_ms", LIVE_ONLY),
+    ("interactions.AudioConfig.silence_duration_ms", LIVE_ONLY),
+    ("interactions.AudioConfig.standby_config", LIVE_ONLY),
+    (
+        "interactions.AudioConfig.start_of_speech_sensitivity",
+        LIVE_ONLY,
+    ),
+    ("interactions.AudioConfig.vad_mode", LIVE_ONLY),
+    ("interactions.AudioStream.mime_type", LIVE_ONLY),
+    ("interactions.CreateModelInteraction.input_mode", LIVE_ONLY),
+    ("interactions.GenerationConfig.audio_config", LIVE_ONLY),
+    (
+        "interactions.GenerationConfig.proactivity_config",
+        LIVE_ONLY,
+    ),
+    ("interactions.ProactivityConfig.proactive_audio", LIVE_ONLY),
+    ("interactions.ProactivityConfig.proactive_video", LIVE_ONLY),
+    ("interactions.StandbyConfig.idle_timeout_seconds", LIVE_ONLY),
+    ("interactions.AudioTiming.end_index", AUDIO_TIMING),
+    ("interactions.AudioTiming.end_offset", AUDIO_TIMING),
+    ("interactions.AudioTiming.start_index", AUDIO_TIMING),
+    ("interactions.AudioTiming.start_offset", AUDIO_TIMING),
+    ("interactions.AudioTiming.step_index", AUDIO_TIMING),
+    ("interactions.AudioTiming.type", AUDIO_TIMING),
 ];

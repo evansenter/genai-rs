@@ -12,7 +12,7 @@
   "POST /{api_version}/webhooks/{id}:ping",
   "POST /{api_version}/webhooks/{id}:rotateSigningSecret"
  ],
- "fetched": "2026-12-13",
+ "fetched": "2026-12-24",
  "operations": {
   "DELETE /{api_version}/interactions/{id}": {
    "header": {},
@@ -2267,7 +2267,8 @@
        ],
        "type": "string"
       }
-     ]
+     ],
+     "writeOnly": true
     },
     "continuation_token": {
      "format": "byte",
@@ -2836,6 +2837,7 @@
     "gemini-3-pro-image",
     "gemini-3.1-flash-image",
     "gemini-nano-banana-2.1",
+    "gemini-nano-banana-3",
     "gemini-3.5-flash",
     "gemini-3.6-flash",
     "gemini-3.7-flash",
@@ -3968,7 +3970,8 @@
       {
        "enum": [
         "static",
-        "agentic"
+        "agentic",
+        "auto"
        ],
        "type": "string"
       }

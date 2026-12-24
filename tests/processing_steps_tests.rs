@@ -106,6 +106,35 @@ async fn test_agentic_video_emits_signed_processing_steps() {
     .await;
 }
 
+/// `"auto"` leaves the mode to the API, so only the video's being read is
+/// checked, not which steps it took.
+#[tokio::test]
+#[ignore = "Requires API key"]
+async fn test_auto_video_processing_reads_the_video() {
+    let Some(client) = get_client() else {
+        println!("Skipping: GEMINI_API_KEY not set");
+        return;
+    };
+
+    with_timeout(extended_test_timeout(), async {
+        let video = Content::video_data(TINY_MP4_BASE64, "video/mp4")
+            .with_processing(VideoProcessing::Auto);
+        let response = client
+            .interaction()
+            .with_model(genai_rs::DEFAULT_MODEL)
+            .with_input(InteractionInput::Content(vec![
+                Content::text("What is in this video? Answer in five words."),
+                video,
+            ]))
+            .with_store_disabled()
+            .create()
+            .await
+            .expect("a video request with automatic processing failed");
+        assert!(response.has_text(), "{:?}", step_types(&response.steps));
+    })
+    .await;
+}
+
 /// Regression: a streamed turn's processing signatures must survive
 /// accumulation, or replaying it fails with
 /// `400 Processing call step is missing signature`.
