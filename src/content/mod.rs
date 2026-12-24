@@ -31,8 +31,8 @@ wire_enum! {
         Python = "python",
         /// Bash. In the google-genai 2.34.0 bindings ("only available for
         /// Gemini 3.0 model or above") but not observed live:
-        /// `gemini-3.8-flash` runs only Python, and `gemini-4-argon` runs
-        /// shell commands through Python's `subprocess`.
+        /// the models tried run only Python, and `gemini-helium` and
+        /// `gemini-4-argon` run shell commands through its `subprocess`.
         Bash = "bash",
     }
     unknown(language_type, unknown_language_type)

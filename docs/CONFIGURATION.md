@@ -63,7 +63,7 @@ let response = client
 |-------|------|------------------|-------|
 | `temperature` | `Option<f32>` | — | Sampling randomness. Deprecated upstream (google-genai 2.34.0), still accepted |
 | `top_p` | `Option<f32>` | — | Nucleus sampling. Deprecated upstream like `temperature`, still accepted |
-| `max_output_tokens` | `Option<i32>` | — | Output cap. Per-model ceilings come from the Models API: `GET /v1beta/models/{model}` returns `outputTokenLimit` (65,536 for `gemini-3.8-flash`). Counts across decoding continuations; see [Decoding continuation](#decoding-continuation) |
+| `max_output_tokens` | `Option<i32>` | — | Output cap. Per-model ceilings come from the Models API: `GET /v1beta/models/{model}` returns `outputTokenLimit` (65,536 for `gemini-helium`). Counts across decoding continuations; see [Decoding continuation](#decoding-continuation) |
 | `seed` | `Option<i64>` | `with_seed()` | See [Seeds](#seeds) |
 | `stop_sequences` | `Option<Vec<String>>` | `with_stop_sequences()` | Generation halts on any of them |
 | `thinking_level` | `Option<ThinkingLevel>` | `with_thinking_level()` | See [Thinking Mode](THINKING_MODE.md) |

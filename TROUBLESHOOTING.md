@@ -36,7 +36,7 @@ changing it changes nothing.
 | A connect timeout "after 30 s" in a `start_paused = true` test against a local server | Tokio's paused clock auto-advanced to the connect timer while the connect was in flight. Build the test client with `with_connect_timeout(Duration::MAX)`; see [Tests on a paused clock](docs/RELIABILITY.md#tests-on-a-paused-clock) |
 | `GenaiError::StreamInterrupted { .. }` | A stream was cut off before its terminal event: the server closed early, or the transport failed mid-body (a reset, or a client-level timeout between chunks, kept as `source`). From `create_stream_with_auto_functions()`, also a round that ended on an event this crate doesn't recognize. Retryable; see [Cut-off streams](docs/RELIABILITY.md#cut-off-streams) |
 | `GenaiError::InvalidInput(_)` before any request is sent | The builder rejected the combination (for example, no input, both model and agent, or `with_store_disabled()` with chaining or background) |
-| `Thinking level THINKING_LEVEL_MINIMAL is not supported for this model` | `DEFAULT_MODEL` rejects `ThinkingLevel::Minimal`; use `Low`, or pass a model that accepts it to `with_model()` |
+| `Thinking level THINKING_LEVEL_MINIMAL is not supported for this model` | The model you passed to `with_model()` does not take `ThinkingLevel::Minimal`. Use `Low`, or a model that takes it, as `DEFAULT_MODEL` does |
 | TLS errors in minimal containers | The crate verifies against the OS trust store; install a CA bundle |
 
 ## Function calling

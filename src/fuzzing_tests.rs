@@ -632,6 +632,37 @@ fn proto3_int64_keys_are_the_fields_read_as_int64() {
     assert_eq!(listed, keys);
 }
 
+/// `resource`, 2026-12-24: an agent's MCP server tool with an empty `name`
+/// is written back without it, as `Tool::McpServer` documents, and so are
+/// the other tools' strings that read as empty when missing. An empty key
+/// the crate does not model is kept.
+#[test]
+fn a_tools_empty_strings_are_not_written() {
+    use serde_json::json;
+    for (tool, written) in [
+        (
+            json!({"type": "mcp_server", "name": "", "url": "", "label": ""}),
+            json!({"type": "mcp_server", "label": ""}),
+        ),
+        (
+            json!({"type": "computer_use", "environment": "", "label": ""}),
+            json!({"type": "computer_use", "label": ""}),
+        ),
+        (
+            json!({"type": "function", "name": "", "parameters": {"type": "", "title": ""}}),
+            json!({"type": "function", "parameters": {"title": ""}}),
+        ),
+    ] {
+        let input = json!({"id": "a", "tools": [tool]});
+        resource(input.to_string().as_bytes());
+        let agent: Agent = serde_json::from_value(input.clone()).unwrap();
+        assert_eq!(
+            wire::agent(&agent, &input),
+            json!({"id": "a", "tools": [written]})
+        );
+    }
+}
+
 /// The normalizers apply what each type documents and nothing more: an
 /// environment read as remote from a `type` other than a missing or null
 /// one keeps that `type`, so a reader that rewrote it is still caught.

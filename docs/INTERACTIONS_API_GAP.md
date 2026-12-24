@@ -121,6 +121,17 @@ from here rather than repeated.
 
 ### Models
 
+- **`gemini-helium`** (`DEFAULT_MODEL` since 2026-12-24, when it replaced
+  `gemini-3.8-flash`; dated notes before then that say `DEFAULT_MODEL` mean
+  that model) takes all five thinking levels. One short arithmetic puzzle,
+  twice at each level (2026-12-24), spent these thought tokens: 0 and 0 at
+  `minimal`, 181 and 129 at `low`, 277 and 236 at `medium`, 185 and 322 at
+  `high`, 447 and 327 at `xhigh`, and 283 and 165 with no level. It reports
+  an `outputTokenLimit` of 65,536, supports decoding continuation, and runs
+  a shell command through Python's `subprocess`. The live suite passed on
+  it that day but for the `minimal` rejection it no longer gives, the
+  google_search loop under [Server-side changes](#server-side-changes-live-2026-10-01),
+  and the schema order effect below.
 - **A schema's key order changes the answer** (2026-12-24). Asked for three
   employees under a nested schema, models returned an array of 0 to 2 when
   the schema listed an optional property (`founded`) before a required one
@@ -129,7 +140,7 @@ from here rather than repeated.
   and `gemini-3.8-flash` in 20 of 20; at `thinking_level: "low"`,
   `gemini-helium` did in 15 of 15 even with `founded` first. The crate
   sends the caller's order (D-076).
-- **`DEFAULT_MODEL` (`gemini-3.8-flash`)** rejects `thinking_level:
+- **`gemini-3.8-flash`** (the default until 2026-12-24) rejects `thinking_level:
   "minimal"` with a 400. On 2026-09-24 the message was `'minimal' is not a
   supported thinking level for this model. Allowed values are: high, low,
   medium.`; after the server changes of late September it read `Thinking
@@ -174,7 +185,7 @@ from here rather than repeated.
 - **`thinking_level: "xhigh"`** (google-genai 3.3.0) was accepted on
   2026-11-14 by `gemini-4-hydrogen` alone among the models tried: it
   completed a one-word answer with 58 thought tokens, and a stored
-  interaction's `GET` echoes `"thinking_level": "xhigh"`. `DEFAULT_MODEL`,
+  interaction's `GET` echoes `"thinking_level": "xhigh"`. `gemini-3.8-flash`,
   `gemini-4-argon`, `gemini-4-carbon` (`CONTINUATION_MODEL`) and
   `gemini-3.1-pro-preview` answered `400 Thinking level
   THINKING_LEVEL_XHIGH is not supported for this model.`, and
@@ -183,11 +194,11 @@ from here rather than repeated.
   endpoint everywhere: an unknown level is `400 The value 'ultra' is not
   supported for 'generation_config.thinking_level'. Supported values:
   'minimal', 'low', 'medium', 'high', 'xhigh'.` On `generateContent`, the
-  API the Antigravity harness calls, the same day: `DEFAULT_MODEL` refused
+  API the Antigravity harness calls, the same day: `gemini-3.8-flash` refused
   `"xhigh"` (`400 Thinking level XHIGH is not supported for this model.`)
   and `gemini-4-hydrogen` took it, while the Python harness SDK's own
   spelling, `"extra_high"` (`ThinkingLevel.EXTRA_HIGH`), is a different
-  level there: both models took it, `DEFAULT_MODEL` included. An unknown
+  level there: both models took it, `gemini-3.8-flash` included. An unknown
   level is `400 Invalid value at
   'generation_config.thinking_config.thinking_level'`.
 - **New model ids in google-genai 3.3.0** (`gemini-4-carbon`,
@@ -205,7 +216,7 @@ from here rather than repeated.
   2026-12-24 `gemini-4-argon`, `gemini-4-carbon` (`CONTINUATION_MODEL`),
   `gemini-4-hydrogen`, `gemini-4-neon` and `gemini-helium` (also as
   `gemini-4-helium`) each returned a token and continued; the other text
-  models listed, `DEFAULT_MODEL` included, were cut off with no token. The
+  models listed, `gemini-3.8-flash` included, were cut off with no token. The
   continuation must name the model the first request named, but a
   `gemini-4-argon` response and its stored `GET` report `gemini-4-carbon`
   (as `gemini-4-helium` reports `gemini-helium`): sending the reported one
@@ -731,6 +742,13 @@ Not in the changelog or the bindings; each reproduces with raw HTTP.
   MCP interactions (two non-streamed, one streamed) ended `completed`.
 - **`cancel` fails on `antigravity-preview-09-2026`** with `400 There was a
   problem processing your request` (the retired 05-2026 agent accepted it).
+- **google_search loops under a response schema too** (2026-12-24,
+  `gemini-helium`): `The model made 60 Google Search calls.`, a `400
+  too_many_tool_calls` after 196 s. At the default level 1 of 6 requests
+  had not answered in 45 s; at `low` 6 of 6 answered within 5 s, as did 6
+  of 6 on `gemini-3.8-flash` at its default within 26 s. So
+  `test_structured_output_with_google_search` sends `low`, as the
+  url_context test does.
 - **url_context loops under a response schema (server bug, 2026-11-01; still
   present 2026-11-07).** With `response_format` set to a JSON schema,
   `url_context` fetches the same page again and again, each fetch a
@@ -781,7 +799,7 @@ decisions resource yet (see rank 1b above).
 | Surface | Where | Live result |
 |---|---|---|
 | The decisions resource: `POST /v1beta/decisions`, `CreateDecisionRequest`, the `Question` union (`ChoiceQuestion`, `NoulQuestion` with `NoulCriteria`, `ScoreQuestion`), `CreateDecisionResponse`, the `Answer` union (`ChoiceAnswer`, `NoulAnswer`, `ScoreAnswer`), `PromptFeedback` and `BlockReason` | `client.decisions().create(&CreateDecisionRequest)` in `src/decisions.rs`, on `DEFAULT_DECISION_MODEL`; `Question`, `NoulCriteria`, `DecisionInput`, `Answer`, `PromptFeedback`, `BlockReason` (D-074) | Served for `gemini-decision-1` (bare or `models/`-prefixed), the one model `GET /v1beta/models` lists with `createDecision`; every other model tried is `404 Requested model not found`: each of the crate's model constants (`DEFAULT_MODEL`, `DEFAULT_IMAGE_MODEL`, `DEFAULT_TTS_MODEL`, `DEFAULT_TRANSCRIPTION_MODEL`, `CONTINUATION_MODEL`) and the three ids new in the 3.3.0 `Model` literal. All three question types answer in one request, each as the answer type of the same name with `type` set; the input as a string, one text block, and a list of a text block and an inline PNG (the image billed as image tokens) all work, as do the instructions as a string, one text block and a list of them. `usage` carries `total_tokens`, `total_input_tokens`, `input_tokens_by_modality` and a `total_output_tokens` of 0. A score's `probabilities` and `legend` are keyed by the level's index as a string. Errors use the Interactions envelope: no questions is `400 Request must contain at least one question.`, a one-option choice `400 * CreateDecisionRequest.questions[q].choice.criteria: must have between 2 and 255 options`, an unknown question type `400 The value 'rank' is not supported for 'type' at 'questions.q'. Supported values: 'choice', 'noul', 'score'.`, an unknown top-level field `400 Unknown parameter 'temperature'.` and no model `400 Model name cannot be empty.`; `/v1/decisions` is a 404 with an empty body. `prompt_feedback` was not served (see Modeled, not yet served, below) |
-| `ThinkingLevel` `xhigh` | `ThinkingLevel::XHigh` | Known to the endpoint; taken by `gemini-4-hydrogen` only of the models tried. See Models above |
+| `ThinkingLevel` `xhigh` | `ThinkingLevel::XHigh` | Known to the endpoint; taken by `gemini-helium` and `gemini-4-hydrogen` of the models tried. See Models above |
 
 ### Modeled, not yet served
 
@@ -882,7 +900,7 @@ modeled on 2026-11-05; see [Interaction residue](#interaction-residue-2026-11-05
 | `FunctionResultDelta.call_id` dropped | now `Option` | Keeps the delta typed if the field stops arriving |
 | Stored interaction fields: `labels`, `system_instruction` | `InteractionResponse` | Observed live (GET only since 2026-10-01) |
 | Unmodeled response fields | `extra` on `InteractionResponse` and `UsageMetadata` | Usage carries `raw_prompt_token` and `model_invocation_token_counts`; interactions echo `environment`, `generation_config`, and more |
-| Model literals `gemini-3.8-flash`, `gemini-3.8-flash-tts` | `DEFAULT_MODEL`, `DEFAULT_TTS_MODEL` | — |
+| Model literals `gemini-3.8-flash`, `gemini-3.8-flash-tts` | `DEFAULT_MODEL` (until 2026-12-24), `DEFAULT_TTS_MODEL` | — |
 
 ### Deliberately not modeled
 
