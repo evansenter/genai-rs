@@ -139,8 +139,7 @@ from here rather than repeated.
   3 of 15. With `name` first, `gemini-helium` returned three in 70 of 70
   and `gemini-3.8-flash` in 20 of 20; at `thinking_level: "low"`,
   `gemini-helium` did in 15 of 15 even with `founded` first. The crate
-  sends the alphabetical order, whatever the caller wrote, because
-  `serde_json` sorts object keys unless its `preserve_order` feature is on.
+  sends the caller's order (D-076).
 - **`gemini-3.8-flash`** (the default until 2026-12-24) rejects `thinking_level:
   "minimal"` with a 400. On 2026-09-24 the message was `'minimal' is not a
   supported thinking level for this model. Allowed values are: high, low,

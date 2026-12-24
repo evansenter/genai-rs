@@ -612,17 +612,18 @@ mod tests {
     /// A delta is the event a stream sends most, and every event is as big
     /// as the largest variant, so the large, rare payloads are boxed: the
     /// interaction responses, the usage fields and a thought summary's
-    /// content (#490). Unboxed, an event was 1.9 KB.
+    /// content (#490). Unboxed, an event was 1.9 KB. Each `extra` map takes
+    /// 72 bytes, as `preserve_order` makes it an index map (D-076).
     #[test]
     fn stream_event_size_is_bounded() {
         use std::mem::size_of;
         assert!(
-            size_of::<StreamEvent>() <= 256,
+            size_of::<StreamEvent>() <= 448,
             "StreamEvent is {} bytes",
             size_of::<StreamEvent>()
         );
         assert!(
-            size_of::<crate::AutoFunctionStreamEvent>() <= 256,
+            size_of::<crate::AutoFunctionStreamEvent>() <= 448,
             "AutoFunctionStreamEvent is {} bytes",
             size_of::<crate::AutoFunctionStreamEvent>()
         );
