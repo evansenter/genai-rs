@@ -423,6 +423,10 @@ from here rather than repeated.
   `/root`, `/bin`, `/srv`, `/data` and `/` was accepted.
 - **Environment file download** of a path with nothing at it, the root
   (`""`) included, is a `404 Directory not found or is empty` (2026-11-05).
+- **Self-hosted environments** (2026-12-24): `POST /v1beta/environments`
+  with `mode: self_hosted` returns a secret `environment_key`. Only the
+  create response carries it: `get` and `list` leave it out. `mode` itself
+  is not modeled yet, so send it through `CreateEnvironmentRequest::extra`.
 - **`agent_config.max_total_tokens`** (2026-11-07): an Antigravity run
   with a budget of 1,000 stopped after one code execution step, at 4,976
   total tokens, and ended `incomplete`, not with the spec's
