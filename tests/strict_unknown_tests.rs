@@ -836,6 +836,7 @@ mod common {
             mime_type: Some("audio/wav".to_string()),
             sample_rate: Some(24000),
             channels: Some(1),
+            processing: None,
             extra: Default::default(),
         };
         let json = serde_json::to_value(&audio).unwrap();

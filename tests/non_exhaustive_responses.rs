@@ -335,6 +335,16 @@ const VARIANTS_WITHOUT_EXTRA: &[(&str, &str)] = &[
         LOOP_MADE,
     ),
     (
+        "src/content/media_processing.rs:AudioProcessing::Static",
+        "the bare string `\"static\"`, which has no fields; the object form \
+         is `StaticSegment`, which keeps its `extra`",
+    ),
+    (
+        "src/content/media_processing.rs:DocumentProcessing::Static",
+        "the bare string `\"static\"`, which has no fields; the object form \
+         is `StaticOptions`, which keeps its `extra`",
+    ),
+    (
         "src/content/video_processing.rs:VideoProcessing::Static",
         "the bare string `\"static\"`, which has no fields; the object form \
          is `StaticSegment`, which keeps its `extra`",

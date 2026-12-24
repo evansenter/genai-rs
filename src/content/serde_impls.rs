@@ -48,6 +48,7 @@ impl Serialize for Content {
                 mime_type,
                 sample_rate,
                 channels,
+                processing,
                 extra,
             } => {
                 let mut map = ModeledMap::tagged(serializer, "audio")?;
@@ -56,6 +57,7 @@ impl Serialize for Content {
                 map.opt("mime_type", mime_type.as_ref())?;
                 map.opt("sample_rate", sample_rate.as_ref())?;
                 map.opt("channels", channels.as_ref())?;
+                map.opt("processing", processing.as_ref())?;
                 map.end(extra)
             }
             Self::Video {
@@ -80,12 +82,16 @@ impl Serialize for Content {
                 data,
                 uri,
                 mime_type,
+                resolution,
+                processing,
                 extra,
             } => {
                 let mut map = ModeledMap::tagged(serializer, "document")?;
                 map.opt("data", data.as_ref())?;
                 map.opt("uri", uri.as_ref())?;
                 map.opt("mime_type", mime_type.as_ref())?;
+                map.opt("resolution", resolution.as_ref())?;
+                map.opt("processing", processing.as_ref())?;
                 map.end(extra)
             }
             Self::Unknown {
@@ -120,6 +126,7 @@ fn read_known(object: &Map<String, Value>) -> Result<Content, Fallback> {
             mime_type: f.optional("mime_type")?,
             sample_rate: f.optional("sample_rate")?,
             channels: f.optional("channels")?,
+            processing: f.optional("processing")?,
             extra: f.extra(),
         },
         "video" => Content::Video {
@@ -135,6 +142,8 @@ fn read_known(object: &Map<String, Value>) -> Result<Content, Fallback> {
             data: f.optional("data")?,
             uri: f.optional("uri")?,
             mime_type: f.optional("mime_type")?,
+            resolution: f.optional("resolution")?,
+            processing: f.optional("processing")?,
             extra: f.extra(),
         },
         _ => return Err(Fallback::UnknownType),

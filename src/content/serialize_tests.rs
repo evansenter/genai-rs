@@ -40,6 +40,7 @@ fn test_content_serializes_type_first_then_fields_in_order() {
             mime_type: Some("audio/wav".to_string()),
             sample_rate: Some(24000),
             channels: Some(1),
+            processing: None,
             extra: Default::default(),
         }),
         r#"{"type":"audio","data":"UklG","uri":"files/aud","mime_type":"audio/wav","sample_rate":24000,"channels":1}"#
@@ -54,6 +55,7 @@ fn test_content_serializes_type_first_then_fields_in_order() {
                 start_offset: Some("5s".to_string()),
                 end_offset: Some("10s".to_string()),
                 fps: Some(1.0),
+                content_layers: None,
                 extra: Default::default(),
             }),
             name: Some("clip".to_string()),
@@ -66,6 +68,8 @@ fn test_content_serializes_type_first_then_fields_in_order() {
             data: Some("JVBE".to_string()),
             uri: Some("files/doc".to_string()),
             mime_type: Some("application/pdf".to_string()),
+            resolution: None,
+            processing: None,
             extra: Default::default(),
         }),
         r#"{"type":"document","data":"JVBE","uri":"files/doc","mime_type":"application/pdf"}"#
@@ -99,6 +103,7 @@ fn test_content_omits_none_fields() {
             mime_type: None,
             sample_rate: None,
             channels: None,
+            processing: None,
             extra: Default::default(),
         }),
         r#"{"type":"audio"}"#
@@ -120,6 +125,8 @@ fn test_content_omits_none_fields() {
             data: None,
             uri: None,
             mime_type: None,
+            resolution: None,
+            processing: None,
             extra: Default::default(),
         }),
         r#"{"type":"document"}"#
@@ -157,6 +164,7 @@ fn test_content_keeps_empty_and_zero_values() {
             mime_type: None,
             sample_rate: Some(0),
             channels: Some(0),
+            processing: None,
             extra: Default::default(),
         }),
         r#"{"type":"audio","sample_rate":0,"channels":0}"#
@@ -171,6 +179,7 @@ fn test_content_keeps_empty_and_zero_values() {
                 start_offset: None,
                 end_offset: None,
                 fps: None,
+                content_layers: None,
                 extra: Default::default(),
             }),
             name: Some(String::new()),

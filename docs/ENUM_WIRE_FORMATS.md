@@ -82,6 +82,11 @@ the shape was a `Content` block rather than a step.
 | 50 | `Answer` | `answer_type` | Decision answers: noul/choice/score |
 | 51 | `BlockReason` | `reason_type` | A decision's `prompt_feedback.block_reason` |
 | 52 | `ToolSearchExecution` | `execution_type` | server/client |
+| 53 | `AudioProcessing` | `processing_type` | `"static"` or `{type: "static", ...}` |
+| 54 | `DocumentProcessing` | `processing_type` | `"static"` or `{type: "static", ...}` |
+| 55 | `VideoLayer` | `layer_type` | frames/audio/transcript |
+| 56 | `PageLayer` | `layer_type` | page_image/page_text |
+| 57 | `SpreadsheetLayer` | `layer_type` | visual/data/formulas |
 
 The Antigravity harness enums are listed in their
 [own section](#antigravity-harness-protocol-feature-antigravity).
@@ -189,6 +194,9 @@ known variant of `Tool`, `ResponseFormat` and `TranscriptionMode` has an
 | `ThinkingLevel` | lowercase | `"minimal"`, `"low"`, `"medium"`, `"high"`, `"xhigh"` | Which levels `DEFAULT_MODEL` accepts, and which models take `xhigh`, is under Models in `docs/INTERACTIONS_API_GAP.md` |
 | `Resolution` | snake_case | `"low"`, `"medium"`, `"high"`, `"ultra_high"` | Verified 2026-01-05 (pre-revision) |
 | `VideoProcessing` | string or object | `"static"` / `"agentic"` / `{"type": "static", "start_offset": "5s", "fps": 1}` | The window is the cost lever among the `static` forms. Only valid inside a `user_input` step. Measured live 2026-08-18 |
+| `AudioProcessing` | string or object | `"static"` / `{"type": "static", "start_offset": "5s", "end_offset": "20s"}` | Both accepted live 2026-12-24; see [AudioProcessing and DocumentProcessing](#audioprocessing-and-documentprocessing) |
+| `DocumentProcessing` | string or object | `"static"` / `{"type": "static", "page_options": {...}}` / `{"type": "static", "spreadsheet_options": {...}}` | All accepted live 2026-12-24 |
+| `VideoLayer`, `PageLayer`, `SpreadsheetLayer` | snake_case | `"frames"`, `"page_text"`, `"formulas"` | Every value accepted live 2026-12-24; a wrong one is a 400 that lists the values |
 | `Tool::Function` | object | `{"type": "function", "name": "get_time", "description": "...", "parameters": {...}, "defer_loading"?, "short_description"?}` | Only `name` is needed: a function tool sent with just a `name` is accepted and called, and a stored read serves it that way (live 2026-11-05). `description` and `parameters` are left out when `None`; `FunctionParameters` keeps schema keywords it doesn't model. A tool read without its optional fields is still `Tool::Function`, not `Unknown` |
 | `Tool::FileSearch` | object | `{"type": "file_search", "file_search_store_names": [...]}` | Rust `store_names` → wire `file_search_store_names`, left out when the list is empty. Verified live 2026-08-16 |
 | `Tool::GoogleSearch` | object + optional array | `{"type": "google_search", "search_types": ["web_search"]}` | |
@@ -600,7 +608,7 @@ omitting the field does are under Models in `docs/INTERACTIONS_API_GAP.md`.
 
 ### Resolution
 
-`resolution` on image and video content: `"low"`, `"medium"`, `"high"`,
+`resolution` on image, video and (live 2026-12-24) document content: `"low"`, `"medium"`, `"high"`,
 `"ultra_high"`. Verified 2026-01-05 (pre-revision) with `LOUD_WIRE=1`.
 
 ### VideoProcessing
@@ -612,7 +620,7 @@ omitting the field does are under Models in `docs/INTERACTIONS_API_GAP.md`.
 | `Static` | `"static"` |
 | `Agentic` | `"agentic"` |
 | `Auto` | `"auto"` |
-| `StaticSegment { start_offset, end_offset, fps, extra }` | `{"type": "static", "start_offset": "10.5s", "end_offset": "30s", "fps": 1.0}`; other keys go to `extra`, and a mistyped field makes it `Unknown` |
+| `StaticSegment { start_offset, end_offset, fps, content_layers, extra }` | `{"type": "static", "start_offset": "10.5s", "end_offset": "30s", "fps": 1.0, "content_layers": ["audio"]}`; other keys go to `extra`, and a mistyped field makes it `Unknown` |
 | `Unknown { processing_type, data }` | The original string or object |
 
 `Static` and `StaticSegment` stay distinct, so each form round-trips as it
@@ -647,6 +655,39 @@ no `processing` alike, and `"agentic"` 1,065, as tool use.
 
 Verified 2026-08-16 and re-measured 2026-08-18, including by
 `test_video_processing_segment_reduces_token_cost`.
+
+`content_layers` picks what of the video is read (live 2026-12-24,
+`gemini-helium`, 20 seconds of one video): 2,152 input tokens for all of it,
+1,501 for `["frames"]`, 692 for `["audio"]`, 100 for `["transcript"]`.
+
+### AudioProcessing and DocumentProcessing
+
+`processing` on audio and document content, live 2026-12-24 on
+`gemini-helium`. A stored interaction serves both back as sent. `"agentic"`
+on audio and `"auto"` on a document are `400 Invalid enum value`, and `fps`
+on audio is `400 Unknown parameter 'fps'`.
+
+Input tokens for a three-page PDF with one word on each page:
+
+| Sent | Input tokens |
+|------|--------------|
+| nothing, or `"static"` | 1,657 |
+| `page_options: {"start_page": 2, "end_page": 2}` | 597 |
+| `page_options: {"content_layers": ["page_text"]}` | 96 |
+| `resolution: "low"` | 895 |
+
+- **Pages** count from 1 (`400 start_page: must be >= 1`) and `end_page` is
+  included. A `start_page` past the end is accepted, and the model gets no
+  document. An `end_page` before `start_page` is a 400.
+- **Sheets** count from 1 too. `visible_cells` is a range (`"A1:B2"`) and
+  applies to every sheet unless `sheet_index` picks one. Without
+  `content_layers` the model gets the data and the formulas; `"visual"` adds
+  image tokens (1,058 for a small workbook).
+- **Each option has its own kind of file**: `400 Document page_options are
+  not supported for MIME type ...` on an `.xlsx`, and the same for
+  `spreadsheet_options` on a PDF and on `text/csv`.
+- **Audio**: a 3-second window of a 20-second clip cost 148 input tokens
+  against 684.
 
 ### Files
 

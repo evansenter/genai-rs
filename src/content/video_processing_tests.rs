@@ -87,6 +87,7 @@ fn test_video_processing_segment_roundtrip() {
             start_offset: Some("10.5s".to_string()),
             end_offset: Some("30s".to_string()),
             fps: Some(1.0),
+            content_layers: None,
             extra: Default::default(),
         }
     );
@@ -109,6 +110,7 @@ fn test_video_processing_bare_and_object_static_stay_distinct() {
             start_offset: None,
             end_offset: None,
             fps: None,
+            content_layers: None,
             extra: Default::default(),
         }
     );
@@ -203,6 +205,7 @@ fn test_video_content_processing_roundtrip() {
                 start_offset: Some("5s".to_string()),
                 end_offset: None,
                 fps: Some(1.0),
+                content_layers: None,
                 extra: Default::default(),
             }
         ),

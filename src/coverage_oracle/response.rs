@@ -434,16 +434,14 @@ const FREE_FORM: &[&str] = &[
 
 /// Classes a step or delta reaches only through a variant the crate does
 /// not model yet (the 3.9.0 system-input step, the image-annotation delta,
-/// and the tool and media-processing configs inside them): the whole variant reads as `Unknown`, so a new
+/// and the tool configs inside them): the whole variant reads as `Unknown`, so a new
 /// field there is kept verbatim in that variant, not reported per class.
 /// Each entry goes when its variant is modeled.
 const UNMODELED_VARIANT: &[&str] = &[
     "interactions.AllowedTools",
-    "interactions.AudioStaticMediaProcessing",
     "interactions.AudioTiming",
     "interactions.CodeExecution",
     "interactions.ComputerUse",
-    "interactions.DocumentStaticMediaProcessing",
     "interactions.ExaAISearchConfig",
     "interactions.FileSearch",
     "interactions.Filter",
@@ -454,7 +452,6 @@ const UNMODELED_VARIANT: &[&str] = &[
     "interactions.ImageMetadata",
     "interactions.ImageURLCitation",
     "interactions.MCPServer",
-    "interactions.PageProcessingOptions",
     "interactions.ParallelAISearchConfig",
     "interactions.RagResource",
     "interactions.RagRetrievalConfig",
@@ -462,7 +459,6 @@ const UNMODELED_VARIANT: &[&str] = &[
     "interactions.RankService",
     "interactions.Ranking",
     "interactions.Retrieval",
-    "interactions.SpreadsheetProcessingOptions",
     "interactions.SystemInputStep",
     "interactions.ToolSearch",
     "interactions.URLContext",

@@ -15,6 +15,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   prompt. The search arrives as `Step::ToolSearchCall` and
   `Step::ToolSearchResult`. See `docs/FUNCTION_CALLING.md` and the
   `tool_search` example.
+- **Read part of a file**, for a fraction of the input tokens:
+  `Content::with_document_processing()` picks a PDF's pages or their text
+  alone, or a workbook's sheet and cells; `Content::with_audio_processing()`
+  picks a window of a clip; `with_content_layers()` on
+  `VideoProcessing::segment()` picks a video's frames, sound or transcript.
+  `with_resolution()` now works on documents too.
 
 ### Changed
 
@@ -23,6 +29,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   them with `FunctionDeclaration::builder()` and `McpServerConfig::new()`, or
   set the new fields to `None`; end a pattern that lists every field with
   `..`.
+- **Breaking: `Content::Audio`, `Content::Document` and
+  `VideoProcessing::StaticSegment` have new fields** (`processing`,
+  `resolution` and `processing`, and `content_layers`). Migration: build them
+  with the `Content` constructors and `VideoProcessing::segment()`, or set the
+  new fields to `None`; end a pattern that lists every field with `..`.
 
 ## [0.17.0] - 2026-12-24
 

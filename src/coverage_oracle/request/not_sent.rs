@@ -9,8 +9,6 @@ const AGENT_FIELD: &str = "New in the 3.9.0 baseline, with agent templates: \
      not sent until that resource is modeled.";
 const ENV_FIELD: &str = "New in the 3.9.0 baseline (environment mode and \
      config): not sent until it is modeled.";
-const MEDIA_PROCESSING: &str = "New in the 3.9.0 baseline (media processing \
-     options): not sent until it is modeled.";
 const CACHE_CONTROL: &str = "New in the 3.9.0 baseline (cache control): \
      not sent until it is modeled.";
 const SYSTEM_INPUT: &str = "New in the 3.9.0 baseline (system-input step): \
@@ -77,36 +75,9 @@ pub(in crate::coverage_oracle) const NOT_SENT: &[Allowed] = &[
         "environments.CreateEnvironmentRequest.system_instruction",
         ENV_FIELD,
     ),
-    ("interactions.AudioContent.processing", MEDIA_PROCESSING),
-    (
-        "interactions.AudioStaticMediaProcessing.end_offset",
-        MEDIA_PROCESSING,
-    ),
-    (
-        "interactions.AudioStaticMediaProcessing.start_offset",
-        MEDIA_PROCESSING,
-    ),
-    (
-        "interactions.AudioStaticMediaProcessing.type",
-        MEDIA_PROCESSING,
-    ),
     (
         "interactions.CreateModelInteraction.cache_control",
         CACHE_CONTROL,
-    ),
-    ("interactions.DocumentContent.processing", MEDIA_PROCESSING),
-    ("interactions.DocumentContent.resolution", MEDIA_PROCESSING),
-    (
-        "interactions.DocumentStaticMediaProcessing.page_options",
-        MEDIA_PROCESSING,
-    ),
-    (
-        "interactions.DocumentStaticMediaProcessing.spreadsheet_options",
-        MEDIA_PROCESSING,
-    ),
-    (
-        "interactions.DocumentStaticMediaProcessing.type",
-        MEDIA_PROCESSING,
     ),
     ("interactions.Environment.custom_config", ENV_FIELD),
     ("interactions.Environment.mode", ENV_FIELD),
@@ -129,36 +100,8 @@ pub(in crate::coverage_oracle) const NOT_SENT: &[Allowed] = &[
     ("interactions.ImageURLCitation.title", IMAGE_ANNOTATION),
     ("interactions.ImageURLCitation.type", IMAGE_ANNOTATION),
     ("interactions.ImageURLCitation.url", IMAGE_ANNOTATION),
-    (
-        "interactions.PageProcessingOptions.content_layers",
-        MEDIA_PROCESSING,
-    ),
-    (
-        "interactions.PageProcessingOptions.end_page",
-        MEDIA_PROCESSING,
-    ),
-    (
-        "interactions.PageProcessingOptions.start_page",
-        MEDIA_PROCESSING,
-    ),
     ("interactions.RequestCacheControl.mode", CACHE_CONTROL),
     ("interactions.SpeakerConfig.text_normalization", FIELD_BATCH),
-    (
-        "interactions.SpreadsheetProcessingOptions.content_layers",
-        MEDIA_PROCESSING,
-    ),
-    (
-        "interactions.SpreadsheetProcessingOptions.sheet_index",
-        MEDIA_PROCESSING,
-    ),
-    (
-        "interactions.SpreadsheetProcessingOptions.visible_cells",
-        MEDIA_PROCESSING,
-    ),
-    (
-        "interactions.StaticMediaProcessing.content_layers",
-        MEDIA_PROCESSING,
-    ),
     ("interactions.SystemInputStep.added_tools", SYSTEM_INPUT),
     ("interactions.SystemInputStep.content", SYSTEM_INPUT),
     ("interactions.SystemInputStep.removed_tools", SYSTEM_INPUT),

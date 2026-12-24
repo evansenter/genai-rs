@@ -444,6 +444,7 @@ fn test_audio_info_sample_rate_and_channels() {
         mime_type: Some("audio/wav".to_string()),
         sample_rate: Some(24000),
         channels: Some(1),
+        processing: None,
         extra: Default::default(),
     }]);
 
@@ -571,6 +572,7 @@ fn test_audio_channels_and_sample_rate_exposed() {
             mime_type: Some("audio/l16".into()),
             sample_rate: Some(24000),
             channels: Some(1),
+            processing: None,
             extra: Default::default(),
         }])],
         ..Default::default()
