@@ -15,14 +15,14 @@ async fn environment_endpoints_send_the_documented_requests() {
                 "/v1beta/environments",
                 Some(json!({
                     "sources": [
-                        {"type": "inline", "target": "/etc/motd", "content": "hi"},
+                        {"type": "inline", "target": "/workspace/motd", "content": "hi"},
                         {"type": "repository", "source": "https://github.com/o/r", "target": "/src"}
                     ],
                     "network": {"allowlist": [{"domain": "pypi.org"}]}
                 })),
                 async move {
                     let request = CreateEnvironmentRequest::new()
-                        .add_source(EnvironmentSource::inline("/etc/motd", "hi"))
+                        .add_source(EnvironmentSource::inline("/workspace/motd", "hi"))
                         .add_source(EnvironmentSource::repository(
                             "https://github.com/o/r",
                             "/src",
@@ -134,7 +134,7 @@ async fn environment_response_parses_string_counts_and_preserves_unknowns() {
         json!({
             "id": "38aac1ae7f30fe9bd67afe42382ea041",
             "sources": [
-                {"type": "inline", "target": "/etc/motd", "content": "hello"},
+                {"type": "inline", "target": "/workspace/motd", "content": "hello"},
                 {"type": "oci_image", "source": "gcr.io/x/y"}
             ],
             "network": network,

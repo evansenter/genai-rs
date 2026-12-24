@@ -123,7 +123,8 @@ pub struct SafetySetting {
     /// The threshold for blocking content in this category.
     pub threshold: SafetyThreshold,
     /// The scoring method to block on. When `None`, the API defaults to
-    /// the probability score.
+    /// the probability score. The API accepts it but leaves it out of the
+    /// settings a stored interaction serves.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub method: Option<SafetyMethod>,
     /// Fields this crate does not model, kept from a deserialized setting (such

@@ -936,7 +936,7 @@ fn test_request_with_webhook_config_and_environment_wire_shape() {
         ),
         environment: Some(
             RemoteEnvironment::new()
-                .add_source(EnvironmentSource::inline("/etc/motd", "hello"))
+                .add_source(EnvironmentSource::inline("/workspace/motd", "hello"))
                 .into(),
         ),
         safety_settings: None,

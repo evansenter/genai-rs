@@ -2158,8 +2158,9 @@ Two kinds of repeat are not flake retries, since neither repeats a failure
 of the feature under test, and they stay: a deadline retry for a slow
 runner, as `DEADLINE_BUDGETS` in the scripted suite does, and a redraw when
 the server's output lacks what the assertion needs, as
-`test_stream_resume_with_last_event_id` draws up to three interactions for
-an event id with text on both sides. The url_context test sends
+`test_stream_resume_with_last_event_id` drew up to three interactions for
+an event id with text on both sides, until the API stopped sending one
+(#595). The url_context test sends
 `thinking_level: "low"`: the server looped in 3 of 61 single requests and
 9 of 219 back to back at `low`, against 69 of 129 at the default level
 (2026-11-07). No page, prompt, schema, `tool_choice`, seed or temperature

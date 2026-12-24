@@ -272,6 +272,24 @@ fn test_continue_decode_replaces_the_model_and_keeps_other_settings() {
     );
 }
 
+/// The way to continue a model whose responses name another one: the API
+/// wants the model the first request named.
+#[test]
+fn test_model_set_after_continue_decode_wins() {
+    let request = create_test_client()
+        .interaction()
+        .continue_decode(&cut_off_response())
+        .with_model("test-model")
+        .build()
+        .unwrap();
+    assert_eq!(request.model.as_deref(), Some("test-model"));
+    assert_eq!(
+        request.previous_interaction_id.as_deref(),
+        Some("v1_stored")
+    );
+    assert!(request.continuation_token.is_some() && request.input.is_none());
+}
+
 #[test]
 fn test_no_input_without_a_continuation_is_an_error() {
     let err = create_test_client()

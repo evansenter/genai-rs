@@ -104,6 +104,8 @@ LEGACY_ENV_SOURCES = {
     ("/etc/motd", "config probe"),
     ("/etc/motd", "hello"),
     ("/etc/motd", "hello from genai-rs environments CRUD"),
+    # examples/webhooks_and_background.rs, which carries no test prefix.
+    ("/workspace/motd", "hello from genai-rs"),
     ("/paging/a.txt", "a"),
     ("/paging/b.txt", "b"),
     ("/paging/c.txt", "c"),

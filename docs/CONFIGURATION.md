@@ -91,9 +91,9 @@ guarantee, so tests should still assert on structure rather than exact text
 ### Decoding continuation
 
 A response cut off by `max_output_tokens` can be continued instead of
-regenerated, on `CONTINUATION_MODEL` only (every other model answers `400
-Decoding continuation is not enabled for this model`). The cut-off response
-is `Incomplete` and carries a `continuation_token`. The live record of
+regenerated, on a model that supports it, such as `CONTINUATION_MODEL`. The
+cut-off response is `Incomplete` and carries a `continuation_token` (on
+other models it carries none). The live record of
 these rules is in the [gap tracker](INTERACTIONS_API_GAP.md#interaction-residue-2026-11-05).
 
 A stored interaction (the default) continues from its id and the token
@@ -102,6 +102,12 @@ that request: the response's model, its id as the previous interaction,
 and its token. It sends no `max_output_tokens`, and the continuation runs
 on to the end; a cap you add counts across continuations, so it must
 exceed what the decode already produced.
+
+The API wants the model the first request named. A few models' responses
+name another (`gemini-4-argon` reports `gemini-4-carbon`), and continuing
+one is a `400 Model mismatch on continuation request` unless you set the
+requested model again after `continue_decode`:
+`.continue_decode(&first).with_model("gemini-4-argon")`.
 
 ```rust,no_run
 # use genai_rs::{Client, GenerationConfig};
@@ -170,7 +176,7 @@ let client = Client::builder("api-key".to_string())
 | `with_connect_timeout(Duration)` | 30 s (`DEFAULT_CONNECT_TIMEOUT`) | Connection timeout: DNS, TCP and TLS. `Duration::MAX` turns it off, for tests on a paused tokio clock ([why](RELIABILITY.md#tests-on-a-paused-clock)) |
 | `with_read_timeout(Duration)` | None | Longest wait for the headers or the next chunk, reset by each one: bounds a stalled stream without capping a long one. Set it above the longest a call thinks before answering |
 | `with_base_url(String)` | The Gemini API host | Send requests to a proxy or mock server instead of `generativelanguage.googleapis.com` |
-| `with_api_version(String)` | `"v1beta"` | The version path segment. `"v1"` is the stable endpoint: it serves interactions in full (create, get, delete, cancel, streaming, continuation) and the Files and File Search Store APIs, and answers 404 for agents, environments, webhooks, credentials, voices, triggers and decisions ([gap tracker](INTERACTIONS_API_GAP.md#interaction-residue-2026-11-05)) |
+| `with_api_version(String)` | `"v1beta"` | The version path segment. `"v1"` is the stable endpoint: it serves interactions in full (create, get, delete, cancel, streaming, continuation) and the Files, File Search Store and Webhooks APIs, and answers 404 for agents, environments, credentials, voices, triggers and decisions ([gap tracker](INTERACTIONS_API_GAP.md#interaction-residue-2026-11-05)) |
 | `add_wire_inspector(Arc<dyn WireInspector>)` | None (`LOUD_WIRE` adds a printer) | Observe raw API traffic; see [Logging Strategy](LOGGING_STRATEGY.md#wire-inspection-api) |
 
 `Client::new(api_key)` is `Client::builder(api_key).build()`, panicking

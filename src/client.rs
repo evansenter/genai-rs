@@ -334,9 +334,9 @@ impl ClientBuilder {
     /// `/v1` serves interactions in full, the
     /// same protocol as `/v1beta` (create, get, delete, cancel, streaming,
     /// and decoding continuation, which the v1 spec leaves out), plus the
-    /// Files API (uploads included, under `/upload/v1`) and the File Search
-    /// Store API. It answers `404` for agents,
-    /// environments, webhooks, credentials, voices, triggers and decisions, so their
+    /// Files API (uploads included, under `/upload/v1`), the File Search
+    /// Store API and the Webhooks API. It answers `404` for agents,
+    /// environments, credentials, voices, triggers and decisions, so their
     /// handles fail on such a client. An interaction created on one version
     /// can be read on the other. `v1beta` stays the default because it has
     /// every resource.

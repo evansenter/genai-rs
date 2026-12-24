@@ -624,8 +624,8 @@ async fn test_transcription_config_accepted() {
 
 /// `safety_settings` is accepted on the Gemini API (verified live 2026-10-30;
 /// the parameter was Vertex-only through 2026-10-08). The item's category key
-/// is `type`. The create response drops `method`, so the stored record is
-/// read back with a GET.
+/// is `type`. `method` is accepted, but since about 2026-12-14 the stored
+/// record leaves it out, as the create response always has.
 #[tokio::test]
 #[ignore = "Requires API key"]
 async fn test_safety_settings_accepted_and_stored() {
@@ -656,7 +656,9 @@ async fn test_safety_settings_accepted_and_stored() {
     assert_eq!(response.status, genai_rs::InteractionStatus::Completed);
     let stored = stored.expect("get_interaction");
     // The modeled field, read through the `type` key on the deserialize side.
-    assert_eq!(stored.safety_settings, Some(vec![setting]));
+    let without_method =
+        SafetySetting::new(HarmCategory::Harassment, SafetyThreshold::BlockOnlyHigh);
+    assert_eq!(stored.safety_settings, Some(vec![without_method]));
 }
 
 /// `civic_integrity`, the `image_*` categories and `block_none` are
@@ -768,12 +770,12 @@ async fn test_antigravity_config_accepted() {
     let request = client
         .interaction()
         .with_agent(genai_rs::DEFAULT_ANTIGRAVITY_AGENT)
-        .with_text("Print the contents of /etc/motd")
+        .with_text("Print the contents of /workspace/motd")
         .with_background(true)
         .with_store_enabled()
         .with_environment(
             RemoteEnvironment::new().add_source(EnvironmentSource::inline(
-                "/etc/motd",
+                "/workspace/motd",
                 test_source_content("config probe"),
             )),
         )
@@ -948,7 +950,7 @@ async fn test_environment_crud_lifecycle() {
 
     // Create: one inline file source.
     let request = CreateEnvironmentRequest::new().add_source(EnvironmentSource::inline(
-        "/etc/motd",
+        "/workspace/motd",
         test_source_content("environments CRUD"),
     ));
     // Create is a non-idempotent POST, so a retry after a lost response can
@@ -1098,7 +1100,7 @@ async fn test_interaction_runs_in_an_existing_environment() {
             .with_agent(genai_rs::DEFAULT_ANTIGRAVITY_AGENT)
             .with_text(
                 "This is an automated integration test of the genai-rs client library. \
-                 Run `cat /etc/motd` once and reply with its raw output only.",
+                 Run `cat /workspace/motd` once and reply with its raw output only.",
             )
             .with_background(true)
             .with_store_enabled()
@@ -1117,8 +1119,8 @@ async fn test_interaction_runs_in_an_existing_environment() {
     let marker = test_source_content(&format!("environment marker {nanos}"));
     // Not retried: a lost response would only cost an unreferenced
     // environment, but a second create would hide that the first one leaked.
-    let request =
-        CreateEnvironmentRequest::new().add_source(EnvironmentSource::inline("/etc/motd", &marker));
+    let request = CreateEnvironmentRequest::new()
+        .add_source(EnvironmentSource::inline("/workspace/motd", &marker));
     let created = client
         .environments()
         .create(&request)
@@ -1317,8 +1319,28 @@ async fn test_trigger_lifecycle() {
             .expect("rename");
         assert_eq!(renamed.display_name.as_deref(), Some(renamed_to.as_str()));
         assert_eq!(renamed.status, Some(TriggerStatus::Paused));
-        // Run now, while paused: a manual run doesn't need an active
-        // schedule. The API holds the request until the run ends and answers
+        // A paused trigger can't be run by hand either (it could until about
+        // 2026-12-16).
+        match client.triggers().run(&trigger_id).await {
+            Err(genai_rs::GenaiError::Api {
+                status_code: 400,
+                message,
+                ..
+            }) if message.contains("Cannot run a paused trigger") => {}
+            other => panic!("expected the paused-trigger 400, got {other:?}"),
+        }
+        let resumed = client
+            .triggers()
+            .update(
+                &trigger_id,
+                &TriggerUpdate::new().with_status(TriggerStatus::Active),
+            )
+            .await
+            .expect("resume");
+        assert_eq!(resumed.status, Some(TriggerStatus::Active));
+        assert!(resumed.last_resume_time.is_some());
+
+        // Run now, off schedule. The API holds the request until the run ends and answers
         // with its execution (live 2026-11-13; it answered `{}` on
         // 2026-11-01), which the executions listing then lists.
         let execution = client.triggers().run(&trigger_id).await.expect("run");
@@ -1358,17 +1380,6 @@ async fn test_trigger_lifecycle() {
             .find(|e| e.id.as_deref() == Some(execution_id.as_str()))
             .unwrap_or_else(|| panic!("the run's execution is not listed: {executions:?}"));
         assert_eq!(listed, &execution, "the listing and the run disagree");
-
-        let resumed = client
-            .triggers()
-            .update(
-                &trigger_id,
-                &TriggerUpdate::new().with_status(TriggerStatus::Active),
-            )
-            .await
-            .expect("resume");
-        assert_eq!(resumed.status, Some(TriggerStatus::Active));
-        assert!(resumed.last_resume_time.is_some());
 
         // `error` is output-only.
         match client

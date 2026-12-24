@@ -136,11 +136,13 @@ pub const DEFAULT_TTS_MODEL: &str = "gemini-3.8-flash-tts";
 /// audio, answers text-only input with nothing, and rejects function tools.
 pub const DEFAULT_TRANSCRIPTION_MODEL: &str = "gemini-3.5-transcribe";
 
-/// The model to use for decoding continuation, the only one that supports
-/// it (every other model answers `400 Decoding continuation is not enabled
-/// for this model`). See
-/// [`InteractionBuilder::with_continuation_token`].
-pub const CONTINUATION_MODEL: &str = "gemini-4-argon";
+/// The model to use for decoding continuation. Only some models support it;
+/// the others cut an answer off without a `continuation_token`. See
+/// [`InteractionBuilder::continue_decode`].
+///
+/// Its responses name the model it was requested as, which
+/// [`InteractionBuilder::continue_decode`] relies on.
+pub const CONTINUATION_MODEL: &str = "gemini-4-carbon";
 
 /// The model for [`Decisions::create`], the one model the decisions
 /// endpoint serves: every other model answers it with a `404 Requested

@@ -408,8 +408,9 @@ thinking). Otherwise let the test fail and nextest retry it. Two repeats
 are not flake retries, since neither repeats a failure of the feature under
 test: a deadline retry for a slow runner (`DEADLINE_BUDGETS` in
 `antigravity_scripted.rs`), and a redraw when the server's output lacks
-what the assertion needs (`test_stream_resume_with_last_event_id` draws up
-to three interactions for an event id with text on both sides).
+what the assertion needs. Waiting for an eventually consistent listing to
+show a new resource, within a bound, is not a retry either
+(`files_api_tests`).
 
 The rolling report lists retried tests and examples beside failed ones,
 with the week's rate: tests that passed only on a retry, over live test
