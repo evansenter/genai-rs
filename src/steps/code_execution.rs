@@ -14,9 +14,8 @@ use crate::content::Content;
 /// exactly as they arrived, so replayed history keeps the form the API sent.
 ///
 /// The Gemini API sends the string form (recorded under Code execution in
-/// `docs/ENUM_WIRE_FORMATS.md`). It accepts the list form in replayed
-/// history but does not show that content to the model, so a result built
-/// for history should use the string form (`"...".into()`).
+/// `docs/ENUM_WIRE_FORMATS.md`). In replayed history the model reads either
+/// form.
 ///
 /// [`text`](Self::text) reads either form as text, and `Display` prints it.
 ///
@@ -131,8 +130,7 @@ impl From<&str> for CodeExecutionOutput {
 }
 
 impl From<Vec<Content>> for CodeExecutionOutput {
-    /// The list form. The Gemini API does not show it to the model when it
-    /// is replayed in history; see the [type docs](CodeExecutionOutput).
+    /// The list form.
     fn from(contents: Vec<Content>) -> Self {
         Self::Contents(contents)
     }

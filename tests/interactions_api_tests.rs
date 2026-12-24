@@ -236,8 +236,9 @@ mod basic {
     }
 
     /// The stable `/v1` endpoint serves interactions as `/v1beta` does
-    /// (create, get, delete; live 2026-11-05), and answers 404 for the
-    /// resources it lacks, such as webhooks (#489).
+    /// (create, get, delete; live 2026-11-05) and webhooks (since about
+    /// 2026-12-03), and answers 404 for the resources it lacks, such as
+    /// agents (#489).
     #[tokio::test]
     #[ignore = "Requires API key"]
     async fn test_v1_endpoint_serves_interactions() {
@@ -275,16 +276,17 @@ mod basic {
         );
         deleted.expect("delete on /v1");
 
-        let webhooks = v1.webhooks().list().send().await;
+        v1.webhooks().list().send().await.expect("webhooks on /v1");
+        let agents = v1.agents().list().send().await;
         assert!(
             matches!(
-                webhooks,
+                agents,
                 Err(GenaiError::Api {
                     status_code: 404,
                     ..
                 })
             ),
-            "/v1 has no webhooks, got {webhooks:?}"
+            "/v1 has no agents, got {agents:?}"
         );
     }
 

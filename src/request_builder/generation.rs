@@ -347,9 +347,8 @@ impl<'a> InteractionBuilder<'a> {
     /// is simpler: it needs no input. This method is for a `store: false`
     /// one, which has no id to continue from: build the request as before,
     /// with the same input, and raise `max_output_tokens`, which the API
-    /// counts across continuations. Only
-    /// [`CONTINUATION_MODEL`](crate::CONTINUATION_MODEL) supports
-    /// continuation.
+    /// counts across continuations. Only some models support continuation;
+    /// use [`CONTINUATION_MODEL`](crate::CONTINUATION_MODEL).
     ///
     /// ```no_run
     /// # use genai_rs::{Client, GenerationConfig, InteractionStatus};
@@ -384,8 +383,9 @@ impl<'a> InteractionBuilder<'a> {
     /// [`continuation_token`](crate::InteractionResponse::continuation_token).
     ///
     /// The API continues a stored interaction from its id and token alone,
-    /// on [`CONTINUATION_MODEL`](crate::CONTINUATION_MODEL), the only model
-    /// that supports continuation. No `max_output_tokens` is sent unless
+    /// on the models that support continuation, such as
+    /// [`CONTINUATION_MODEL`](crate::CONTINUATION_MODEL). No
+    /// `max_output_tokens` is sent unless
     /// you set one, and the continuation then runs to completion. A budget
     /// you set counts what the decode already produced, so it must exceed
     /// that. The live record is under Interaction residue in
@@ -399,6 +399,12 @@ impl<'a> InteractionBuilder<'a> {
     /// and its request could not have had a previous interaction either
     /// (chaining needs storage), so its continuation has none. The model
     /// or agent is replaced only when the response names one.
+    ///
+    /// The API wants the model the first request named, and some models'
+    /// responses name another (`gemini-4-argon` reports `gemini-4-carbon`),
+    /// so continuing one of those fails with `400 Model mismatch on
+    /// continuation request`. Set the requested model again *after* this
+    /// call, with [`with_model`](Self::with_model).
     ///
     /// [`build`](Self::build) fails with
     /// [`GenaiError::InvalidInput`](crate::GenaiError::InvalidInput) when

@@ -498,7 +498,9 @@ and validates every value. `civic_integrity`, the `image_*` categories and
 `block_none` are rejected as Vertex-only (400 "...allowed on the Gemini
 Enterprise Agent Platform"). The crate sent the category under `category`
 until 0.12.0; the API never accepted that key, and the old whole-parameter
-gate hid the mistake.
+gate hid the mistake. A `method` is accepted but no longer comes back: on
+2026-12-24 neither the create response nor the stored `GET` carried it, for
+`severity` and `probability` alike (the `GET` did on 2026-10-30).
 
 ### EnvironmentStatus
 
@@ -1051,7 +1053,7 @@ string or a remote environment object:
   "type": "remote",
   "sources": [
     {"type": "gcs", "source": "gs://bucket/data", "target": "/data"},
-    {"type": "inline", "target": "/etc/config", "content": "aGVsbG8=", "encoding": "base64"},
+    {"type": "inline", "target": "/workspace/config", "content": "aGVsbG8=", "encoding": "base64"},
     {"type": "repository", "source": "github.com/org/repo", "target": "/workspace"},
     {"type": "skill_registry", "source": "skills/my-skill"}
   ],

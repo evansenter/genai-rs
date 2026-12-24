@@ -64,9 +64,9 @@ wire_enum! {
         /// [`continuation_token`](InteractionResponse::continuation_token).
         ///
         /// In the google-genai 2.34.0 bindings but never observed live: a
-        /// continuable response (only
-        /// [`CONTINUATION_MODEL`](crate::CONTINUATION_MODEL), at
-        /// `max_output_tokens`) reports [`Incomplete`](Self::Incomplete)
+        /// continuable response (one cut off at `max_output_tokens`, on a
+        /// model such as [`CONTINUATION_MODEL`](crate::CONTINUATION_MODEL))
+        /// reports [`Incomplete`](Self::Incomplete)
         /// with a token instead.
         RequiresContinuation = "requires_continuation",
         /// Accepted but not started yet.
@@ -265,8 +265,8 @@ pub struct InteractionResponse {
     /// Resumes a decode that stopped early; pass it back with
     /// [`InteractionBuilder::with_continuation_token`](crate::InteractionBuilder::with_continuation_token).
     ///
-    /// Only [`CONTINUATION_MODEL`](crate::CONTINUATION_MODEL) supports decoding
-    /// continuation. It returns a token with status
+    /// Only some models support decoding continuation, such as
+    /// [`CONTINUATION_MODEL`](crate::CONTINUATION_MODEL). They return a token with status
     /// [`Incomplete`](InteractionStatus::Incomplete) when
     /// `max_output_tokens` cuts the answer off, on plain, streamed and
     /// background responses.

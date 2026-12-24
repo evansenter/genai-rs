@@ -61,7 +61,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         )
         .build()?;
     let environment = CreateEnvironmentRequest::new().add_source(EnvironmentSource::inline(
-        "/etc/motd",
+        "/workspace/motd",
         "hello from genai-rs",
     ));
     let trigger = CreateTriggerRequest::new(

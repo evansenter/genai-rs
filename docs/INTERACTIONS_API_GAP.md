@@ -167,7 +167,7 @@ from here rather than repeated.
   2026-11-14 by `gemini-4-hydrogen` alone among the models tried: it
   completed a one-word answer with 58 thought tokens, and a stored
   interaction's `GET` echoes `"thinking_level": "xhigh"`. `DEFAULT_MODEL`,
-  `gemini-4-argon` (`CONTINUATION_MODEL`), `gemini-4-carbon` and
+  `gemini-4-argon`, `gemini-4-carbon` (`CONTINUATION_MODEL`) and
   `gemini-3.1-pro-preview` answered `400 Thinking level
   THINKING_LEVEL_XHIGH is not supported for this model.`, and
   `gemini-omni-1.2-flash` `400 'xhigh' is not a supported thinking level
@@ -193,8 +193,18 @@ from here rather than repeated.
   `createDecision` as its only method, 262,144 input tokens and an
   `outputTokenLimit` of 1. Its decisions are under
   [Sweep 3.0.0 → 3.3.0](#sweep-300--330-2026-11-14).
-- **Decoding continuation** runs only on `CONTINUATION_MODEL` (2026-11-01);
-  the rules are under [Sweep 2.25.0 → 2.34.0](#sweep-2250--2340-2026-11-01)
+- **Decoding continuation** ran only on `gemini-4-argon` on 2026-11-01. On
+  2026-12-24 `gemini-4-argon`, `gemini-4-carbon` (`CONTINUATION_MODEL`),
+  `gemini-4-hydrogen`, `gemini-4-neon` and `gemini-helium` (also as
+  `gemini-4-helium`) each returned a token and continued; the other text
+  models listed, `DEFAULT_MODEL` included, were cut off with no token. The
+  continuation must name the model the first request named, but a
+  `gemini-4-argon` response and its stored `GET` report `gemini-4-carbon`
+  (as `gemini-4-helium` reports `gemini-helium`): sending the reported one
+  is `400 Model mismatch on continuation request: request specifies
+  'gemini-4-carbon', but previous interaction used 'gemini-4-argon'.`, and
+  sending none `400 Provide a 'agent', or 'model' parameter.` That broke
+  `continue_decode` on `gemini-4-argon`, the constant until then. The rules are under [Sweep 2.25.0 → 2.34.0](#sweep-2250--2340-2026-11-01)
   and [Interaction residue](#interaction-residue-2026-11-05).
 - **TTS models:** the output format and the multi-speaker rules per model are
   under Audio response and SpeechConfig in `docs/ENUM_WIRE_FORMATS.md`. A
@@ -248,6 +258,12 @@ from here rather than repeated.
   and `interactions().stream(id)` answers `400 Streaming retrieval of
   interactions is not supported`. A foreground stream carries no event ids;
   only a background interaction's stream can be resumed.
+- **A background stream's event ids** (2026-12-24; so in CI since
+  2026-12-09): the whole answer arrives in one text delta (9,936
+  characters after 30 s), so there are two ids, the thought signature's
+  (`0_signed_thought_4:0` decoded) and the text's (`1_text_7`), where a
+  long answer had three or four in 2026-09. Resuming after the first
+  replays all the text, after the second none of it.
 - **The tail after `interaction.completed`** (2026-11-05, `DEFAULT_MODEL`):
   the API sends `event: done` / `data: [DONE]` and closes about a second
   later, and stores the interaction during that tail. A `GET` sent right
@@ -301,7 +317,9 @@ from here rather than repeated.
   asked what a random-number program printed, `gemini-3.8-flash` and
   `gemini-3.5-flash` (served as `gemini-3.6-flash`) answered that no output
   was visible, while on `gemini-3.8-flash` the same value in the string form
-  was read back exactly (2026-11-07).
+  was read back exactly (2026-11-07). The model reads the list form too
+  since about 2026-11-25: the live test, which asserted it did not, has
+  failed on every weekly run from then on, with the value read back.
 - **`tool_choice`** (2026-11-07, `gemini-3.8-flash`, with a weather
   function declared): the four modes and the `allowed_tools` object are
   accepted and honored. `"auto"`, `"any"` and `"validated"` each produced a
@@ -375,6 +393,12 @@ from here rather than repeated.
 - **Environments** do not expire in practice: on 2026-11-01 environments
   created in July and August were still `active`, three months after last
   use.
+- **A source under `/etc` is refused** (2026-12-24; failing in CI since
+  2026-12-16): an inline `target` of `/etc/motd`, `/etc/foo.txt` or
+  `etc/motd` is a generic `400 Request contains an invalid argument.`, on
+  environment create and on an interaction's inline environment. The same
+  file under `/workspace`, `/tmp`, `/usr/local`, `/opt`, `/var`, `/home`,
+  `/root`, `/bin`, `/srv`, `/data` and `/` was accepted.
 - **Environment file download** of a path with nothing at it, the root
   (`""`) included, is a `404 Directory not found or is empty` (2026-11-05).
 - **`agent_config.max_total_tokens`** (2026-11-07): an Antigravity run
@@ -437,7 +461,8 @@ from here rather than repeated.
   (`'execution_timeout_seconds' cannot exceed 600 seconds.` on create).
   The timed-out run left behind the environment it had created, which
   neither the execution nor the trigger names, and its sandbox kept
-  running the command past the deadline.
+  running the command past the deadline. A paused trigger ran too until
+  about 2026-12-16; it is now `400 Cannot run a paused trigger.`
 - **What it stores** (2026-11-01): a text input comes back as one
   `user_input` step, and the echo adds `store: true` and `object:
   "interaction"`. Without an `environment_id` on create, the first firing
@@ -454,6 +479,10 @@ from here rather than repeated.
 
 ### Files
 
+- **A new upload can be missing from the list** for about a second
+  (2026-12-24; failing in CI since 2026-12-14): of three uploads polled
+  after the upload returned, two were absent from the first listing and
+  present 0.7 to 1.3 s later, at page sizes 1, 10 and 100 alike.
 - **A file that doesn't exist** is a 403 whose message ends in "or it may not
   exist", not a 404 (2026-09-24).
 - **A chosen name** (`Files::upload_as`, the start request's
@@ -490,7 +519,7 @@ sparse-body pass reads every response class with only its required fields
 |---|---|---|
 | Continuation without input (#489) | `InteractionRequest::input` is an `Option`; `InteractionBuilder::continue_decode(&response)` | `previous_interaction_id` and `continuation_token` alone continue a stored decode, and with no `max_output_tokens` it runs to the end. Without the id: `400 previous_interaction_id is required when continuation_token is set for a stored interaction`. A `store: false` continuation without input: `400 contents is not specified`. No input and no token: a misleading `404 Model ... not found`, which `build()` heads off |
 | `{"allowlist": "disabled"}` (#489) | `NetworkConfig::AllowlistDisabled`, `NetworkConfig::is_disabled()` | Accepted; a GET echoes `{"allowlist": [{"mode": "disabled"}]}`, which read as an entry with an empty domain until now. An agent's `curl` got the egress proxy's 403 under it and under `network: "disabled"`, and 200 with no network config, so the two forms block egress alike. It is the bindings' `Disabled` arm of the allowlist |
-| The `/v1` endpoint (#489) | `ClientBuilder::with_api_version("v1")` | Interactions in full, the same protocol as `/v1beta` (create, get, delete, cancel, streaming, and continuation, which the v1 spec leaves out), plus files and file search stores; `404` for agents, environments, webhooks, credentials, voices and triggers. An interaction created on one version reads on the other. `v1beta` stays the default |
+| The `/v1` endpoint (#489) | `ClientBuilder::with_api_version("v1")` | Interactions in full, the same protocol as `/v1beta` (create, get, delete, cancel, streaming, and continuation, which the v1 spec leaves out), plus files and file search stores; `404` for agents, environments, credentials, voices and triggers. Webhooks were a `404` there too until about 2026-12-03; on 2026-12-24 `/v1/webhooks` lists, creates, gets and deletes them. An interaction created on one version reads on the other. `v1beta` stays the default |
 | `queued` status (#501) | `InteractionStatus::Queued` | In the bindings (interaction, stream interaction, status update), not the spec; never observed: background interactions report `in_progress` from their create response on |
 | CodeMender agent config (#501) | `CodeMenderConfig` and its find/fix request types | Vertex-only: `400 The value 'code-mender' is not supported for 'agent_config.type' on the Gemini API, it is allowed on the Gemini Enterprise Agent Platform`. Kept and documented (D-005) |
 | Stored request config | `InteractionResponse::generation_config`, `response_format`, `response_modalities`, `safety_settings` | All four on a stored read; the create response echoes `safety_settings`. `speech_config` comes back as `{"speakers": [...]}` and reads into the same list. With `include_input=true` every list holds each entry twice (also 2026-11-04); kept as served |
@@ -773,7 +802,7 @@ two Files entries below listed in its `ALLOWED`.
 
 | Surface | Where | Live result |
 |---|---|---|
-| `CodeExecutionResultStep.result` as `Union[List[Content], str]` | `CodeExecutionOutput` (`Text`, `Contents`) on `Step::CodeExecutionResult`; `CodeExecutionResultInfo::result`, `successful_code_output()` | The API sent the string on every run, plain and with a plot or files; a non-empty output read the same through the stored `GET` and arrived whole in one stream delta. Generated files come in the next `model_output` step. The list form is accepted back in history, but its content does not reach the model. The delta's `result` stays a string in the bindings and on the wire. See Tools above and Code execution in `docs/ENUM_WIRE_FORMATS.md` |
+| `CodeExecutionResultStep.result` as `Union[List[Content], str]` | `CodeExecutionOutput` (`Text`, `Contents`) on `Step::CodeExecutionResult`; `CodeExecutionResultInfo::result`, `successful_code_output()` | The API sent the string on every run, plain and with a plot or files; a non-empty output read the same through the stored `GET` and arrived whole in one stream delta. Generated files come in the next `model_output` step. The list form is accepted back in history (what the model sees of it is under Tools above). The delta's `result` stays a string in the bindings and on the wire. See Tools above and Code execution in `docs/ENUM_WIRE_FORMATS.md` |
 | `SmartTranscriptionMode.source_text` | `TranscriptionMode::Smart { source_text, .. }`, built with `TranscriptionMode::smart(..)` | Accepted and stored as sent; on `gemini-3.5-transcribe` it steers the transcript's wording, on `DEFAULT_MODEL` it has no effect. See Models above |
 | `gemini-3.5-transcribe` in the `Model` literal | `DEFAULT_TRANSCRIPTION_MODEL` | The model on which `transcription_config` takes effect, and on which `word_info` annotations were first seen. See Models above |
 | `DocumentContentMimeType` / `DocumentDeltaMimeType`: twelve types (pdf, csv, the legacy Word, Excel and PowerPoint types, the three OpenDocument types, and four OOXML types) | `document_from_file()` and `detect_mime_type()` (`.dotx` added); the coverage oracle holds the crate's document types to the bindings' list | All twelve accepted inline; a real `.dotx` (the new `wordprocessingml.template`) and a real legacy `.doc` read back; real `.xls` and `.ppt` files are unverified (tracked in #530). See Requests above |
@@ -792,7 +821,7 @@ Every item probed live on 2026-11-01.
 
 | Surface | Where | Live result |
 |---|---|---|
-| Decoding continuation: `continuation_token` on the response and the request | `InteractionResponse::continuation_token`, `InteractionBuilder::with_continuation_token`, `CONTINUATION_MODEL` | Only `gemini-4-argon` supports it; every other model answers `400 Decoding continuation is not enabled for this model`. A response cut off by `max_output_tokens` is `incomplete` with a token (plain, streamed and background). Resending the original input with the token continues mid-sentence; any other input is a 400. `max_output_tokens` is cumulative across continuations. |
+| Decoding continuation: `continuation_token` on the response and the request | `InteractionResponse::continuation_token`, `InteractionBuilder::with_continuation_token`, `CONTINUATION_MODEL` | On 2026-11-01 only `gemini-4-argon` supported it, and every other model answered `400 Decoding continuation is not enabled for this model` (more do now: see Models above). A response cut off by `max_output_tokens` is `incomplete` with a token (plain, streamed and background). Resending the original input with the token continues mid-sentence; any other input is a 400. `max_output_tokens` is cumulative across continuations. |
 | `requires_continuation` status | `InteractionStatus::RequiresContinuation` | Spec only; never produced. Continuable responses report `incomplete`. |
 | `InteractionStatusUpdate.usage`, `.continuation_token` | `StreamChunk::StatusUpdate` | Background streams send `usage` mid-run. A `store: false` stream's updates carry no `interaction_id`; the crate dropped them until now. |
 | `Usage.initial_input_tokens` | `UsageMetadata::initial_input_tokens` | On every response |

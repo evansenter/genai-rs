@@ -5,6 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- **`CONTINUATION_MODEL` is `gemini-4-carbon`**, no longer
+  `gemini-4-argon`. The API now reports `gemini-4-carbon` as the model of a
+  `gemini-4-argon` response and refuses to continue the decode under that
+  name, so `continue_decode` failed with `400 Model mismatch on
+  continuation request`. To keep `gemini-4-argon`, set it again after the
+  call: `.continue_decode(&response).with_model("gemini-4-argon")` (#595).
+
+### Documentation
+
+- The API now refuses an environment source under `/etc` and running a
+  paused trigger, both with a 400; the examples and rustdoc no longer show
+  either. It leaves a safety setting's `method` out of a stored
+  interaction, serves webhooks on `/v1`, and shows the model a code
+  execution result replayed in the list form (#595).
+
 ## [0.16.0] - 2026-11-16
 
 Tracks the Interactions API as of `google-genai` 3.3.0 (swept 2026-11-14;
