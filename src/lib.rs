@@ -108,15 +108,12 @@ pub(crate) mod wire_fields;
 /// enforces it). It is a default, not a constraint:
 /// [`with_model`](InteractionBuilder::with_model) accepts any model id.
 ///
-/// Capability gap: this model rejects [`ThinkingLevel::Minimal`] with a
-/// 400.
-pub const DEFAULT_MODEL: &str = "gemini-3.8-flash";
+/// It accepts every [`ThinkingLevel`], and decoding continuation.
+pub const DEFAULT_MODEL: &str = "gemini-helium";
 
 /// The model to use for image generation.
 ///
-/// Image output is a separate model family from [`DEFAULT_MODEL`], and there
-/// is no 3.8 image model: `gemini-3.8-flash` answers an image request with
-/// text only.
+/// Image output is a separate model family from [`DEFAULT_MODEL`].
 pub const DEFAULT_IMAGE_MODEL: &str = "gemini-3.1-flash-image";
 
 /// The model to use for text-to-speech.
