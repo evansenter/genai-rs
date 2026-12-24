@@ -379,6 +379,11 @@ impl<'a> InteractionBuilder<'a> {
     /// not inherited, and the API refuses a turn that continues a tool
     /// search without it: send it, and the same deferred tools, every turn.
     ///
+    /// Add the deferred functions yourself, `#[tool]` ones included. Like any
+    /// tool set on the builder, this one stops the auto-function loop from
+    /// declaring the `#[tool]` registry on its own, and a declaration is
+    /// deferred only when marked so.
+    ///
     /// # Example
     ///
     /// ```no_run

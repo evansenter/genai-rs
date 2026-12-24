@@ -375,8 +375,13 @@ for call in response.function_calls() {
 ```
 
 The calls that follow are ordinary function calls, answered by your loop or
-by `create_with_auto_functions()`. Two rules:
+by `create_with_auto_functions()`. Three rules:
 
+- Add the deferred functions yourself, `#[tool]` ones included:
+  `.add_function(GetWeatherCallable.declaration().with_defer_loading(true))`.
+  Setting any tool, this one included, stops the auto-function loop from
+  declaring the `#[tool]` registry on its own. A `ToolService`'s functions are
+  still declared, deferred only if their own declaration says so.
 - Send `with_tool_search()` and the same functions on **every** turn. The API
   refuses a turn that continues a search without them.
 - In stateless history, replay the `ToolSearchCall` and `ToolSearchResult`
