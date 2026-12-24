@@ -601,10 +601,10 @@ mod tests {
             r#"{"type":"known","x":1}"#
         );
         // The type string wins over a "type" inside data, and comes first;
-        // the remaining entries follow in the data map's (sorted) order.
+        // the remaining entries follow in the data map's order.
         assert_eq!(
             merged(serde_json::json!({"b": 1, "type": "stale", "a": [true]})),
-            r#"{"type":"zz_new","a":[true],"b":1}"#
+            r#"{"type":"zz_new","b":1,"a":[true]}"#
         );
         // Data without a "type" key still goes out with one.
         assert_eq!(
@@ -637,7 +637,7 @@ mod tests {
         // The type string is ignored: data goes out exactly as captured.
         assert_eq!(
             verbatim(serde_json::json!({"b": 1, "type": "stale", "a": 2})),
-            r#"{"a":2,"b":1,"type":"stale"}"#
+            r#"{"b":1,"type":"stale","a":2}"#
         );
         assert_eq!(verbatim(serde_json::json!({"a": 1})), r#"{"a":1}"#);
         assert_eq!(verbatim(serde_json::json!("raw")), r#""raw""#);

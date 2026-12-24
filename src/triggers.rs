@@ -282,7 +282,7 @@ where
         None | Some(serde_json::Value::Null) => Ok(None),
         Some(serde_json::Value::Object(mut obj)) => {
             // Take `input` out and parse the rest: one parse each, no clone.
-            let raw_input = obj.remove("input");
+            let raw_input = obj.shift_remove("input");
             // Warn-and-drop like the arm below: a type mismatch on a
             // modeled field (numeric `model`, string `tools`) must not
             // zero the whole page either.

@@ -616,7 +616,7 @@ fn test_tool_unknown_serializes_type_merged_into_data() {
             "zeta": 1,
             "alpha": {"on": true}
         }))),
-        r#"{"type":"future_tool","alpha":{"on":true},"zeta":1}"#
+        r#"{"type":"future_tool","zeta":1,"alpha":{"on":true}}"#
     );
     // A hand-built unknown tool without "type" in its data still sends one.
     assert_eq!(

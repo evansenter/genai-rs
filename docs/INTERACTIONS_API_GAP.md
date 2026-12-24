@@ -121,6 +121,14 @@ from here rather than repeated.
 
 ### Models
 
+- **A schema's key order changes the answer** (2026-12-24). Asked for three
+  employees under a nested schema, models returned an array of 0 to 2 when
+  the schema listed an optional property (`founded`) before a required one
+  (`name`): `gemini-helium` in 13 of 45 requests and `gemini-3.8-flash` in
+  3 of 15. With `name` first, `gemini-helium` returned three in 70 of 70
+  and `gemini-3.8-flash` in 20 of 20; at `thinking_level: "low"`,
+  `gemini-helium` did in 15 of 15 even with `founded` first. The crate
+  sends the caller's order (D-076).
 - **`DEFAULT_MODEL` (`gemini-3.8-flash`)** rejects `thinking_level:
   "minimal"` with a 400. On 2026-09-24 the message was `'minimal' is not a
   supported thinking level for this model. Allowed values are: high, low,
