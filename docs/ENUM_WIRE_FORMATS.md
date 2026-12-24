@@ -574,7 +574,7 @@ there. On 2026-08-10, verified live, the reverse:
 
 `"minimal"`, `"low"`, `"medium"`, `"high"` and `"xhigh"` in
 `generation_config.thinking_level`. Which levels `DEFAULT_MODEL` accepts,
-the error it answers `"minimal"` with, which models take `"xhigh"` and what
+the error other models answer `"minimal"` with, which models take `"xhigh"` and what
 omitting the field does are under Models in `docs/INTERACTIONS_API_GAP.md`.
 `"xhigh"` is new in google-genai 3.3.0.
 
