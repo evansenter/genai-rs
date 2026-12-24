@@ -46,7 +46,7 @@ use crate::client::Client;
 use crate::errors::GenaiError;
 use crate::request::{InteractionInput, InteractionRequest};
 use crate::wire_enum::wire_enum;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::de::Deserializer;
 use serde::{Deserialize, Serialize};
 
@@ -203,7 +203,7 @@ pub struct Trigger {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "crate::serde_util::deserialize_lenient_timestamp::<_, crate::serde_util::ForTrigger>"
     )]
-    pub create_time: Option<DateTime<Utc>>,
+    pub create_time: Option<Timestamp>,
     /// Output only. When the trigger was last updated (`updated` accepted
     /// on deserialize; see [`Trigger::create_time`]).
     #[serde(
@@ -212,35 +212,35 @@ pub struct Trigger {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "crate::serde_util::deserialize_lenient_timestamp::<_, crate::serde_util::ForTrigger>"
     )]
-    pub update_time: Option<DateTime<Utc>>,
+    pub update_time: Option<Timestamp>,
     /// Output only. When the trigger last fired.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         deserialize_with = "crate::serde_util::deserialize_lenient_timestamp::<_, crate::serde_util::ForTrigger>"
     )]
-    pub last_run_time: Option<DateTime<Utc>>,
+    pub last_run_time: Option<Timestamp>,
     /// Output only. When the trigger next fires.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         deserialize_with = "crate::serde_util::deserialize_lenient_timestamp::<_, crate::serde_util::ForTrigger>"
     )]
-    pub next_run_time: Option<DateTime<Utc>>,
+    pub next_run_time: Option<Timestamp>,
     /// Output only. When the trigger was last paused.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         deserialize_with = "crate::serde_util::deserialize_lenient_timestamp::<_, crate::serde_util::ForTrigger>"
     )]
-    pub last_pause_time: Option<DateTime<Utc>>,
+    pub last_pause_time: Option<Timestamp>,
     /// Output only. When the trigger was last resumed.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         deserialize_with = "crate::serde_util::deserialize_lenient_timestamp::<_, crate::serde_util::ForTrigger>"
     )]
-    pub last_resume_time: Option<DateTime<Utc>>,
+    pub last_resume_time: Option<Timestamp>,
     /// Fields the API returned that this struct does not model, preserved
     /// for roundtrip (Evergreen).
     ///

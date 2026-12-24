@@ -4,7 +4,7 @@
 
 use super::{Trigger, TriggerExecutionStatus};
 use crate::paging;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 /// A single firing of a [`Trigger`].
@@ -42,21 +42,21 @@ pub struct TriggerExecution {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "crate::serde_util::deserialize_lenient_timestamp::<_, crate::serde_util::ForTriggerExecution>"
     )]
-    pub scheduled_time: Option<DateTime<Utc>>,
+    pub scheduled_time: Option<Timestamp>,
     /// Output only. When the execution started.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         deserialize_with = "crate::serde_util::deserialize_lenient_timestamp::<_, crate::serde_util::ForTriggerExecution>"
     )]
-    pub start_time: Option<DateTime<Utc>>,
+    pub start_time: Option<Timestamp>,
     /// Output only. When the execution finished.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         deserialize_with = "crate::serde_util::deserialize_lenient_timestamp::<_, crate::serde_util::ForTriggerExecution>"
     )]
-    pub end_time: Option<DateTime<Utc>>,
+    pub end_time: Option<Timestamp>,
     /// Fields the API returned that this struct does not model, preserved
     /// for roundtrip (Evergreen).
     ///

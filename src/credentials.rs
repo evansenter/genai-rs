@@ -41,7 +41,7 @@ use crate::paging;
 use crate::redact;
 use crate::serde_util::{ResourceName, deserialize_lenient_timestamp};
 use crate::wire_enum::wire_enum;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 struct ForCredential;
@@ -106,13 +106,13 @@ pub struct Credential {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "deserialize_lenient_timestamp::<_, ForCredential>"
     )]
-    pub create_time: Option<DateTime<Utc>>,
+    pub create_time: Option<Timestamp>,
     /// When the credential was last updated.
     #[serde(
         skip_serializing_if = "Option::is_none",
         deserialize_with = "deserialize_lenient_timestamp::<_, ForCredential>"
     )]
-    pub update_time: Option<DateTime<Utc>>,
+    pub update_time: Option<Timestamp>,
     /// Unmodeled fields, preserved for roundtrip (Evergreen).
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,

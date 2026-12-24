@@ -5,7 +5,7 @@
 //! `steps` array (API revision 2026-05-20).
 
 use base64::Engine;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::content::{Annotation, Content};
@@ -194,11 +194,11 @@ pub struct InteractionResponse {
 
     /// Timestamp when the interaction was created (ISO 8601 UTC)
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub created: Option<DateTime<Utc>>,
+    pub created: Option<Timestamp>,
 
     /// Timestamp when the interaction was last updated (ISO 8601 UTC)
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub updated: Option<DateTime<Utc>>,
+    pub updated: Option<Timestamp>,
 
     /// The system instruction the interaction ran with. Only a stored
     /// interaction read back with

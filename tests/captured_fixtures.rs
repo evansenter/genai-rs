@@ -196,7 +196,7 @@ fn every_captured_fixture_is_dated_and_complete() {
         let f = fixture(name);
         let date = f["captured"].as_str().unwrap_or_default();
         assert!(
-            chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").is_ok(),
+            date.parse::<jiff::civil::Date>().is_ok(),
             "{name}: `captured` is not a YYYY-MM-DD date: {date:?}"
         );
         assert!(f["request"]["method"].is_string(), "{name}: request.method");

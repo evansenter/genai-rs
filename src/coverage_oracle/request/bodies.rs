@@ -367,12 +367,12 @@ pub(super) fn webhooks() -> Vec<Value> {
         state: Some(WebhookState::Enabled),
         signing_secrets: Some(vec![SigningSecret {
             truncated_secret: Some("abc".into()),
-            expire_time: Some(chrono::DateTime::UNIX_EPOCH),
+            expire_time: Some(jiff::Timestamp::UNIX_EPOCH),
             extra: serde_json::Map::new(),
         }]),
         new_signing_secret: Some("secret".into()),
-        create_time: Some(chrono::DateTime::UNIX_EPOCH),
-        update_time: Some(chrono::DateTime::UNIX_EPOCH),
+        create_time: Some(jiff::Timestamp::UNIX_EPOCH),
+        update_time: Some(jiff::Timestamp::UNIX_EPOCH),
         extra: serde_json::Map::new(),
     };
     vec![to_value(&WebhookInput::from(&webhook))]

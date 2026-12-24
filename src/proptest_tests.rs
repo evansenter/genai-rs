@@ -8,7 +8,7 @@
 //! (serialize -> deserialize -> re-serialize must be stable); types with
 //! well-behaved `PartialEq` are compared directly.
 
-use chrono::{DateTime, TimeZone, Utc};
+use jiff::Timestamp;
 use proptest::prelude::*;
 use proptest::test_runner::TestCaseError;
 
@@ -202,15 +202,13 @@ fn arb_unknown_object() -> impl Strategy<Value = serde_json::Value> {
     })
 }
 
-/// Strategy for generating DateTime<Utc> values.
+/// Strategy for generating Timestamp values.
 /// Uses second precision to ensure reliable roundtrip (avoiding nanosecond precision issues).
-fn arb_datetime() -> impl Strategy<Value = DateTime<Utc>> {
+fn arb_datetime() -> impl Strategy<Value = Timestamp> {
     // Generate timestamps between 2020-01-01 and 2030-01-01 (reasonable range)
     (0i64..315_360_000).prop_map(|offset_secs| {
         // Base: 2020-01-01 00:00:00 UTC (timestamp 1577836800)
-        Utc.timestamp_opt(1_577_836_800 + offset_secs, 0)
-            .single()
-            .expect("valid timestamp")
+        Timestamp::from_second(1_577_836_800 + offset_secs).expect("valid timestamp")
     })
 }
 

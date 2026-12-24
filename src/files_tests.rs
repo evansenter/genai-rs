@@ -468,17 +468,14 @@ fn files_handle_and_list_debug_redact_the_api_key() {
 /// Property-based tests for serialization roundtrips using proptest.
 mod proptest_tests {
     use super::*;
-    use chrono::TimeZone;
     use proptest::prelude::*;
 
-    /// Strategy for generating DateTime<Utc> values.
+    /// Strategy for generating Timestamp values.
     /// Uses second precision to ensure reliable roundtrip.
-    fn arb_datetime() -> impl Strategy<Value = DateTime<Utc>> {
+    fn arb_datetime() -> impl Strategy<Value = Timestamp> {
         // Generate timestamps between 2020-01-01 and 2030-01-01
         (0i64..315_360_000).prop_map(|offset_secs| {
-            Utc.timestamp_opt(1_577_836_800 + offset_secs, 0)
-                .single()
-                .expect("valid timestamp")
+            Timestamp::from_second(1_577_836_800 + offset_secs).expect("valid timestamp")
         })
     }
 

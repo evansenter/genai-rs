@@ -264,8 +264,8 @@ async fn every_request_body_a_verb_sends_fits_its_binding_class() {
     webhook.state = Some(WebhookState::Enabled);
     webhook.signing_secrets = Some(vec![SigningSecret::default()]);
     webhook.new_signing_secret = Some("secret".into());
-    webhook.create_time = Some(chrono::DateTime::UNIX_EPOCH);
-    webhook.update_time = Some(chrono::DateTime::UNIX_EPOCH);
+    webhook.create_time = Some(jiff::Timestamp::UNIX_EPOCH);
+    webhook.update_time = Some(jiff::Timestamp::UNIX_EPOCH);
     client
         .webhooks()
         .create(&webhook)
