@@ -32,16 +32,6 @@ pub(super) const SPARSE: &[Allowed] = &[
     ),
     ("interactions.StepDeltaMetadata.total_usage", EMPTY_METADATA),
     ("StepDeltaMetadata.total_usage", EMPTY_METADATA),
-    (
-        "interactions.SystemInputStep.added_tools",
-        "The system-input step is new in the 3.9.0 baseline and not modeled \
-         yet; enumerated debt until modeled.",
-    ),
-    (
-        "SystemInputStep.added_tools",
-        "The system-input step is new in the 3.9.0 baseline and not modeled \
-         yet; enumerated debt until modeled.",
-    ),
 ];
 
 const EMPTY_METADATA: &str = "A step.delta's `metadata` holds only \

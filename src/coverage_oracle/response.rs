@@ -149,6 +149,15 @@ pub(super) fn values() -> BTreeMap<&'static str, Value> {
             "Function.parameters",
             json!({"type": "object", "properties": {"city": {"type": "string"}}}),
         ),
+        // As above: a client-side search function's JSON Schema.
+        (
+            "interactions.ToolSearch.parameters",
+            json!({"type": "object", "properties": {"city": {"type": "string"}}}),
+        ),
+        (
+            "ToolSearch.parameters",
+            json!({"type": "object", "properties": {"city": {"type": "string"}}}),
+        ),
         // `Dict[str, Union[EnvVar, str]]`; the string arm is rejected live
         // (`docs/INTERACTIONS_API_GAP.md`, the 2.25.0 sweep), so only the
         // object arm is ever served.
@@ -424,9 +433,8 @@ const FREE_FORM: &[&str] = &[
 ];
 
 /// Classes a step or delta reaches only through a variant the crate does
-/// not model yet (the 3.9.0 system-input and tool-search steps and
-/// deltas, the image-annotation delta, and the tool and media-processing
-/// configs inside them): the whole variant reads as `Unknown`, so a new
+/// not model yet (the 3.9.0 system-input step, the image-annotation delta,
+/// and the tool and media-processing configs inside them): the whole variant reads as `Unknown`, so a new
 /// field there is kept verbatim in that variant, not reported per class.
 /// Each entry goes when its variant is modeled.
 const UNMODELED_VARIANT: &[&str] = &[
@@ -439,7 +447,6 @@ const UNMODELED_VARIANT: &[&str] = &[
     "interactions.ExaAISearchConfig",
     "interactions.FileSearch",
     "interactions.Filter",
-    "interactions.Function",
     "interactions.GoogleMaps",
     "interactions.GoogleSearch",
     "interactions.HybridSearch",
@@ -458,11 +465,6 @@ const UNMODELED_VARIANT: &[&str] = &[
     "interactions.SpreadsheetProcessingOptions",
     "interactions.SystemInputStep",
     "interactions.ToolSearch",
-    "interactions.ToolSearchCallDelta",
-    "interactions.ToolSearchCallStep",
-    "interactions.ToolSearchCallStepArguments",
-    "interactions.ToolSearchResultDelta",
-    "interactions.ToolSearchResultStep",
     "interactions.URLContext",
     "interactions.VertexAISearchConfig",
 ];

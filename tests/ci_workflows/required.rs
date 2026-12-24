@@ -193,8 +193,8 @@ fn the_required_step_check_catches_what_it_claims_to() {
         ),
         // ... or in a matrix value the integration loop splices in.
         workflow.replacen(
-            "            tests: \"function_calling_tests tool_service_tests\"\n",
-            "            tests: \"function_calling_tests tool_service_tests; true\"\n",
+            "            tests: \"function_calling_tests tool_service_tests tool_search_tests\"\n",
+            "            tests: \"function_calling_tests tool_service_tests tool_search_tests; true\"\n",
             1,
         ),
         // The smoke loop's exit on an example's third failure dropped, so

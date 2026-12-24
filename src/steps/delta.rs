@@ -314,6 +314,27 @@ pub enum StepDelta {
         /// Unmodeled wire fields ([`StepDelta::extra`]).
         extra: serde_json::Map<String, serde_json::Value>,
     },
+    /// Tool search call delta (`type: "tool_search_call"`): the arguments
+    /// and signature `step.start` leaves out.
+    ToolSearchCall {
+        /// Names of the functions the search picked.
+        function_names: Vec<String>,
+        /// Opaque signature.
+        signature: Option<String>,
+        /// Unmodeled `arguments` keys ([`StepDelta::arguments_extra`]).
+        arguments_extra: serde_json::Map<String, serde_json::Value>,
+        /// Unmodeled wire fields ([`StepDelta::extra`]).
+        extra: serde_json::Map<String, serde_json::Value>,
+    },
+    /// Tool search result delta (`type: "tool_search_result"`).
+    ToolSearchResult {
+        /// The loaded declarations.
+        result: Vec<crate::tools::Tool>,
+        /// Opaque signature.
+        signature: Option<String>,
+        /// Unmodeled wire fields ([`StepDelta::extra`]).
+        extra: serde_json::Map<String, serde_json::Value>,
+    },
     /// Unknown delta type for forward compatibility.
     Unknown {
         /// The unrecognized type name from the API.

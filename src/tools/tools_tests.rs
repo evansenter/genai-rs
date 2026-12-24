@@ -96,6 +96,8 @@ fn test_tool_function_roundtrip() {
             serde_json::json!({}),
             vec![],
         )),
+        defer_loading: None,
+        short_description: None,
         extra: Default::default(),
     };
     let json = serde_json::to_string(&tool).expect("Serialization failed");
@@ -114,6 +116,7 @@ fn test_tool_mcp_server_roundtrip() {
         url: "https://mcp.example.com/api".to_string(),
         allowed_tools: None,
         headers: None,
+        defer_loading: None,
         extra: Default::default(),
     };
     let json = serde_json::to_string(&tool).expect("Serialization failed");
@@ -154,6 +157,7 @@ fn test_tool_mcp_server_with_optional_fields_roundtrip() {
             "Authorization".to_string(),
             "Bearer token".to_string(),
         )])),
+        defer_loading: None,
         extra: Default::default(),
     };
     let json = serde_json::to_string(&tool).expect("Serialization failed");
@@ -343,6 +347,8 @@ fn test_tool_known_types_helper_methods() {
             serde_json::json!({}),
             vec![],
         )),
+        defer_loading: None,
+        short_description: None,
         extra: Default::default(),
     };
     assert!(!function.is_unknown());
@@ -462,6 +468,8 @@ fn test_tool_serializes_type_first_then_fields_in_order() {
                 serde_json::json!({}),
                 vec![]
             )),
+            defer_loading: None,
+            short_description: None,
             extra: Default::default(),
         }),
         r#"{"type":"function","name":"get_weather","description":"Weather","parameters":{"type":"object","properties":{}}}"#
@@ -507,6 +515,7 @@ fn test_tool_serializes_type_first_then_fields_in_order() {
                 ..Default::default()
             }]),
             headers: Some(HashMap::from([("X-Key".to_string(), "k".to_string())])),
+            defer_loading: None,
             extra: Default::default(),
         }),
         r#"{"type":"mcp_server","name":"srv","url":"https://mcp.example","allowed_tools":[{"tools":["t"]}],"headers":{"X-Key":"k"}}"#
@@ -569,6 +578,7 @@ fn test_tool_omits_none_and_empty_optional_fields() {
                 url: "https://mcp.example".to_string(),
                 allowed_tools,
                 headers,
+                defer_loading: None,
                 extra: Default::default(),
             }),
             r#"{"type":"mcp_server","name":"srv","url":"https://mcp.example"}"#

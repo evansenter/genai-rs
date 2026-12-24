@@ -42,7 +42,8 @@ the bindings is modeled until it is probed. The 2.25.0 sweep found both:
   2.34.0 sweep), and the string arm of `environment.env`.
 - **The API accepted surface the bindings lacked:** the tool types
   `filesystem`, `tool_search`, `manage_task`, `schedule`, `bash` (rejected
-  with a 400 since the 2.34.0 sweep); the annotation types
+  with a 400 since the 2.34.0 sweep, but for `tool_search`: see
+  [Tool search](#tool-search-live-2026-12-24)); the annotation types
   `in_context_file_citation` and `reference_metadata`; and extra usage and
   environment fields.
 
@@ -812,6 +813,30 @@ could carry was probed live on 2026-12-24, on `gemini-helium`.
 | The `audio_timing` annotation | On none of the speech (`gemini-3.8-flash-tts`), music (`lyria-4`) and transcription (`gemini-transcribe-1`) responses checked, with word timestamps asked for in the last, which still sends `word_info`. It reads as `Annotation::Unknown` if it comes |
 | New model ids (`gemini-transcribe-1`, `lyria-4`) | Model ids are open strings; both are served |
 
+## Tool search (live 2026-12-24)
+
+In the bindings since google-genai 3.9.0; probed on `gemini-helium` and
+`gemini-3.8-flash`.
+
+- **Server-side** (`{"type": "tool_search"}`, or `execution: "server"`): the
+  response holds `tool_search_call`, `tool_search_result`, then a plain
+  `function_call`. It is harmless with nothing deferred, and
+  `short_description` is optional.
+- **Deferred without the tool** is refused: `400 tool_search tool must be
+  specified when using defer_loading.`
+- **Every later turn needs it too.** Continuing by `previous_interaction_id`
+  without it: `400 tools must include tool_search when continuing...`. A
+  stateless replay without the two search steps: `400 Server side tool call
+  context must be circulated...`; with them unchanged it works.
+- **Client-side** (`execution: "client"` with a `name`, `description` and
+  `parameters`): the model calls that function as a plain `function_call`,
+  and a `function_result` answers it. Answering with a `tool_search_result`
+  step, as its name suggests, is a `400 Tool response part is missing
+  thought_signature.`
+- **On an MCP server**, `defer_loading` is unverified: the public server
+  tried answered 504.
+- A stored interaction serves `defer_loading` and the tool back as sent.
+
 ## Sweep 3.0.0 → 3.3.0 (2026-11-14)
 
 google-genai 3.3.0 was released 2026-11-12 (3.1.0 and 3.2.0, between
@@ -896,7 +921,7 @@ and the bindings don't list. Deprecated upstream but still accepted:
 |---|---|
 | `VideoTask` `upscale` | `400 ... Supported values: text_to_video, image_to_video, reference_to_video, edit, extend` |
 | `continuation_ids` | Never returned (again on 2026-11-05, on a decode continued twice); as a request field, `400 Unknown parameter` |
-| Server-only tool types (`bash`, `filesystem`, `tool_search`, `manage_task`, `schedule`) | Now rejected with a 400 that lists the supported tool types (they were accepted bare in 2.25.0's sweep) |
+| Server-only tool types (`bash`, `filesystem`, `tool_search`, `manage_task`, `schedule`) | Now rejected with a 400 that lists the supported tool types (they were accepted bare in 2.25.0's sweep). `tool_search` is accepted again: [Tool search](#tool-search-live-2026-12-24) |
 | New model ids (`gemini-4-argon`, `gemini-3.5-flash-lite`, `gemini-nano-banana-2.1`, `gemini-omni-*`, `lyria-3.5`, ...) | Model ids are open strings. All eight exist via `/v1beta/models`. |
 
 ### Found, then modeled (2026-11-05)

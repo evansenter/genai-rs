@@ -182,6 +182,7 @@ fields (`delta.extra()`), and the call deltas an `arguments_extra`; match with
 | `GoogleMapsCall` / `GoogleMapsResult` | `google_maps_*` | Google Maps |
 | `ProcessingCall` / `ProcessingResult` | `processing_*` | Media processing for agentic video. Carries the signature that `step.start` announces as `""`; the assembled `Completed` response keeps it |
 | `RetrievalCall` / `RetrievalResult` | `retrieval_*` | Retrieval tool (Vertex-only) |
+| `ToolSearchCall` / `ToolSearchResult` | `tool_search_*` | Server-side search over deferred functions |
 | `McpServerToolCall` / `McpServerToolResult` | `mcp_server_tool_*` | Not observed in a stream: the last streamed MCP calls seen arrived as `function_call` / `function_result` deltas named `<server>:<tool>`, while a stored response carries `mcp_server_tool_*` steps ([MCP identity](ENUM_WIRE_FORMATS.md#step)) |
 | `Unknown { delta_type, data }` | anything else | Preserved for forward compatibility |
 

@@ -13,8 +13,6 @@ const MEDIA_PROCESSING: &str = "New in the 3.9.0 baseline (media processing \
      options): not sent until it is modeled.";
 const CACHE_CONTROL: &str = "New in the 3.9.0 baseline (cache control): \
      not sent until it is modeled.";
-const TOOL_SEARCH: &str = "New in the 3.9.0 baseline (tool search and \
-     defer_loading): not sent until it is modeled.";
 const SYSTEM_INPUT: &str = "New in the 3.9.0 baseline (system-input step): \
      not sent until it is modeled.";
 const IMAGE_ANNOTATION: &str = "New in the 3.9.0 baseline (image \
@@ -112,8 +110,6 @@ pub(in crate::coverage_oracle) const NOT_SENT: &[Allowed] = &[
     ),
     ("interactions.Environment.custom_config", ENV_FIELD),
     ("interactions.Environment.mode", ENV_FIELD),
-    ("interactions.Function.defer_loading", TOOL_SEARCH),
-    ("interactions.Function.short_description", TOOL_SEARCH),
     (
         "interactions.GenerationConfig.stream_function_call_arguments",
         FIELD_BATCH,
@@ -133,7 +129,6 @@ pub(in crate::coverage_oracle) const NOT_SENT: &[Allowed] = &[
     ("interactions.ImageURLCitation.title", IMAGE_ANNOTATION),
     ("interactions.ImageURLCitation.type", IMAGE_ANNOTATION),
     ("interactions.ImageURLCitation.url", IMAGE_ANNOTATION),
-    ("interactions.MCPServer.defer_loading", TOOL_SEARCH),
     (
         "interactions.PageProcessingOptions.content_layers",
         MEDIA_PROCESSING,
@@ -168,23 +163,6 @@ pub(in crate::coverage_oracle) const NOT_SENT: &[Allowed] = &[
     ("interactions.SystemInputStep.content", SYSTEM_INPUT),
     ("interactions.SystemInputStep.removed_tools", SYSTEM_INPUT),
     ("interactions.SystemInputStep.type", SYSTEM_INPUT),
-    ("interactions.ToolSearch.description", TOOL_SEARCH),
-    ("interactions.ToolSearch.execution", TOOL_SEARCH),
-    ("interactions.ToolSearch.name", TOOL_SEARCH),
-    ("interactions.ToolSearch.parameters", TOOL_SEARCH),
-    ("interactions.ToolSearch.type", TOOL_SEARCH),
-    ("interactions.ToolSearchCallStep.arguments", TOOL_SEARCH),
-    ("interactions.ToolSearchCallStep.id", TOOL_SEARCH),
-    ("interactions.ToolSearchCallStep.signature", TOOL_SEARCH),
-    ("interactions.ToolSearchCallStep.type", TOOL_SEARCH),
-    (
-        "interactions.ToolSearchCallStepArguments.function_names",
-        TOOL_SEARCH,
-    ),
-    ("interactions.ToolSearchResultStep.call_id", TOOL_SEARCH),
-    ("interactions.ToolSearchResultStep.result", TOOL_SEARCH),
-    ("interactions.ToolSearchResultStep.signature", TOOL_SEARCH),
-    ("interactions.ToolSearchResultStep.type", TOOL_SEARCH),
     ("interactions.URLCitation.image_url", FIELD_BATCH),
     ("interactions.WordInfo.language_code", FIELD_BATCH),
     (

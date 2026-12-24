@@ -485,3 +485,49 @@ fn retrieval_steps_roundtrip_the_binding_shape() {
     ));
     assert_eq!(serde_json::to_value(&step).unwrap(), result);
 }
+
+/// The pair the API serves for a server-side tool search. Stateless history
+/// sends it back, and the API refuses the turn if it is changed or missing.
+#[test]
+fn tool_search_steps_round_trip() {
+    let call = json!({
+        "type": "tool_search_call",
+        "id": "call_1",
+        "arguments": {"function_names": ["get_weather"]},
+        "signature": "Es8E",
+    });
+    let result = json!({
+        "type": "tool_search_result",
+        "call_id": "call_1",
+        "result": [{
+            "type": "function",
+            "name": "default_api:get_weather",
+            "description": "Gets the current weather in a city",
+            "parameters": {
+                "type": "object",
+                "properties": {"city": {"type": "string"}},
+                "required": ["city"],
+            },
+        }],
+        "signature": "EpgD",
+    });
+
+    let step: Step = serde_json::from_value(call.clone()).unwrap();
+    assert!(
+        matches!(&step, Step::ToolSearchCall { id, function_names, .. }
+            if id == "call_1" && function_names == &["get_weather"])
+    );
+    assert_eq!(step.step_type(), "tool_search_call");
+    assert_eq!(step.signature(), Some("Es8E"));
+    assert_eq!(serde_json::to_value(&step).unwrap(), call);
+
+    let step: Step = serde_json::from_value(result.clone()).unwrap();
+    assert!(
+        matches!(&step, Step::ToolSearchResult { call_id, result, .. }
+            if call_id == "call_1"
+                && matches!(&result[..], [Tool::Function { name, .. }] if name == "default_api:get_weather"))
+    );
+    assert_eq!(step.step_type(), "tool_search_result");
+    assert_eq!(step.signature(), Some("EpgD"));
+    assert_eq!(serde_json::to_value(&step).unwrap(), result);
+}

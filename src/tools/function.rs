@@ -7,6 +7,10 @@ pub struct FunctionDeclaration {
     name: String,
     description: String,
     parameters: FunctionParameters,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    defer_loading: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    short_description: Option<String>,
 }
 
 /// Represents the parameters schema for a function.
@@ -43,6 +47,8 @@ impl FunctionDeclaration {
             name: name.into(),
             description: description.into(),
             parameters,
+            defer_loading: None,
+            short_description: None,
         }
     }
 
@@ -70,6 +76,46 @@ impl FunctionDeclaration {
         &self.parameters
     }
 
+    /// Whether the function waits for tool search to load it; see
+    /// [`with_defer_loading`](Self::with_defer_loading).
+    #[must_use]
+    pub fn defer_loading(&self) -> Option<bool> {
+        self.defer_loading
+    }
+
+    /// Returns the shorter description, if one is set.
+    #[must_use]
+    pub fn short_description(&self) -> Option<&str> {
+        self.short_description.as_deref()
+    }
+
+    /// Leaves the declaration out of the prompt until tool search picks it
+    /// ([`with_tool_search`](crate::InteractionBuilder::with_tool_search),
+    /// without which the API refuses it). Works on a `#[tool]` function's
+    /// declaration too.
+    ///
+    /// ```
+    /// use genai_rs::FunctionDeclaration;
+    ///
+    /// let lookup = FunctionDeclaration::builder("lookup_order")
+    ///     .with_description("Looks up an order by its number")
+    ///     .build()
+    ///     .with_defer_loading(true);
+    /// assert_eq!(lookup.defer_loading(), Some(true));
+    /// ```
+    #[must_use]
+    pub fn with_defer_loading(mut self, defer: bool) -> Self {
+        self.defer_loading = Some(defer);
+        self
+    }
+
+    /// Sets a shorter description, for a deferred function.
+    #[must_use]
+    pub fn with_short_description(mut self, description: impl Into<String>) -> Self {
+        self.short_description = Some(description.into());
+        self
+    }
+
     /// Converts this FunctionDeclaration into a Tool for API requests
     #[must_use]
     pub fn into_tool(self) -> Tool {
@@ -77,6 +123,8 @@ impl FunctionDeclaration {
             name: self.name,
             description: Some(self.description),
             parameters: Some(self.parameters),
+            defer_loading: self.defer_loading,
+            short_description: self.short_description,
             extra: serde_json::Map::new(),
         }
     }
@@ -213,6 +261,8 @@ impl FunctionDeclarationBuilder {
                 required: self.required,
                 extra: serde_json::Map::new(),
             },
+            defer_loading: None,
+            short_description: None,
         }
     }
 }

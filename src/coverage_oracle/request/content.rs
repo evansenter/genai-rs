@@ -13,7 +13,7 @@ use crate::steps::{FunctionResultPayload, Step};
 use crate::tools::{
     AllowedTools, ExaAiSearchConfig, FunctionCallingMode, FunctionParameters, HybridSearchConfig,
     ParallelAiSearchConfig, RagFilter, RagRanking, RagResource, RagRetrievalConfig, RagStoreConfig,
-    RankService, RetrievalType, SearchType, Tool, VertexAiSearchConfig,
+    RankService, RetrievalType, SearchType, Tool, ToolSearchExecution, VertexAiSearchConfig,
 };
 
 fn annotations() -> Vec<Annotation> {
@@ -306,6 +306,19 @@ pub(super) fn steps() -> Vec<Step> {
             signature: Some("c2ln".into()),
             extra: Map::new(),
         },
+        Step::ToolSearchCall {
+            id: "c10".into(),
+            function_names: vec!["get_weather".into()],
+            signature: Some("c2ln".into()),
+            arguments_extra: Map::new(),
+            extra: Map::new(),
+        },
+        Step::ToolSearchResult {
+            call_id: "c10".into(),
+            result: vec![tools().remove(0)],
+            signature: Some("c2ln".into()),
+            extra: Map::new(),
+        },
     ];
     for result in payloads {
         all.push(Step::FunctionResult {
@@ -356,6 +369,8 @@ pub(super) fn steps() -> Vec<Step> {
             | Step::ProcessingResult { .. }
             | Step::RetrievalCall { .. }
             | Step::RetrievalResult { .. }
+            | Step::ToolSearchCall { .. }
+            | Step::ToolSearchResult { .. }
             | Step::Unknown { .. } => {}
         }
     }
@@ -390,6 +405,20 @@ fn rag_store_config() -> RagStoreConfig {
     }
 }
 
+fn tool_search(execution: ToolSearchExecution) -> Tool {
+    Tool::ToolSearch {
+        execution: Some(execution),
+        name: Some("find_tools".into()),
+        description: Some("Finds tools".into()),
+        parameters: Some(FunctionParameters::new(
+            "object",
+            json!({"query": {"type": "string"}}),
+            vec!["query".into()],
+        )),
+        extra: Default::default(),
+    }
+}
+
 /// Every `Tool` variant, every field set.
 pub(super) fn tools() -> Vec<Tool> {
     let all = vec![
@@ -401,6 +430,8 @@ pub(super) fn tools() -> Vec<Tool> {
                 json!({"city": {"type": "string"}}),
                 vec!["city".into()],
             )),
+            defer_loading: Some(true),
+            short_description: Some("weather".into()),
             extra: Default::default(),
         },
         Tool::GoogleSearch {
@@ -435,6 +466,7 @@ pub(super) fn tools() -> Vec<Tool> {
                 extra: Default::default(),
             }]),
             headers: Some(HashMap::from([("Authorization".into(), "Bearer x".into())])),
+            defer_loading: Some(true),
             extra: Default::default(),
         },
         Tool::FileSearch {
@@ -465,6 +497,8 @@ pub(super) fn tools() -> Vec<Tool> {
             rag_store_config: Some(Box::new(rag_store_config())),
             extra: Default::default(),
         },
+        tool_search(ToolSearchExecution::Server),
+        tool_search(ToolSearchExecution::Client),
     ];
     for tool in &all {
         match tool {
@@ -477,6 +511,7 @@ pub(super) fn tools() -> Vec<Tool> {
             | Tool::McpServer { .. }
             | Tool::FileSearch { .. }
             | Tool::Retrieval { .. }
+            | Tool::ToolSearch { .. }
             | Tool::Unknown { .. } => {}
         }
     }

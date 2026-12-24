@@ -147,8 +147,11 @@ fields the API checks on replay:
 - `Step::ProcessingCall { signature, .. }`, emitted for video sent with
   `VideoProcessing::Agentic`, carries a ~36KB signature that is also required
   (`400 Processing call step is missing signature` without it).
+- `Step::ToolSearchCall` and `Step::ToolSearchResult`, emitted when the
+  request has `with_tool_search()`, must both be replayed, and the tool sent
+  again.
 
-Both requirements are recorded under Step in
+These requirements are recorded under Step in
 [Enum Wire Formats](ENUM_WIRE_FORMATS.md#step).
 
 Replaying thought signatures is accepted (`test_stateless_with_thinking_function_calling`).

@@ -81,6 +81,7 @@ the shape was a `Content` block rather than a step.
 | 49 | `Question` | `question_type` | Decision questions: noul/choice/score (request only; `Unknown` is sent as its data) |
 | 50 | `Answer` | `answer_type` | Decision answers: noul/choice/score |
 | 51 | `BlockReason` | `reason_type` | A decision's `prompt_feedback.block_reason` |
+| 52 | `ToolSearchExecution` | `execution_type` | server/client |
 
 The Antigravity harness enums are listed in their
 [own section](#antigravity-harness-protocol-feature-antigravity).
@@ -120,8 +121,8 @@ variant of `Step`, `StepDelta`, `Content` and `Annotation` has an `extra`
 map holding the keys it does not model, read with `extra()` and edited
 with `extra_mut()`. The call steps and deltas that flatten a nested
 `arguments` object (`code_execution_call`, `url_context_call`,
-`google_search_call`, `google_maps_call`, `retrieval_call`) keep its other
-keys in `arguments_extra`, merged back into `arguments` on serialize. The
+`google_search_call`, `google_maps_call`, `retrieval_call`,
+`tool_search_call`) keep its other keys in `arguments_extra`, merged back into `arguments` on serialize. The
 result items (`GoogleSearchResultItem`, `UrlContextResultItem`,
 `GoogleMapsResultItem`), `Place`, `ReviewSnippet`,
 `StepError` and `VideoProcessing::StaticSegment` keep theirs in a flattened
@@ -188,13 +189,15 @@ known variant of `Tool`, `ResponseFormat` and `TranscriptionMode` has an
 | `ThinkingLevel` | lowercase | `"minimal"`, `"low"`, `"medium"`, `"high"`, `"xhigh"` | Which levels `DEFAULT_MODEL` accepts, and which models take `xhigh`, is under Models in `docs/INTERACTIONS_API_GAP.md` |
 | `Resolution` | snake_case | `"low"`, `"medium"`, `"high"`, `"ultra_high"` | Verified 2026-01-05 (pre-revision) |
 | `VideoProcessing` | string or object | `"static"` / `"agentic"` / `{"type": "static", "start_offset": "5s", "fps": 1}` | The window is the cost lever among the `static` forms. Only valid inside a `user_input` step. Measured live 2026-08-18 |
-| `Tool::Function` | object | `{"type": "function", "name": "get_time", "description": "...", "parameters": {...}}` | Only `name` is needed: a function tool sent with just a `name` is accepted and called, and a stored read serves it that way (live 2026-11-05). `description` and `parameters` are left out when `None`; `FunctionParameters` keeps schema keywords it doesn't model. A tool read without its optional fields is still `Tool::Function`, not `Unknown` |
+| `Tool::Function` | object | `{"type": "function", "name": "get_time", "description": "...", "parameters": {...}, "defer_loading"?, "short_description"?}` | Only `name` is needed: a function tool sent with just a `name` is accepted and called, and a stored read serves it that way (live 2026-11-05). `description` and `parameters` are left out when `None`; `FunctionParameters` keeps schema keywords it doesn't model. A tool read without its optional fields is still `Tool::Function`, not `Unknown` |
 | `Tool::FileSearch` | object | `{"type": "file_search", "file_search_store_names": [...]}` | Rust `store_names` → wire `file_search_store_names`, left out when the list is empty. Verified live 2026-08-16 |
 | `Tool::GoogleSearch` | object + optional array | `{"type": "google_search", "search_types": ["web_search"]}` | |
 | `Tool::GoogleMaps` | object + optional fields | `{"type": "google_maps", "enable_widget": true, "latitude": ..., "longitude": ...}` | `latitude`/`longitude` verified live 2026-11-07: a stored read serves them back as sent. What they do is under Tools in `docs/INTERACTIONS_API_GAP.md` |
 | `Tool::ComputerUse` | snake_case object | `{"type": "computer_use", "environment": "browser", ...}` | Verified live 2026-11-07, every field stored as sent; see [Computer Use](#computer-use). An empty `environment` (as read from a tool without one) is left out; so are an `mcp_server` tool's empty `name` and `url` |
 | `Tool::Retrieval` | object | `{"type": "retrieval", "retrieval_types": [...], ...}` | **Rejected by the Gemini API** as Vertex-only (live 2026-07) |
 | `RetrievalType` | snake_case | `"vertex_ai_search"`, `"rag_store"` | Not verifiable on the Gemini API |
+| `Tool::ToolSearch` | object | `{"type": "tool_search"}` / `{"type": "tool_search", "execution": "client", "name": ..., "description": ..., "parameters": {...}}` | Both forms accepted live 2026-12-24; what each does is under Tool search in `docs/INTERACTIONS_API_GAP.md` |
+| `ToolSearchExecution` | lowercase | `"server"`, `"client"` | Both accepted live 2026-12-24; another value is a 400 that lists these two |
 | `SpeechConfig` | **list** of flat objects | `[{"voice": "Kore", "language": "en-US", "speaker": "Alice"}]` | The crate sends the list. See [speech_config wire forms](#speech_config-wire-forms) (live 2026-09-24) |
 | `WebhookEvent` | dotted lowercase | `"batch.succeeded"`, `"interaction.completed"`, `"video.generated"` | Verified live 2026-07: the API's validation error lists exactly our 7 values |
 | `WebhookState` | snake_case | `"enabled"`, `"disabled"`, `"disabled_due_to_failed_deliveries"` | Output only. `enabled`/`disabled` observed live 2026-07 |
@@ -291,11 +294,13 @@ fields, and the `function_call` `signature`) were verified live 2026-07.
 | `processing_result` | `ProcessingResult` | `{"call_id", "signature"?}`. Same replay requirement |
 | `retrieval_call` | `RetrievalCall` | `{"id", "arguments": {"queries": [...]}, "retrieval_type"?, "signature"?}`. Vertex-only |
 | `retrieval_result` | `RetrievalResult` | `{"call_id", "is_error"?, "signature"?}`. Vertex-only |
+| `tool_search_call` | `ToolSearchCall` | `{"id", "arguments": {"function_names": [...]}, "signature"}` (live 2026-12-24, `gemini-helium` and `gemini-3.8-flash`). Required, with its result, on stateless replay |
+| `tool_search_result` | `ToolSearchResult` | `{"call_id", "result": [Tool], "signature"}` (live 2026-12-24). Each item is a `function` tool whose `name` has a `default_api:` prefix that the `function_call` after it does not |
 | anything else | `Unknown { step_type, data }` | Round-trips losslessly |
 
 `function_call` (and, per spec, `mcp_server_tool_call`) keep arguments raw.
 The built-in tool calls nest theirs in `arguments`, and the crate flattens
-them into `urls`, `queries`, `language` and `code`; any other key of
+them into `urls`, `queries`, `function_names`, `language` and `code`; any other key of
 `arguments` is kept in `arguments_extra` (see
 [Unknown fields on known variants](#unknown-fields-on-known-variants)).
 
@@ -357,6 +362,7 @@ below that differ from the variant names were verified live 2026-11-07 on
 | `code_execution_*`, `url_context_*`, `google_search_*`, `file_search_*`, `google_maps_*`, `mcp_server_tool_*` | matching variants | Call deltas carry the flattened fields, plus `arguments_extra`. `mcp_server_tool_*` never appeared in a streamed MCP interaction (2026-11-04) |
 | `processing_call` / `processing_result` | processing variants | `{"signature": "..."}`. `step.start` announces `signature: ""`; the value arrives only here (live 2026-09-24) |
 | `retrieval_call` / `retrieval_result` | retrieval variants | Vertex-only |
+| `tool_search_call` / `tool_search_result` | tool search variants | `step.start` brings only the `id` or `call_id`; the arguments or result and the signature come in one delta (live 2026-12-24) |
 | `tool_call` | *(none)* | Never observed as a delta: `tool_call` arrives whole on `step.start` |
 | anything else | `Unknown { delta_type, data }` | Preserved. A `signature` on it is merged onto a same-typed `Step::Unknown` at that index, so replay keeps it |
 

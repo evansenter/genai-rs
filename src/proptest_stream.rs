@@ -625,8 +625,8 @@ use server_tools::{
     arb_code_execution_call, arb_code_execution_result, arb_file_search_call,
     arb_file_search_result, arb_google_maps_call, arb_google_maps_result, arb_google_search_call,
     arb_google_search_result, arb_mcp_server_tool_call, arb_mcp_server_tool_result,
-    arb_retrieval_call, arb_signature_step, arb_tool_call, arb_url_context_call,
-    arb_url_context_result,
+    arb_retrieval_call, arb_signature_step, arb_tool_call, arb_tool_search_call,
+    arb_tool_search_result, arb_url_context_call, arb_url_context_result,
 };
 
 /// Every step the stream builds, each with the events that deliver it.
@@ -651,6 +651,8 @@ fn arb_streamed_step() -> BoxedStrategy<Streamed> {
         arb_retrieval_call(),
         arb_signature_step(),
         arb_tool_call(),
+        arb_tool_search_call(),
+        arb_tool_search_result(),
     ];
     #[cfg(not(genai_strict_unknown))]
     let known = prop_oneof![9 => known, 1 => arb_unknown_step()];
