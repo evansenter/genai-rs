@@ -7,7 +7,7 @@
 //! `cancel()`.
 //!
 //! **The part worth reading twice**: a cancelled turn does *not* fail. From
-//! harness 0.1.10 through the pinned 0.1.23 a halt takes the trajectory to
+//! harness 0.1.10 through the pinned 0.1.24 a halt takes the trajectory to
 //! the same terminal state a natural completion does, so the turn resolves
 //! normally, carrying
 //! whatever text it had produced. Treat `cancel()` as "stop early and keep
@@ -54,7 +54,7 @@
 //! ## Requirements
 //!
 //! ```bash
-//! pip install google-antigravity==0.1.23   # or set ANTIGRAVITY_HARNESS_PATH
+//! pip install google-antigravity==0.1.24   # or set ANTIGRAVITY_HARNESS_PATH
 //! export GEMINI_API_KEY=...
 //! cargo run --example cancellable_turn --features antigravity
 //! LOUD_WIRE=haltRequest,trajectoryStateUpdate cargo run --example cancellable_turn --features antigravity

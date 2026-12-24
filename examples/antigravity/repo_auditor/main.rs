@@ -24,26 +24,23 @@
 //!   `deny_all()` also keeps tools added in later harness versions denied.
 //! - Severity policy lives in code (`classify_severity`), and `render()`
 //!   cross-checks the model's report against it rather than trusting it.
-//! - The policies and the pre-tool hook gate the parent agent's calls only.
-//!   On harness 0.1.23 the `file_auditor` subagent's own tool calls skip
-//!   them, and workspace containment: in the run below it read `.env`,
-//!   which the hook had just denied the parent. Its read-only capabilities
-//!   are what bound it.
+//! - The policies, the pre-tool hook and workspace containment gate the
+//!   `file_auditor` subagent's calls as well as the parent's, so neither
+//!   can read `.env`.
 //! - Cost: every model call resends the trajectory, and the harness's
 //!   requests get almost no implicit cache hits, so a run is expensive. The
-//!   harness 0.1.23 run below used about 125K prompt tokens; 0.1.18 runs
-//!   used 300–650K.
+//!   harness 0.1.24 run below used about 228K prompt tokens.
 //!
 //! ## Running
 //!
 //! ```bash
-//! pip install google-antigravity==0.1.23   # or set ANTIGRAVITY_HARNESS_PATH
+//! pip install google-antigravity==0.1.24   # or set ANTIGRAVITY_HARNESS_PATH
 //! export GEMINI_API_KEY=your_api_key
 //! cargo run --example repo_auditor --features antigravity
 //! LOUD_WIRE=1 cargo run --example repo_auditor --features antigravity  # wire trace
 //! ```
 //!
-//! ## Sample output (trimmed from a real run against harness 0.1.23)
+//! ## Sample output (trimmed from a real run against harness 0.1.24)
 //!
 //! ```text
 //! === Repo Auditor (Antigravity harness) ===
@@ -62,13 +59,15 @@
 //! [list_directory] file:///.../fixture/app
 //! [tool] list_directory -> {...}
 //! [invoke_subagent] delegated (subagent runs its own trajectory)
-//! [tool] invoke_subagent -> Delegate review to file_auditor
-//! [list_directory] file:///.../fixture
-//! [find_file] query="*"
-//! [view_file] file:///.../fixture/.env
-//! [view_file] file:///.../fixture/README.md
+//! [tool] invoke_subagent -> Invoke file auditor
+//! [find_file] query=""
+//! [tool] find_file -> {"directory_path":"file:///.../fixture","query":"","output":"..."}
 //! [view_file] file:///.../fixture/app/database.py
+//! [tool] view_file -> View database.py
 //! [view_file] file:///.../fixture/app/backup.py
+//! [tool] view_file -> View backup.py
+//! [view_file] file:///.../fixture/README.md
+//! [tool] view_file -> View README.md
 //! [tool] classify_severity -> {"category":"sql_injection","severity":"critical"}
 //! [custom tool dispatched] classify_severity
 //! [tool] classify_severity -> {"category":"hardcoded_credentials","severity":"high"}
@@ -81,18 +80,20 @@
 //! Repo summary: The notes-app repository is a lightweight Python application providing
 //! note storage and user lookup backed by SQLite, along with backup and restore utilities ...
 //!
-//! Findings (3):
+//! Findings (4):
 //!   1. [CRITICAL] app/database.py — SQL Injection in User Lookup Query
 //!      category: sql_injection | fix: Use parameterized queries ...
 //!   2. [HIGH] app/database.py — Hardcoded Database Password in Source Code
 //!      category: hardcoded_credentials | fix: Remove hardcoded credentials from source code ...
 //!   3. [CRITICAL] app/backup.py — Command Injection in Backup and Restore Functions
 //!      category: command_injection | fix: Avoid invoking shell commands with concatenated ...
+//!   4. [HIGH] .env — Committed Secret Environment File
+//!      category: hardcoded_credentials | fix: Remove the .env file from version control ...
 //!
 //! Overall risk: CRITICAL
 //! Severity cross-check: all findings match the classifier table.
 //!
-//! Usage: prompt=Some(125240) total=Some(134775)
+//! Usage: prompt=Some(228166) total=Some(254763)
 //! ```
 
 #![allow(
@@ -210,9 +211,6 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .with_capabilities(Capabilities::read_only().enable(BuiltinTool::InvokeSubagent))
         .add_tool(ClassifySeverityCallable.declaration())
         .add_subagent(file_auditor)
-        // The gates below don't reach the subagent's own calls, so spawn()
-        // refuses without this; its read-only capabilities bound it instead.
-        .with_ungated_subagents(true)
         // Deny by default; allow exactly the tools this audit needs.
         // Exact-name rules beat the deny_all() wildcard, so order is free.
         .add_policy(policy::deny_all())

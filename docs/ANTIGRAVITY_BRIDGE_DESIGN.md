@@ -121,7 +121,7 @@ The wire protocol is not publicly documented and changes across 0.1.x
 releases. Mitigations:
 
 1. **Pin a supported harness version per genai-rs release** (documented
-   constant `SUPPORTED_HARNESS_VERSION`, currently `"0.1.23"`); integration
+   constant `SUPPORTED_HARNESS_VERSION`, currently `"0.1.24"`); integration
    tests run against exactly that wheel.
 2. **Evergreen at the wire layer**: every event envelope deserializes unknown
    oneof variants into `Unknown { event_type, data }` and continues; unknown
@@ -142,7 +142,7 @@ releases. Mitigations:
 
 ## Binary acquisition & discovery
 
-The binary ships only inside platform-specific PyPI wheels (0.1.23: macOS
+The binary ships only inside platform-specific PyPI wheels (0.1.24: macOS
 arm64/x86_64, Linux x86_64/aarch64, Windows amd64/arm64). Discovery order
 (mirrors the Python SDK, extended):
 
@@ -212,7 +212,7 @@ genai-rs therefore offers the Antigravity harness at two altitudes:
 
 Feature-gated top-level module. The original sketch had one file per
 concern; the Python SDK parity work (#493) split the builder and the
-protocol into directories (D-021). The layout as of 0.1.23 parity:
+protocol into directories (D-021). The layout as of 0.1.24 parity:
 
 ```text
 src/antigravity/
@@ -434,6 +434,7 @@ now implemented:
 | 0.1.5 → 0.1.10 | `STATE_IDLE` → `STATE_FULLY_IDLE`; `usageMetadata` → `usageUpdate` | inbound | Aliased (D-003); one build reads both |
 | 0.1.10 → 0.1.18 | `userInput` string arm removed, `complexUserInput` renamed to `userInput` (a `UserInput` message) | outbound | Cannot be aliased — the harness accepts one shape — so the build drives 0.1.18 only |
 | 0.1.18 → 0.1.23 | `STATE_WAITING_FOR_SUBAGENTS` added (non-terminal); `runWorkflow` toggle added (0.1.18 rejects it); `create_file` gained `Append` | inbound and outbound | State modeled; `runWorkflow` written disabled, so the build drives 0.1.23 only |
+| 0.1.23 → 0.1.24 | A subagent's calls are held to the agent's policies, hooks and containment; compaction triggers on the prompt tokens the model reports, not the harness's estimate; Python's `extra_high` goes out as `XHIGH`; `use_interactions_api` removed | behavior, no wire break | `spawn()` no longer refuses subagents beside a gate (D-078); 0.1.23 still takes everything this build sends |
 
 Lessons from 0.1.18, each now encoded somewhere:
 
@@ -497,6 +498,36 @@ model; the sandbox one on CI's runners):
 - `run_command` with the OS sandbox requested fails where the harness
   reports no sandbox available, as on GitHub's Ubuntu 24.04 runners,
   rather than running unsandboxed.
+
+Subagent gates, one at a time (0.1.24 beside 0.1.23, 2026-12-24, scripted
+model, macOS arm64). The parent agent set the gate; the subagent, a custom
+one except where noted, made the call:
+
+| Gate on the parent | 0.1.23 | 0.1.24 |
+|---|---|---|
+| deny, `confirm` or refusing `ask_user` policy | not asked | denied |
+| denying pre-tool hook | not asked | denied |
+| `policy::auto()` with a refusing handler | never assessed; the command ran | assessed; refused |
+| `run_command` sandbox | held | held |
+| workspace containment | read outside | denied |
+
+- The harness's built-in `research` subagent fared the same on 0.1.24. On
+  0.1.23 a deny policy and containment already held for it.
+- `with_sandbox(true)` in the subagent's own capabilities, with none on the
+  parent, did nothing on either: the write went through.
+
+Compaction and thinking levels (0.1.24, 2026-12-24, scripted model):
+
+- Both compact at the end of the turn that passed the threshold, but
+  0.1.23 went by its own estimate of the history and 0.1.24 goes by the
+  `promptTokenCount` the model reports: with a threshold of 8,000, a turn
+  reported at 9,000 compacted and one at 7,000 did not.
+- A threshold below the harness's own prompt and tool definitions (about
+  5,700 tokens with the read-only tools) fails the turn after the
+  compaction, with "agent max token limit error".
+- `"minimal"` to `"xhigh"` and an unknown level go out unchanged, but
+  `"extra_high"`, Python's spelling, goes out as `"XHIGH"`. The API's
+  answers are under Models in `docs/INTERACTIONS_API_GAP.md`.
 
 Cancellation (0.1.23, 2026-11-06, scripted model,
 `test_scripted_cancel_halts_a_turn_waiting_on_the_model`): a halt sent
@@ -606,9 +637,9 @@ edits at once: it adds the last sentence, drops "go slowly" and folds
 "Include many sections" into the first sentence. They were measured
 together, so which of them stops the tool call is not known.
 
-## Python SDK parity (google-antigravity 0.1.23)
+## Python SDK parity (google-antigravity 0.1.24)
 
-Every option the 0.1.23 Python SDK exposes for the harness, and what this
+Every option the 0.1.24 Python SDK exposes for the harness, and what this
 crate does with it. The first column's keys are exactly what
 `.github/scripts/dump_sdk_options.py` reads from the wheel's sources
 (`Class.field`, `Enum.MEMBER`, `Class.method`, `module.function`, and a
@@ -692,13 +723,12 @@ own:
 | `ModelEndpoint.base_url` | `with_gemini_base_url` | Needs a non-blank `with_api_key`. |
 | `ModelEndpoint.http_headers` | `add_model_header` | |
 | `GeminiAPIEndpoint.options`, `GeminiModelOptions.thinking_level`, `ThinkingLevel.MINIMAL`, `ThinkingLevel.LOW`, `ThinkingLevel.MEDIUM`, `ThinkingLevel.HIGH` | `with_thinking_level(crate::ThinkingLevel)` | Sent as `generationConfig.thinkingConfig.thinkingLevel`. |
-| `ThinkingLevel.EXTRA_HIGH` | `ThinkingLevel::Unknown { level_type: "extra_high", .. }` | The harness forwards the level unchanged, so this sends Python's `"extra_high"`. It is not the crate's `ThinkingLevel::XHigh`, the Interactions API's fifth level, which goes out as `"xhigh"`: `generateContent` reads the two as different levels, and some models take one but not the other (under Models in `docs/INTERACTIONS_API_GAP.md`). |
+| `ThinkingLevel.EXTRA_HIGH` | `ThinkingLevel::Unknown { level_type: "extra_high", .. }` | The harness rewrites it to `"XHIGH"` (0.1.24; 0.1.23 forwarded `"extra_high"`), so it is now the same level as the crate's `ThinkingLevel::XHigh`, which goes out as `"xhigh"`: use that. Not every model takes it (under Models in `docs/INTERACTIONS_API_GAP.md`). |
 | `GeminiModelOptions.service_tier`, `ServiceTier.STANDARD`, `ServiceTier.PRIORITY`, `ServiceTier.FLEX` | `with_service_tier(crate::ServiceTier)` | Sent as the request's `serviceTier`. |
 | `GeminiModelOptions.max_output_tokens` | `with_max_output_tokens` | Harness default 65,535. |
 | `LocalAgentConfig.vertex`, `LocalAgentConfig.project`, `LocalAgentConfig.location`, `VertexEndpoint.api_key`, `VertexEndpoint.project`, `VertexEndpoint.location`, `VertexEndpoint.options` | Not modeled (product decision) | Vertex AI endpoints, out of scope since v1: the supported path is a Gemini API key. The wire types exist (`protocol::VertexEndpoint`). |
 | `LocalOpenAIAgentConfig.model`, `LocalOpenAIAgentConfig.base_url` | Not modeled (product decision) | An OpenAI-compatible local server (Ollama, LM Studio) as the model backend, through the harness's Gemma endpoint. This crate targets the Gemini API. |
 | `LiteRTAgentConfig.model_path`, `LiteRTAgentConfig.backend`, `LiteRTAgentConfig.enable_speculative_decoding`, `LiteRTAgentConfig.cache_dir`, `LiteRTAgentConfig.audio_backend`, `LiteRTAgentConfig.vision_backend`, `LiteRTAgentConfig.port`, `LiteRTAgentConfig.download_if_missing`, `LiteRTBackend.CPU`, `LiteRTBackend.GPU`, `LiteRTBackend.NPU` | Not modeled (product decision) | An on-device LiteRT model server that the Python SDK runs in its own process; a different backend from the Gemini API. |
-| `InteractionsAgentConfig` | Not modeled (blocked) | The Interactions-mode transport: harness 0.1.23 rejects every `interaction.create` that carries an agent config, the Python SDK's included (#494, D-018; see Interactions-mode transport below). |
 
 ### Instructions
 
@@ -844,6 +874,7 @@ reader knows they were looked at.
 | Field | genai-rs | Notes |
 |---|---|---|
 | `SubagentsConfig.disable_define_subagent_tool` | `with_define_subagent_tool` (off by default) | #493 item 3: hides `define_subagent`. |
+| `SubagentsConfig.disable_manage_subagents_tool` | Not modeled | New in 0.1.24: hides `manage_subagents`, which lists and stops the subagents the model started. The tool comes with `invoke_subagent` on 0.1.23 too. |
 | `PolicyConfig.rules`, `PolicyRule.*` | Not modeled | The harness evaluator. Rules run client-side (D-022); with rules, the harness fails closed on a call no rule matches (verified on 0.1.23). |
 | `RulesConfig.filenames`, `CompactionConfig.checkpoint_interval_tokens` / `max_context_tokens` / `summary_prompt_override` / `use_model_reported_token_count` / `include_last_user_message`, `SkillsConfig.presentation_mode` / `materialized_skills_dir` / `preactivate_skills` / `skill_versions`, `ToolOutputTruncation.error` / `TruncateStrategy.save_full_output`, `Tool.defer_loading` / `Tool.tool_output_truncation`, `HarnessSideTools.tool_search_config` / `permissions`, `RunCommandToolConfig.execution_mode`, `McpServerConfig.auth_provider_type`, `HarnessConfig.initial_trajectory`, `ModelConfig.gemma_endpoint` / `custom_endpoint`, `CustomSystemInstructions.Part.template` / `builtin_section` | Not modeled | No Python SDK option sets them, so there is no reference behavior to match; each would need its own probe first. |
 
@@ -851,6 +882,11 @@ reader knows they were looked at.
 
 **Stay on the bespoke `localharness` proto** (D-018). Do not build the
 Interactions-mode transport or a builder switch for it now.
+
+**Closed by 0.1.24** (2026-12-24): the release removed the mode. Its proto
+no longer has `InputConfig.use_interactions_api`, and its Python SDK no
+longer has `InteractionsAgentConfig` or the client for it. What follows is
+the record of the 0.1.23 probe.
 
 ### Probe (google-antigravity 0.1.23, darwin arm64, 2026-11-04)
 
@@ -929,11 +965,9 @@ from the wire.
 It does not run on 0.1.23 (for the SDK either); Python does not default to
 it; it drops triggers and dynamic policies; and reusing `Step`/`StepDelta`
 covers the envelope and the hosted-API step types, not the local ones.
-Revisit when any of these happens: Python makes it the default (the
-release watch quotes where each new wheel sets `use_interactions_api`), a
-scripted probe completes a turn in this mode, or the bespoke proto shows
-signs of deprecation. A Rust re-probe needs only `handshake::InputConfig`
-to carry field 6 (`use_interactions_api`, bool) and the scripted model.
+Revisit if a release brings the mode back (the release watch reports any
+`use_interactions_api` in a new wheel) or the bespoke proto shows signs of
+deprecation.
 
 ### Still open
 

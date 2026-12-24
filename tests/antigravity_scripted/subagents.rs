@@ -3,7 +3,9 @@
 //! invoke, its skills and its model.
 
 use super::*;
-use genai_rs::antigravity::{RetryConfig, RunCommandOptions, Subagent, SubagentSkills};
+#[cfg(unix)]
+use genai_rs::antigravity::RunCommandOptions;
+use genai_rs::antigravity::{RetryConfig, Subagent, SubagentSkills};
 
 /// The model the `helper` subagent runs on, so its requests are told apart
 /// from the root agent's.
@@ -121,7 +123,6 @@ async fn test_scripted_a_start_subagent_policy_judges_invoke_subagent() {
     let fake = delegating_model().await;
     let mut agent = delegating_agent(&fake, vec![helper()])
         .add_policy(policy::deny("start_subagent"))
-        .with_ungated_subagents(true)
         .spawn()
         .await
         .expect("spawn");
@@ -390,162 +391,195 @@ async fn test_scripted_subagent_skills_choose_the_skills_a_subagent_sees() {
     }
 }
 
-/// Pins a harness 0.1.23 gap (#520): a subagent's own tool calls reach
-/// neither the pre-tool callback (so neither policies nor the pre-tool hook
-/// judge them) nor the harness's policy evaluator, and workspace containment
-/// does not confine them. The probe that found it also sent a harness-side
-/// deny rule: it denied the root agent's call and not the subagent's. So
-/// `spawn()` refuses this agent unless it opts in with
-/// `with_ungated_subagents(true)`. When this test fails, a harness release
-/// started gating subagent calls: revisit the refusal (D-042) and
-/// `docs/ANTIGRAVITY.md` (Subagents).
-#[tokio::test]
-#[ignore = "Requires localharness binary"]
-async fn test_scripted_harness_does_not_gate_a_subagents_tool_calls() {
-    let workspace = scratch_dir("agy-scripted-subgate");
-    let outside = scratch_dir("agy-scripted-subgate-out");
-    let secret = write_file(&outside, "outside.txt", "SUBAGENT-READ-9913");
-    let main_calls = Arc::new(AtomicUsize::new(0));
-    let helper_calls = Arc::new(AtomicUsize::new(0));
-    let secret_path = secret.clone();
-    let fake = FakeGemini::routed(move |request, _| {
-        if request.target.contains(HELPER_MODEL) {
-            return match helper_calls.fetch_add(1, Ordering::SeqCst) {
-                0 => view_file(&secret_path),
-                _ => ModelTurn::text("helper-done"),
-            };
-        }
-        match main_calls.fetch_add(1, Ordering::SeqCst) {
-            0 => ModelTurn::call(
+/// A model whose root agent invokes subagent `type_name` once, and whose
+/// subagent makes one `call`. The two are told apart by the tools they are
+/// offered: only the root agent may invoke.
+async fn subagent_calling(
+    type_name: &'static str,
+    call: impl Fn() -> ModelTurn + Send + Sync + 'static,
+) -> FakeGemini {
+    let root_calls = AtomicUsize::new(0);
+    let subagent_calls = AtomicUsize::new(0);
+    FakeGemini::routed(move |request, _| {
+        let is_root = request
+            .json()
+            .to_string()
+            .contains("\"name\":\"invoke_subagent\"");
+        let calls = if is_root {
+            &root_calls
+        } else {
+            &subagent_calls
+        };
+        match (is_root, calls.fetch_add(1, Ordering::SeqCst)) {
+            (true, 0) => ModelTurn::call(
                 "invoke_subagent",
                 json!({"Subagents": [{
-                    "TypeName": "helper", "Prompt": "read it", "Role": "Helper"
+                    "TypeName": type_name, "Prompt": "do it", "Role": "Helper"
                 }]}),
             ),
-            _ => ModelTurn::text("delegated"),
+            (false, 0) => call(),
+            _ => ModelTurn::text("done"),
         }
     })
-    .await;
-    let judged: Arc<Mutex<Vec<String>>> = Arc::default();
-    // Every gate this client has: deny-by-default rules, a hook that denies
-    // the read, and containment to a workspace the file is outside.
-    let gated = || {
-        let seen = Arc::clone(&judged);
-        delegating_agent(&fake, vec![helper()])
-            .add_workspace(workspace.path().to_string_lossy())
-            .add_policy(policy::deny_all())
-            .add_policy(policy::allow("invoke_subagent"))
-            .on_pre_tool(move |call| {
-                seen.lock().unwrap().push(call.name.clone());
+    .await
+}
+
+/// Runs the turn, and returns what the subagent's `tool` call was answered
+/// with, as the model was told it.
+async fn subagent_told(fake: &FakeGemini, builder: AgentBuilder, tool: &str) -> String {
+    let mut agent = builder.spawn().await.expect("spawn");
+    agent.chat("delegate").await.expect("turn");
+    agent.shutdown().await.expect("shutdown");
+    (0..fake.requests().len())
+        .flat_map(|n| {
+            let request = fake.request_json(n).unwrap();
+            request["contents"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .flat_map(|content| content["parts"].as_array().into_iter().flatten())
+                .filter(|part| part["functionResponse"]["name"] == tool)
+                .map(|part| part["functionResponse"]["response"].to_string())
+                .collect::<Vec<_>>()
+        })
+        .next()
+        .unwrap_or_else(|| panic!("the subagent's {tool} call was never answered"))
+}
+
+/// The parent's policies and pre-tool hook each judge a subagent's own
+/// calls (since harness 0.1.24; 0.1.23 ran them unasked, #520), those of
+/// the harness's built-in `research` subagent included. One gate at a time:
+/// with several set, one that holds hides one that does not. If this fails,
+/// a harness release reopened the gap: `spawn()` must refuse that gate
+/// beside subagents again (D-078).
+#[tokio::test]
+#[ignore = "Requires localharness binary"]
+async fn test_scripted_policies_and_the_hook_judge_a_subagents_calls() {
+    type Gate = (&'static str, fn(AgentBuilder) -> AgentBuilder);
+    let gates: [Gate; 4] = [
+        ("deny", |b| b.add_policy(policy::deny("view_file"))),
+        ("confirm", |b| b.add_policy(policy::confirm("view_file"))),
+        ("ask_user", |b| {
+            b.add_policy(policy::ask_user("view_file", |_, _| false))
+        }),
+        ("hook", |b| {
+            b.on_pre_tool(|call| {
                 if call.name == "view_file" {
                     PreToolDecision::deny("no reads")
                 } else {
                     PreToolDecision::Allow
                 }
             })
-    };
-    // Without the opt-in the agent never starts, so no subagent can read.
-    let err = gated()
-        .spawn()
-        .await
-        .expect_err("a gated agent with subagents must not spawn");
-    assert!(
-        matches!(&err, AntigravityError::Config(m) if m.contains("with_ungated_subagents(true)")),
-        "{err:?}"
-    );
-    assert!(fake.requests().is_empty(), "nothing may reach the model");
-    let mut agent = gated()
-        .with_ungated_subagents(true)
-        .spawn()
-        .await
-        .expect("spawn");
-    agent.chat("delegate").await.expect("turn");
-    let n = fake
-        .requests()
-        .iter()
-        .rposition(|r| r.target.contains(HELPER_MODEL))
-        .expect("helper called its model");
-    let told = function_response_text(&fake, n);
-    assert!(
-        told.contains("SUBAGENT-READ-9913"),
-        "the harness now gates a subagent's calls; revisit the spawn() refusal and the docs: \
-         {told}"
-    );
-    assert_eq!(
-        judged.lock().unwrap().as_slice(),
-        ["invoke_subagent"],
-        "only the root agent's call reached the pre-tool callback"
-    );
-    agent.shutdown().await.expect("shutdown");
+        }),
+    ];
+    let dir = scratch_dir("agy-scripted-subgate");
+    let secret = write_file(&dir, "secret.txt", "SUBAGENT-READ-9913");
+    for type_name in ["helper", "research"] {
+        let read = |secret: &str| {
+            let secret = secret.to_string();
+            subagent_calling(type_name, move || view_file(&secret))
+        };
+        // The control: without a gate the read goes through.
+        let fake = read(&secret).await;
+        let told = subagent_told(&fake, delegating_agent(&fake, vec![helper()]), "view_file").await;
+        assert!(told.contains("SUBAGENT-READ-9913"), "{type_name}: {told}");
+        for (gate, apply) in gates {
+            let fake = read(&secret).await;
+            let agent = apply(delegating_agent(&fake, vec![helper()]));
+            let told = subagent_told(&fake, agent, "view_file").await;
+            assert!(
+                told.contains("denied by pre-tool hook"),
+                "{type_name}, {gate}: {told}"
+            );
+            assert!(
+                !told.contains("SUBAGENT-READ-9913"),
+                "{type_name}, {gate}: {told}"
+            );
+        }
+    }
 }
 
-/// Each gate a subagent's own tool calls bypass (#520), applied to a
-/// builder, with the words `spawn()`'s refusal names it by.
-type Gate = (&'static str, Box<dyn Fn(AgentBuilder) -> AgentBuilder>);
-
-fn gates(workspace: &str) -> Vec<Gate> {
-    let workspace = workspace.to_string();
-    vec![
-        (
-            "pre-tool hook",
-            Box::new(|b: AgentBuilder| b.on_pre_tool(|_| PreToolDecision::Allow)),
-        ),
-        (
-            "deny or confirm policy",
-            Box::new(|b: AgentBuilder| b.add_policy(policy::deny("run_command"))),
-        ),
-        (
-            "deny or confirm policy",
-            Box::new(|b: AgentBuilder| b.add_policy(policy::confirm("run_command"))),
-        ),
-        (
-            "auto policy",
-            Box::new(|b: AgentBuilder| b.add_policy(policy::auto())),
-        ),
-        (
-            "workspace containment",
-            Box::new(move |b: AgentBuilder| b.add_workspace(workspace.clone())),
-        ),
-        (
-            "run_command sandbox",
-            Box::new(|b: AgentBuilder| {
-                b.with_capabilities(
-                    Capabilities::read_only()
-                        .enable(BuiltinTool::InvokeSubagent)
-                        .enable(BuiltinTool::RunCommand)
-                        .with_run_command(RunCommandOptions::new().with_sandbox(true)),
-                )
-            }),
-        ),
-    ]
-}
-
+/// The agent's workspace containment confines a subagent's file tools too
+/// (since harness 0.1.24, #520). If this fails, `spawn()` must refuse
+/// subagents in contained workspaces again (D-078).
 #[tokio::test]
 #[ignore = "Requires localharness binary"]
-async fn test_scripted_a_gated_agent_runs_subagents_only_with_the_opt_in() {
-    let workspace = scratch_dir("agy-scripted-subopt");
-    for (gate, apply) in gates(&workspace.path().to_string_lossy()) {
-        // Without the opt-in, spawn() refuses before the harness starts:
-        // nothing reaches the model, a subagent least of all.
-        let fake = delegating_model().await;
-        let err = apply(delegating_agent(&fake, vec![helper()]))
-            .spawn()
-            .await
-            .expect_err("a gated agent with subagents must not spawn");
-        assert!(
-            matches!(&err, AntigravityError::Config(m)
-                if m.contains(gate) && m.contains("with_ungated_subagents(true)")),
-            "{gate}: {err:?}"
+async fn test_scripted_containment_confines_a_subagent() {
+    let workspace = scratch_dir("agy-scripted-contain");
+    // Not under the temp directory, which containment lets anyone read.
+    let target_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
+    std::fs::create_dir_all(&target_dir).unwrap();
+    let outside = tempfile::Builder::new()
+        .prefix("agy-contain-probe")
+        .tempdir_in(&target_dir)
+        .expect("create probe dir");
+    let secret = write_file(&outside, "outside.txt", "OUTSIDE-READ-9914");
+    for type_name in ["helper", "research"] {
+        for contain in [false, true] {
+            let path = secret.clone();
+            let fake = subagent_calling(type_name, move || view_file(&path)).await;
+            let agent = delegating_agent(&fake, vec![helper()])
+                .add_workspace(workspace.path().to_string_lossy())
+                .with_workspace_containment(contain);
+            let told = subagent_told(&fake, agent, "view_file").await;
+            assert_eq!(
+                told.contains("OUTSIDE-READ-9914"),
+                !contain,
+                "{type_name}, containment {contain}: {told}"
+            );
+            assert_eq!(
+                told.contains("outside the allowed workspace"),
+                contain,
+                "{type_name}, containment {contain}: {told}"
+            );
+        }
+    }
+}
+
+/// The agent's sandbox holds for its subagents' commands, and one set in a
+/// subagent's own capabilities does nothing: callers must set it on the
+/// agent.
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "Requires localharness binary"]
+async fn test_scripted_the_agents_sandbox_holds_for_its_subagents() {
+    let workspace = scratch_dir("agy-scripted-subbox");
+    let ws = workspace.path().canonicalize().unwrap();
+    // The sandbox lets a command write to the temp directory.
+    let target_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
+    std::fs::create_dir_all(&target_dir).unwrap();
+    let outside = tempfile::Builder::new()
+        .prefix("agy-subbox-probe")
+        .tempdir_in(&target_dir)
+        .expect("create probe dir");
+    let file = outside.path().canonicalize().unwrap().join("written.txt");
+    let runs = |sandbox| {
+        Capabilities::read_only()
+            .enable(BuiltinTool::RunCommand)
+            .with_run_command(RunCommandOptions::new().with_sandbox(sandbox))
+    };
+    for (agents, subagents) in [(false, false), (true, false), (false, true)] {
+        let _ = std::fs::remove_file(&file);
+        let command = format!("echo hi > '{}'", file.display());
+        let cwd = ws.clone();
+        let fake = subagent_calling("helper", move || {
+            ModelTurn::call(
+                "run_command",
+                json!({"CommandLine": command, "Cwd": cwd, "WaitMsBeforeAsync": 5000}),
+            )
+        })
+        .await;
+        let agent = scripted_agent(&fake)
+            .with_capabilities(runs(agents).enable(BuiltinTool::InvokeSubagent))
+            .add_policy(policy::allow_all())
+            .add_subagent(helper().with_capabilities(runs(subagents)));
+        let told = subagent_told(&fake, agent, "run_command").await;
+        // Where the host has no sandbox, a sandboxed command fails instead,
+        // so nothing is written there either.
+        assert_eq!(
+            file.exists(),
+            !agents,
+            "sandbox on the agent {agents}, on the subagent {subagents}: {told}"
         );
-        assert!(fake.requests().is_empty(), "{gate}");
-        // With it, the same agent spawns and delegates to its subagent.
-        let mut agent = apply(delegating_agent(&fake, vec![helper()]))
-            .with_ungated_subagents(true)
-            .spawn()
-            .await
-            .unwrap_or_else(|e| panic!("{gate}: {e:?}"));
-        agent.chat("delegate").await.expect("turn");
-        helper_request(&fake).await;
-        agent.shutdown().await.expect("shutdown");
     }
 }

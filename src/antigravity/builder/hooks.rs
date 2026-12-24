@@ -15,13 +15,12 @@ use crate::antigravity::{
 
 impl AgentBuilder {
     /// Sets a pre-tool hook, consulted before every tool call the agent
-    /// itself makes (builtin, custom, MCP, `invoke_subagent`) and for
+    /// or a subagent makes (builtin, custom, MCP, `invoke_subagent`) and for
     /// `confirm(...)` policies. It may allow, deny, or
     /// [modify](PreToolDecision::modify) the call's arguments.
     ///
-    /// A subagent's own tool calls never reach it (harness 0.1.23), so
-    /// `spawn()` refuses an agent with this hook and subagents unless
-    /// [`with_ungated_subagents`](Self::with_ungated_subagents) opts in.
+    /// It sees a subagent's calls since harness 0.1.24; earlier ones ran
+    /// them without asking.
     ///
     /// Like every hook, it runs on a thread of its own and is bounded by the
     /// turn deadline. A hook still running at the deadline is abandoned,
@@ -82,7 +81,7 @@ impl AgentBuilder {
     /// [`with_agent_behavior(AgentBehavior::Interactive)`](Self::with_agent_behavior),
     /// without which the model is told nobody will answer.
     ///
-    /// On the pinned harness 0.1.23, as on 0.1.18, the `ask_question` call
+    /// On the pinned harness 0.1.24, as on 0.1.18, the `ask_question` call
     /// passes through the pre-tool hook *before* its `questions_request`
     /// arrives, so policies govern it like any other tool: `deny_all()`
     /// needs an `allow("ask_question")` beside it, and

@@ -9,7 +9,7 @@
 //! at.
 //!
 //! These need only the binary, from the pinned wheel
-//! (`pip install google-antigravity==0.1.23`), found the usual way
+//! (`pip install google-antigravity==0.1.24`), found the usual way
 //! (`ANTIGRAVITY_HARNESS_PATH`, python3 site-packages, `PATH`). CI runs
 //! them in the `Test Suite (antigravity)` job with `GEMINI_API_KEY`
 //! unset, as part of the required check.
