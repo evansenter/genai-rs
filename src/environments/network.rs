@@ -66,7 +66,7 @@ impl std::fmt::Debug for NetworkConfig {
                 .finish(),
             Self::Unknown { network_type, data } => {
                 let printed = redact::json_strings(data);
-                let printed_type = if *network_type == unrecognized_network(data) {
+                let printed_type = if network_type.starts_with(UNRECOGNIZED) {
                     unrecognized_network(&printed)
                 } else {
                     network_type.clone()
@@ -80,10 +80,13 @@ impl std::fmt::Debug for NetworkConfig {
     }
 }
 
+/// How a descriptor that holds JSON starts; any other holds none.
+const UNRECOGNIZED: &str = "<unrecognized: ";
+
 /// The type a network config is read with when its JSON has no shape this
 /// crate knows.
 fn unrecognized_network(value: &serde_json::Value) -> String {
-    format!("<unrecognized: {value}>")
+    format!("{UNRECOGNIZED}{value}>")
 }
 
 impl NetworkConfig {

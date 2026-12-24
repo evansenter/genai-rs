@@ -119,6 +119,11 @@ fn debug_never_prints_a_secret() {
     let unrecognized_network: NetworkConfig =
         serde_json::from_value(json!({"proxy": {"Authorization": SECRET}})).unwrap();
     assert!(unread_allowlist.is_unknown() && unrecognized_network.is_unknown());
+    // A caller can build one whose type describes JSON it no longer holds.
+    let stale_descriptor = NetworkConfig::Unknown {
+        network_type: format!("<unrecognized: [\"{SECRET}\"]>"),
+        data: json!(["x"]),
+    };
     let allowlist_sibling = NetworkConfig::Allowlist {
         entries: vec![],
         extra: json!({"auth": {"token": SECRET}})
@@ -431,6 +436,10 @@ fn debug_never_prints_a_secret() {
         (
             "NetworkConfig::Unknown (unrecognized)",
             format!("{unrecognized_network:?}"),
+        ),
+        (
+            "NetworkConfig::Unknown (descriptor of other JSON)",
+            format!("{stale_descriptor:?}"),
         ),
         (
             "NetworkConfig::Allowlist's extra",
