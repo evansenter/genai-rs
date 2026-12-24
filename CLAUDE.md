@@ -204,7 +204,7 @@ literals elsewhere.
 | `DEFAULT_IMAGE_MODEL` | Image generation |
 | `DEFAULT_TTS_MODEL` | Text-to-speech |
 | `DEFAULT_TRANSCRIPTION_MODEL` | Speech-to-text, where `TranscriptionConfig` takes effect |
-| `CONTINUATION_MODEL` | Decoding continuation (the only model that supports it) |
+| `CONTINUATION_MODEL` | Decoding continuation (supported by some models; its responses name the model requested) |
 | `DEFAULT_DECISION_MODEL` | `client.decisions()` (the only model the endpoint serves) |
 | `DEFAULT_DEEP_RESEARCH_AGENT`, `DEFAULT_ANTIGRAVITY_AGENT` | `with_agent()` |
 

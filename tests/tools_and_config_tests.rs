@@ -503,12 +503,10 @@ mod code_execution {
         response.as_text().unwrap_or_default().to_string()
     }
 
-    /// The list form of a code execution result (google-genai 3.0.0) is
-    /// accepted in stateless history, but the model does not see its content,
-    /// while the string form is read (2026-11-07; Tools in
-    /// `docs/INTERACTIONS_API_GAP.md`). If the list-form assertion fails, the
-    /// API now shows that content: update the gap tracker and
-    /// `CodeExecutionOutput`'s rustdoc.
+    /// The model reads a code execution result replayed in stateless history
+    /// in the string form and in the list form (google-genai 3.0.0), whose
+    /// content it did not see until about 2026-11-25 (Tools in
+    /// `docs/INTERACTIONS_API_GAP.md`).
     #[tokio::test]
     #[ignore = "Requires API key"]
     async fn test_code_execution_result_list_form_in_history() {
@@ -518,23 +516,20 @@ mod code_execution {
             return;
         };
 
-        // The control: the string form reaches the model.
         let answer = answer_from_replayed_result(&client, format!("{PRINTED}\n").into()).await;
         assert!(
             answer.contains(PRINTED),
             "the string form should be read: expected {PRINTED}, got: {answer}"
         );
 
-        // The list form is accepted, and its content is dropped.
         let answer = answer_from_replayed_result(
             &client,
             vec![Content::text(format!("{PRINTED}\n"))].into(),
         )
         .await;
         assert!(
-            !answer.contains(PRINTED),
-            "the model read a list-form result in history ({answer}); the API now shows \
-             this form, so update INTERACTIONS_API_GAP.md and CodeExecutionOutput's rustdoc"
+            answer.contains(PRINTED),
+            "the list form should be read: expected {PRINTED}, got: {answer}"
         );
     }
 }

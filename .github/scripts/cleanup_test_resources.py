@@ -17,8 +17,8 @@ The markers, by kind (`tests/common/mod.rs`, `test_resource_name`):
 - triggers, file search stores, prompted voices: a display name starting
   `genai-rs-test`.
 - environments: every source inline and a fixture: content starting
-  `genai-rs-test`, a target under `genai_rs_test/`, or one of the /etc/motd
-  strings the tests used before they carried the prefix
+  `genai-rs-test`, a target under `genai_rs_test/`, or one of the sources
+  without the prefix that older tests used and an example still does
   (`LEGACY_ENV_SOURCES`). Or no sources and no files: see below.
 
 Environments have no field a test can mark. The resource is `id`,
@@ -95,15 +95,19 @@ PREFIX = "genai-rs-test"
 TEST_WEBHOOK_URI_PREFIX = "https://example.com/genai-rs-test"
 # Legacy trigger display names, from before the tests used the prefix.
 LEGACY_TRIGGER_PREFIXES = ("genai-rs trigger test",)
-# Inline sources the live tests used before 2026-11-05, when every fixture
-# string took the prefix. "hello from genai-rs" and "probe" are on the 77
-# environments leaked July to October; the rest were current until then.
+# Inline sources that carry no prefix: the ones the live tests used before
+# 2026-11-05, when every fixture string took it, and the one an example still
+# creates. "hello from genai-rs" and "probe" under /etc are on the 77
+# environments leaked July to October; the other test sources were current
+# until then.
 LEGACY_ENV_SOURCES = {
     ("/etc/motd", "hello from genai-rs"),
     ("/etc/motd", "probe"),
     ("/etc/motd", "config probe"),
     ("/etc/motd", "hello"),
     ("/etc/motd", "hello from genai-rs environments CRUD"),
+    # Current: examples/webhooks_and_background.rs.
+    ("/workspace/motd", "hello from genai-rs"),
     ("/paging/a.txt", "a"),
     ("/paging/b.txt", "b"),
     ("/paging/c.txt", "c"),

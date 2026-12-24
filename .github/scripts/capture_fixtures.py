@@ -186,7 +186,7 @@ def main() -> int:
 
         env = rec.call(
             "POST", "/v1beta/environments",
-            {"sources": [{"type": "inline", "target": "/etc/motd", "content": "genai-rs-test captured fixture"}]},
+            {"sources": [{"type": "inline", "target": "/workspace/motd", "content": "genai-rs-test captured fixture"}]},
         )
         env_id = json.loads(env[2])["id"]
         cleanup.append(f"/v1beta/environments/{env_id}")

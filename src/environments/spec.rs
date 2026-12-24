@@ -37,7 +37,7 @@ wire_enum! {
 /// let gcs = EnvironmentSource::gcs("gs://my-bucket/data", "/data");
 ///
 /// // Provide an inline file
-/// let inline = EnvironmentSource::inline("/etc/config.toml", "verbose = true");
+/// let inline = EnvironmentSource::inline("/workspace/config.toml", "verbose = true");
 /// ```
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -49,7 +49,9 @@ pub struct EnvironmentSource {
     /// this is the repository path.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
-    /// Where the source should appear in the environment.
+    /// Where the source should appear in the environment. The API refuses a
+    /// path under `/etc` with a generic `400 Request contains an invalid
+    /// argument`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
     /// The inline content when `source_type` is [`SourceType::Inline`].
@@ -442,7 +444,7 @@ fn is_disabled_allowlist(obj: &serde_json::Map<String, serde_json::Value>) -> bo
 ///
 /// let env = RemoteEnvironment::new()
 ///     .add_source(EnvironmentSource::gcs("gs://my-bucket/data", "/data"))
-///     .add_source(EnvironmentSource::inline("/etc/motd", "hello"))
+///     .add_source(EnvironmentSource::inline("/workspace/motd", "hello"))
 ///     .with_network(NetworkConfig::allowlist(vec![
 ///         AllowlistEntry::new("*.googleapis.com"),
 ///     ]));
@@ -832,13 +834,14 @@ mod tests {
             json!({"type": "gcs", "source": "gs://bucket/path", "target": "/data"})
         );
 
-        let inline = EnvironmentSource::inline("/etc/motd", "aGVsbG8=").with_encoding("base64");
+        let inline =
+            EnvironmentSource::inline("/workspace/motd", "aGVsbG8=").with_encoding("base64");
         let value = serde_json::to_value(&inline).unwrap();
         assert_eq!(
             value,
             json!({
                 "type": "inline",
-                "target": "/etc/motd",
+                "target": "/workspace/motd",
                 "content": "aGVsbG8=",
                 "encoding": "base64"
             })
