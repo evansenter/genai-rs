@@ -18,7 +18,7 @@ wire_enum! {
         /// Minimal reasoning, fastest responses.
         ///
         /// Not supported by every model: [`DEFAULT_MODEL`](crate::DEFAULT_MODEL)
-        /// rejects it with a 400.
+        /// takes it, and others reject it with a 400.
         Minimal = "minimal",
         /// Light reasoning for simple problems
         Low = "low",
@@ -29,7 +29,7 @@ wire_enum! {
         /// More reasoning than [`High`](Self::High).
         ///
         /// Few models support it: [`DEFAULT_MODEL`](crate::DEFAULT_MODEL)
-        /// rejects it with a 400. Which models take it is under Models in
+        /// takes it, and others reject it with a 400. Which models take it is under Models in
         /// `docs/INTERACTIONS_API_GAP.md`.
         XHigh = "xhigh",
     }

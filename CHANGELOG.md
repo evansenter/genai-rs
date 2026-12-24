@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking: `DEFAULT_MODEL` is `gemini-helium`** (was
+  `gemini-3.8-flash`). It takes every `ThinkingLevel`, `Minimal` and
+  `XHigh` included, and supports decoding continuation. To keep the old
+  model, pass `"gemini-3.8-flash"` to `with_model()`.
 - **`CONTINUATION_MODEL` is `gemini-4-carbon`**, no longer
   `gemini-4-argon`. The API now reports `gemini-4-carbon` as the model of a
   `gemini-4-argon` response and refuses to continue the decode under that

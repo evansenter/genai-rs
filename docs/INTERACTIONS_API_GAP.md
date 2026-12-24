@@ -121,7 +121,27 @@ from here rather than repeated.
 
 ### Models
 
-- **`DEFAULT_MODEL` (`gemini-3.8-flash`)** rejects `thinking_level:
+- **`gemini-helium`** (`DEFAULT_MODEL` since 2026-12-24, when it replaced
+  `gemini-3.8-flash`; dated notes before then that say `DEFAULT_MODEL` mean
+  that model) takes all five thinking levels. One short arithmetic puzzle,
+  twice at each level (2026-12-24), spent these thought tokens: 0 and 0 at
+  `minimal`, 181 and 129 at `low`, 277 and 236 at `medium`, 185 and 322 at
+  `high`, 447 and 327 at `xhigh`, and 283 and 165 with no level. It reports
+  an `outputTokenLimit` of 65,536, supports decoding continuation, and runs
+  a shell command through Python's `subprocess`. The live suite passed on
+  it that day but for the `minimal` rejection it no longer gives, the
+  google_search loop under [Server-side changes](#server-side-changes-live-2026-10-01),
+  and the schema order effect below.
+- **A schema's key order changes the answer** (2026-12-24). Asked for three
+  employees under a nested schema, models returned an array of 0 to 2 when
+  the schema listed an optional property (`founded`) before a required one
+  (`name`): `gemini-helium` in 13 of 45 requests and `gemini-3.8-flash` in
+  3 of 15. With `name` first, `gemini-helium` returned three in 70 of 70
+  and `gemini-3.8-flash` in 20 of 20; at `thinking_level: "low"`,
+  `gemini-helium` did in 15 of 15 even with `founded` first. The crate
+  sends the alphabetical order, whatever the caller wrote, because
+  `serde_json` sorts object keys unless its `preserve_order` feature is on.
+- **`gemini-3.8-flash`** (the default until 2026-12-24) rejects `thinking_level:
   "minimal"` with a 400. On 2026-09-24 the message was `'minimal' is not a
   supported thinking level for this model. Allowed values are: high, low,
   medium.`; after the server changes of late September it read `Thinking
@@ -197,7 +217,7 @@ from here rather than repeated.
   2026-12-24 `gemini-4-argon`, `gemini-4-carbon` (`CONTINUATION_MODEL`),
   `gemini-4-hydrogen`, `gemini-4-neon` and `gemini-helium` (also as
   `gemini-4-helium`) each returned a token and continued; the other text
-  models listed, `DEFAULT_MODEL` included, were cut off with no token. The
+  models listed, `gemini-3.8-flash` included, were cut off with no token. The
   continuation must name the model the first request named, but a
   `gemini-4-argon` response and its stored `GET` report `gemini-4-carbon`
   (as `gemini-4-helium` reports `gemini-helium`): sending the reported one
@@ -723,6 +743,13 @@ Not in the changelog or the bindings; each reproduces with raw HTTP.
   MCP interactions (two non-streamed, one streamed) ended `completed`.
 - **`cancel` fails on `antigravity-preview-09-2026`** with `400 There was a
   problem processing your request` (the retired 05-2026 agent accepted it).
+- **google_search loops under a response schema too** (2026-12-24,
+  `gemini-helium`): `The model made 60 Google Search calls.`, a `400
+  too_many_tool_calls` after 196 s. At the default level 1 of 6 requests
+  had not answered in 45 s; at `low` 6 of 6 answered within 5 s, as did 6
+  of 6 on `gemini-3.8-flash` at its default within 26 s. So
+  `test_structured_output_with_google_search` sends `low`, as the
+  url_context test does.
 - **url_context loops under a response schema (server bug, 2026-11-01; still
   present 2026-11-07).** With `response_format` set to a JSON schema,
   `url_context` fetches the same page again and again, each fetch a
@@ -874,7 +901,7 @@ modeled on 2026-11-05; see [Interaction residue](#interaction-residue-2026-11-05
 | `FunctionResultDelta.call_id` dropped | now `Option` | Keeps the delta typed if the field stops arriving |
 | Stored interaction fields: `labels`, `system_instruction` | `InteractionResponse` | Observed live (GET only since 2026-10-01) |
 | Unmodeled response fields | `extra` on `InteractionResponse` and `UsageMetadata` | Usage carries `raw_prompt_token` and `model_invocation_token_counts`; interactions echo `environment`, `generation_config`, and more |
-| Model literals `gemini-3.8-flash`, `gemini-3.8-flash-tts` | `DEFAULT_MODEL`, `DEFAULT_TTS_MODEL` | — |
+| Model literals `gemini-3.8-flash`, `gemini-3.8-flash-tts` | `DEFAULT_MODEL` (until 2026-12-24), `DEFAULT_TTS_MODEL` | — |
 
 ### Deliberately not modeled
 
