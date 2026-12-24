@@ -809,11 +809,11 @@ cargo nextest run -E 'test(/coverage_oracle/) | binary(request_wire_oracle) | bi
 
 Then update the `docs/INTERACTIONS_API_GAP.md` header (CI checks it matches
 the baseline). With a newer copy of an OpenAPI spec, add `--spec-v1beta
-FILE` or `--spec-v1 FILE`, with `--spec-source URL`, the URL it was
-downloaded from (it defaults to `manual`), and `--spec-fetched
-YYYY-MM-DD` (it defaults to today). One `--spec-source` is recorded for
-every spec in the run, and the two specs have their own URLs, so refresh
-them in two runs. The baseline is written last, so a failed download or
+FILE` or `--spec-v1 FILE`, with `--spec-v1beta-source URL` or
+`--spec-v1-source URL`, the URL it was downloaded from (each defaults to
+the source its committed snapshot records), and `--spec-fetched
+YYYY-MM-DD` (it defaults to today). Both specs refresh in one run, each
+keeping its own source. The baseline is written last, so a failed download or
 dump leaves it and the snapshot unchanged.
 
 The committed `bindings.json` must match a fresh dump of the baseline

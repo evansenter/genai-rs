@@ -1,5 +1,6 @@
 {
  "endpoints": [
+  "DELETE /{api_version}/agents/templates/{templatesId}",
   "DELETE /{api_version}/agents/{agentsId}",
   "DELETE /{api_version}/credentials/{id}",
   "DELETE /{api_version}/environments/{id}",
@@ -8,6 +9,8 @@
   "DELETE /{api_version}/voices/{voicesId}",
   "DELETE /{api_version}/webhooks/{id}",
   "GET /{api_version}/agents",
+  "GET /{api_version}/agents/templates",
+  "GET /{api_version}/agents/templates/{templatesId}",
   "GET /{api_version}/agents/{agentsId}",
   "GET /{api_version}/credentials",
   "GET /{api_version}/credentials/{id}",
@@ -22,11 +25,15 @@
   "GET /{api_version}/voices/{voicesId}",
   "GET /{api_version}/webhooks",
   "GET /{api_version}/webhooks/{id}",
+  "PATCH /{api_version}/agents/templates/{templatesId}",
+  "PATCH /{api_version}/agents/{agentsId}",
   "PATCH /{api_version}/credentials/{id}",
   "PATCH /{api_version}/triggers/{id}",
   "PATCH /{api_version}/webhooks/{id}",
   "POST /{api_version}/agents",
+  "POST /{api_version}/agents/templates",
   "POST /{api_version}/credentials",
+  "POST /{api_version}/decisions",
   "POST /{api_version}/environments",
   "POST /{api_version}/interactions",
   "POST /{api_version}/interactions/{id}/cancel",
@@ -38,8 +45,35 @@
   "POST /{api_version}/webhooks/{id}:rotateSigningSecret",
   "PUT /upload/{api_version}/environments/{environment}/files/{path}"
  ],
- "fetched": "2026-11-14",
+ "fetched": "2026-12-13",
  "operations": {
+  "DELETE /{api_version}/agents/templates/{templatesId}": {
+   "header": {},
+   "path": {
+    "api_version": {
+     "required": true,
+     "schema": {
+      "type": "string"
+     }
+    },
+    "templatesId": {
+     "required": true,
+     "schema": {
+      "type": "string"
+     }
+    }
+   },
+   "query": {},
+   "responses": {
+    "default": {
+     "content": {
+      "application/json": {
+       "$ref": "#/components/schemas/Empty"
+      }
+     }
+    }
+   }
+  },
   "DELETE /{api_version}/agents/{agentsId}": {
    "header": {},
    "path": {
@@ -290,6 +324,12 @@
      "schema": {
       "type": "string"
      }
+    },
+    "template": {
+     "required": false,
+     "schema": {
+      "type": "string"
+     }
     }
    },
    "responses": {
@@ -297,6 +337,68 @@
      "content": {
       "application/json": {
        "$ref": "#/components/schemas/ListAgentsResponse"
+      }
+     }
+    }
+   }
+  },
+  "GET /{api_version}/agents/templates": {
+   "header": {},
+   "path": {
+    "api_version": {
+     "required": true,
+     "schema": {
+      "type": "string"
+     }
+    }
+   },
+   "query": {
+    "page_size": {
+     "required": false,
+     "schema": {
+      "format": "int32",
+      "type": "integer"
+     }
+    },
+    "page_token": {
+     "required": false,
+     "schema": {
+      "type": "string"
+     }
+    }
+   },
+   "responses": {
+    "default": {
+     "content": {
+      "application/json": {
+       "$ref": "#/components/schemas/ListAgentTemplatesResponse"
+      }
+     }
+    }
+   }
+  },
+  "GET /{api_version}/agents/templates/{templatesId}": {
+   "header": {},
+   "path": {
+    "api_version": {
+     "required": true,
+     "schema": {
+      "type": "string"
+     }
+    },
+    "templatesId": {
+     "required": true,
+     "schema": {
+      "type": "string"
+     }
+    }
+   },
+   "query": {},
+   "responses": {
+    "default": {
+     "content": {
+      "application/json": {
+       "$ref": "#/components/schemas/AgentTemplate"
       }
      }
     }
@@ -402,6 +504,16 @@
     }
    },
    "query": {
+    "mode": {
+     "required": false,
+     "schema": {
+      "enum": [
+       "on_demand",
+       "self_hosted"
+      ],
+      "type": "string"
+     }
+    },
     "page_size": {
      "required": false,
      "schema": {
@@ -902,6 +1014,90 @@
     }
    }
   },
+  "PATCH /{api_version}/agents/templates/{templatesId}": {
+   "body": {
+    "content": {
+     "application/json": {
+      "$ref": "#/components/schemas/AgentTemplate"
+     }
+    },
+    "required": true
+   },
+   "header": {},
+   "path": {
+    "api_version": {
+     "required": true,
+     "schema": {
+      "type": "string"
+     }
+    },
+    "templatesId": {
+     "required": true,
+     "schema": {
+      "type": "string"
+     }
+    }
+   },
+   "query": {
+    "update_mask": {
+     "required": false,
+     "schema": {
+      "type": "string"
+     }
+    }
+   },
+   "responses": {
+    "default": {
+     "content": {
+      "application/json": {
+       "$ref": "#/components/schemas/AgentTemplate"
+      }
+     }
+    }
+   }
+  },
+  "PATCH /{api_version}/agents/{agentsId}": {
+   "body": {
+    "content": {
+     "application/json": {
+      "$ref": "#/components/schemas/Agent"
+     }
+    },
+    "required": true
+   },
+   "header": {},
+   "path": {
+    "agentsId": {
+     "required": true,
+     "schema": {
+      "type": "string"
+     }
+    },
+    "api_version": {
+     "required": true,
+     "schema": {
+      "type": "string"
+     }
+    }
+   },
+   "query": {
+    "update_mask": {
+     "required": false,
+     "schema": {
+      "type": "string"
+     }
+    }
+   },
+   "responses": {
+    "default": {
+     "content": {
+      "application/json": {
+       "$ref": "#/components/schemas/Agent"
+      }
+     }
+    }
+   }
+  },
   "PATCH /{api_version}/credentials/{id}": {
    "body": {
     "content": {
@@ -1050,6 +1246,35 @@
     }
    }
   },
+  "POST /{api_version}/agents/templates": {
+   "body": {
+    "content": {
+     "application/json": {
+      "$ref": "#/components/schemas/AgentTemplate"
+     }
+    },
+    "required": true
+   },
+   "header": {},
+   "path": {
+    "api_version": {
+     "required": true,
+     "schema": {
+      "type": "string"
+     }
+    }
+   },
+   "query": {},
+   "responses": {
+    "default": {
+     "content": {
+      "application/json": {
+       "$ref": "#/components/schemas/AgentTemplate"
+      }
+     }
+    }
+   }
+  },
   "POST /{api_version}/credentials": {
    "body": {
     "content": {
@@ -1074,6 +1299,35 @@
      "content": {
       "application/json": {
        "$ref": "#/components/schemas/Credential"
+      }
+     }
+    }
+   }
+  },
+  "POST /{api_version}/decisions": {
+   "body": {
+    "content": {
+     "application/json": {
+      "$ref": "#/components/schemas/CreateDecisionRequest"
+     }
+    },
+    "required": true
+   },
+   "header": {},
+   "path": {
+    "api_version": {
+     "required": true,
+     "schema": {
+      "type": "string"
+     }
+    }
+   },
+   "query": {},
+   "responses": {
+    "default": {
+     "content": {
+      "application/json": {
+       "$ref": "#/components/schemas/CreateDecisionResponse"
       }
      }
     }
@@ -1529,10 +1783,27 @@
     "description": {
      "type": "string"
     },
+    "environment": {
+     "oneOf": [
+      {
+       "$ref": "#/components/schemas/EnvironmentConfig"
+      },
+      {
+       "type": "string"
+      }
+     ]
+    },
+    "environment_id": {
+     "readOnly": true,
+     "type": "string"
+    },
     "id": {
      "type": "string"
     },
     "system_instruction": {
+     "type": "string"
+    },
+    "template": {
      "type": "string"
     },
     "tools": {
@@ -1549,12 +1820,60 @@
    "enum": [
     "deep-research-preview-04-2026",
     "deep-research-max-preview-04-2026",
-    "antigravity-preview-05-2026"
+    "antigravity-preview-05-2026",
+    "antigravity-preview-09-2026"
    ],
    "type": "string",
    "x-speakeasy-enum-format": "union",
    "x-speakeasy-model-namespace": "interactions",
    "x-speakeasy-unknown-values": "allow"
+  },
+  "AgentTemplate": {
+   "properties": {
+    "agent_config": {
+     "oneOf": [
+      {
+       "$ref": "#/components/schemas/AntigravityAgentConfig"
+      }
+     ]
+    },
+    "base_agent": {
+     "type": "string"
+    },
+    "create_time": {
+     "format": "date-time",
+     "readOnly": true,
+     "type": "string"
+    },
+    "description": {
+     "type": "string"
+    },
+    "environment": {
+     "oneOf": [
+      {
+       "$ref": "#/components/schemas/EnvironmentConfig"
+      }
+     ]
+    },
+    "from_agent": {
+     "type": "string",
+     "writeOnly": true
+    },
+    "id": {
+     "type": "string"
+    },
+    "system_instruction": {
+     "type": "string"
+    },
+    "tools": {
+     "items": {
+      "$ref": "#/components/schemas/AgentTool"
+     },
+     "type": "array"
+    }
+   },
+   "type": "object",
+   "x-speakeasy-model-namespace": "interactions"
   },
   "AgentTool": {
    "oneOf": [
@@ -1619,6 +1938,20 @@
    "type": "object",
    "x-speakeasy-model-namespace": "interactions"
   },
+  "Answer": {
+   "oneOf": [
+    {
+     "$ref": "#/components/schemas/ChoiceAnswer"
+    },
+    {
+     "$ref": "#/components/schemas/NoulAnswer"
+    },
+    {
+     "$ref": "#/components/schemas/ScoreAnswer"
+    }
+   ],
+   "x-speakeasy-model-namespace": "decisions"
+  },
   "AntigravityAgentConfig": {
    "properties": {
     "max_total_tokens": {
@@ -1681,6 +2014,19 @@
       "audio/webm"
      ],
      "type": "string"
+    },
+    "processing": {
+     "oneOf": [
+      {
+       "$ref": "#/components/schemas/AudioMediaProcessing"
+      },
+      {
+       "enum": [
+        "static"
+       ],
+       "type": "string"
+      }
+     ]
     },
     "sample_rate": {
      "format": "int32",
@@ -1775,6 +2121,14 @@
    "type": "object",
    "x-speakeasy-model-namespace": "interactions"
   },
+  "AudioMediaProcessing": {
+   "oneOf": [
+    {
+     "$ref": "#/components/schemas/AudioStaticMediaProcessing"
+    }
+   ],
+   "x-speakeasy-model-namespace": "interactions"
+  },
   "AudioResponseFormat": {
    "properties": {
     "bit_rate": {
@@ -1812,6 +2166,94 @@
    ],
    "type": "object",
    "x-speakeasy-model-namespace": "interactions"
+  },
+  "AudioStaticMediaProcessing": {
+   "properties": {
+    "end_offset": {
+     "format": "google-duration",
+     "type": "string"
+    },
+    "start_offset": {
+     "format": "google-duration",
+     "type": "string"
+    },
+    "type": {
+     "const": "static"
+    }
+   },
+   "required": [
+    "type"
+   ],
+   "type": "object",
+   "x-speakeasy-model-namespace": "interactions"
+  },
+  "ChoiceAnswer": {
+   "properties": {
+    "choice": {
+     "readOnly": true,
+     "type": "string"
+    },
+    "confidence": {
+     "format": "double",
+     "readOnly": true,
+     "type": "number"
+    },
+    "probabilities": {
+     "additionalProperties": {
+      "format": "double",
+      "type": "number"
+     },
+     "readOnly": true,
+     "type": "object"
+    },
+    "type": {
+     "const": "choice"
+    }
+   },
+   "required": [
+    "choice",
+    "confidence",
+    "probabilities",
+    "type"
+   ],
+   "type": "object",
+   "x-speakeasy-model-namespace": "decisions"
+  },
+  "ChoiceQuestion": {
+   "properties": {
+    "criteria": {
+     "additionalProperties": {
+      "type": "string"
+     },
+     "type": "object"
+    },
+    "instructions": {
+     "oneOf": [
+      {
+       "$ref": "#/components/schemas/DecisionInstructionContent"
+      },
+      {
+       "items": {
+        "$ref": "#/components/schemas/DecisionInstructionContent"
+       },
+       "type": "array"
+      },
+      {
+       "type": "string"
+      }
+     ]
+    },
+    "type": {
+     "const": "choice"
+    }
+   },
+   "required": [
+    "criteria",
+    "instructions",
+    "type"
+   ],
+   "type": "object",
+   "x-speakeasy-model-namespace": "decisions"
   },
   "CodeExecution": {
    "properties": {
@@ -2181,9 +2623,90 @@
    "x-speakeasy-model-namespace": "interactions",
    "x-speakeasy-name-override": "CreateAgentInteraction"
   },
+  "CreateDecisionRequest": {
+   "properties": {
+    "input": {
+     "oneOf": [
+      {
+       "$ref": "#/components/schemas/DecisionInputContent"
+      },
+      {
+       "items": {
+        "$ref": "#/components/schemas/DecisionInputContent"
+       },
+       "type": "array"
+      },
+      {
+       "type": "string"
+      }
+     ]
+    },
+    "model": {
+     "type": "string"
+    },
+    "questions": {
+     "additionalProperties": {
+      "$ref": "#/components/schemas/Question"
+     },
+     "type": "object"
+    }
+   },
+   "required": [
+    "input",
+    "model",
+    "questions"
+   ],
+   "type": "object",
+   "x-speakeasy-model-namespace": "decisions"
+  },
+  "CreateDecisionResponse": {
+   "properties": {
+    "answers": {
+     "additionalProperties": {
+      "$ref": "#/components/schemas/Answer"
+     },
+     "readOnly": true,
+     "type": "object"
+    },
+    "prompt_feedback": {
+     "$ref": "#/components/schemas/PromptFeedback",
+     "readOnly": true
+    },
+    "usage": {
+     "$ref": "#/components/schemas/Usage",
+     "readOnly": true
+    }
+   },
+   "type": "object",
+   "x-speakeasy-model-namespace": "decisions"
+  },
   "CreateEnvironmentRequest": {
    "properties": {
+    "custom_config": {
+     "additionalProperties": {},
+     "type": "object"
+    },
+    "env": {
+     "oneOf": [
+      {
+       "additionalProperties": {
+        "$ref": "#/components/schemas/EnvVar"
+       },
+       "type": "object"
+      },
+      {
+       "type": "string"
+      }
+     ]
+    },
     "from_environment": {
+     "type": "string"
+    },
+    "mode": {
+     "enum": [
+      "on_demand",
+      "self_hosted"
+     ],
      "type": "string"
     },
     "network": {
@@ -2204,6 +2727,9 @@
       "$ref": "#/components/schemas/Source"
      },
      "type": "array"
+    },
+    "system_instruction": {
+     "type": "string"
     }
    },
    "type": "object",
@@ -2214,6 +2740,19 @@
     "background": {
      "type": "boolean",
      "writeOnly": true
+    },
+    "cache_control": {
+     "oneOf": [
+      {
+       "$ref": "#/components/schemas/RequestCacheControl"
+      },
+      {
+       "enum": [
+        "off"
+       ],
+       "type": "string"
+      }
+     ]
     },
     "continuation_token": {
      "format": "byte",
@@ -2344,7 +2883,6 @@
     }
    },
    "required": [
-    "input",
     "model"
    ],
    "x-speakeasy-model-namespace": "interactions",
@@ -2447,6 +2985,53 @@
    ],
    "x-speakeasy-model-namespace": "interactions"
   },
+  "Criteria": {
+   "properties": {
+    "false_description": {
+     "type": "string"
+    },
+    "true_description": {
+     "type": "string"
+    }
+   },
+   "type": "object",
+   "x-speakeasy-model-namespace": "decisions",
+   "x-speakeasy-name-override": "NoulCriteria"
+  },
+  "DecisionInputContent": {
+   "oneOf": [
+    {
+     "$ref": "#/components/schemas/AudioContent"
+    },
+    {
+     "$ref": "#/components/schemas/DocumentContent"
+    },
+    {
+     "$ref": "#/components/schemas/ImageContent"
+    },
+    {
+     "$ref": "#/components/schemas/TextContent"
+    },
+    {
+     "$ref": "#/components/schemas/VideoContent"
+    }
+   ],
+   "x-speakeasy-model-namespace": "decisions"
+  },
+  "DecisionInstructionContent": {
+   "discriminator": {
+    "mapping": {
+     "text": "#/components/schemas/TextContent"
+    },
+    "propertyName": "type"
+   },
+   "oneOf": [
+    {
+     "$ref": "#/components/schemas/TextContent"
+    }
+   ],
+   "x-speakeasy-model-namespace": "decisions"
+  },
   "DeepResearchAgentConfig": {
    "properties": {
     "collaborative_planning": {
@@ -2500,6 +3085,22 @@
      ],
      "type": "string"
     },
+    "processing": {
+     "oneOf": [
+      {
+       "$ref": "#/components/schemas/DocumentMediaProcessing"
+      },
+      {
+       "enum": [
+        "static"
+       ],
+       "type": "string"
+      }
+     ]
+    },
+    "resolution": {
+     "$ref": "#/components/schemas/MediaResolution"
+    },
     "type": {
      "const": "document"
     },
@@ -2542,6 +3143,32 @@
     },
     "uri": {
      "type": "string"
+    }
+   },
+   "required": [
+    "type"
+   ],
+   "type": "object",
+   "x-speakeasy-model-namespace": "interactions"
+  },
+  "DocumentMediaProcessing": {
+   "oneOf": [
+    {
+     "$ref": "#/components/schemas/DocumentStaticMediaProcessing"
+    }
+   ],
+   "x-speakeasy-model-namespace": "interactions"
+  },
+  "DocumentStaticMediaProcessing": {
+   "properties": {
+    "page_options": {
+     "$ref": "#/components/schemas/PageProcessingOptions"
+    },
+    "spreadsheet_options": {
+     "$ref": "#/components/schemas/SpreadsheetProcessingOptions"
+    },
+    "type": {
+     "const": "static"
     }
    },
    "required": [
@@ -2606,6 +3233,14 @@
      "readOnly": true,
      "type": "string"
     },
+    "custom_config": {
+     "additionalProperties": {},
+     "type": "object"
+    },
+    "environment_key": {
+     "readOnly": true,
+     "type": "string"
+    },
     "file_count": {
      "format": "int64",
      "readOnly": true,
@@ -2616,6 +3251,14 @@
      "type": "string"
     },
     "last_accessed": {
+     "readOnly": true,
+     "type": "string"
+    },
+    "mode": {
+     "enum": [
+      "on_demand",
+      "self_hosted"
+     ],
      "readOnly": true,
      "type": "string"
     },
@@ -2664,6 +3307,10 @@
   },
   "EnvironmentConfig": {
    "properties": {
+    "custom_config": {
+     "additionalProperties": {},
+     "type": "object"
+    },
     "env": {
      "oneOf": [
       {
@@ -2678,6 +3325,13 @@
      ]
     },
     "environment_id": {
+     "type": "string"
+    },
+    "mode": {
+     "enum": [
+      "on_demand",
+      "self_hosted"
+     ],
      "type": "string"
     },
     "network": {
@@ -3032,6 +3686,9 @@
   },
   "Function": {
    "properties": {
+    "defer_loading": {
+     "type": "boolean"
+    },
     "description": {
      "type": "string"
     },
@@ -3039,6 +3696,9 @@
      "type": "string"
     },
     "parameters": {},
+    "short_description": {
+     "type": "string"
+    },
     "type": {
      "const": "function"
     }
@@ -3088,10 +3748,22 @@
        "items": {
         "oneOf": [
          {
+          "$ref": "#/components/schemas/AudioContent"
+         },
+         {
+          "$ref": "#/components/schemas/DocumentContent"
+         },
+         {
+          "$ref": "#/components/schemas/Function"
+         },
+         {
           "$ref": "#/components/schemas/ImageContent"
          },
          {
           "$ref": "#/components/schemas/TextContent"
+         },
+         {
+          "$ref": "#/components/schemas/VideoContent"
          }
         ]
        },
@@ -3133,10 +3805,22 @@
        "items": {
         "oneOf": [
          {
+          "$ref": "#/components/schemas/AudioContent"
+         },
+         {
+          "$ref": "#/components/schemas/DocumentContent"
+         },
+         {
+          "$ref": "#/components/schemas/Function"
+         },
+         {
           "$ref": "#/components/schemas/ImageContent"
          },
          {
           "$ref": "#/components/schemas/TextContent"
+         },
+         {
+          "$ref": "#/components/schemas/VideoContent"
          }
         ]
        },
@@ -3181,6 +3865,9 @@
       "type": "string"
      },
      "type": "array"
+    },
+    "stream_function_call_arguments": {
+     "type": "boolean"
     },
     "structured_speech_config": {
      "oneOf": [
@@ -3723,6 +4410,35 @@
    "type": "object",
    "x-speakeasy-model-namespace": "interactions"
   },
+  "ImageAnnotation": {
+   "oneOf": [
+    {
+     "$ref": "#/components/schemas/ImageMetadata"
+    },
+    {
+     "$ref": "#/components/schemas/ImageUrlCitation"
+    }
+   ],
+   "x-speakeasy-model-namespace": "interactions"
+  },
+  "ImageAnnotationDelta": {
+   "properties": {
+    "annotations": {
+     "items": {
+      "$ref": "#/components/schemas/ImageAnnotation"
+     },
+     "type": "array"
+    },
+    "type": {
+     "const": "image_annotation_delta"
+    }
+   },
+   "required": [
+    "type"
+   ],
+   "type": "object",
+   "x-speakeasy-model-namespace": "interactions"
+  },
   "ImageConfig": {
    "deprecated": true,
    "properties": {
@@ -3731,6 +4447,13 @@
     },
     "image_size": {
      "type": "string"
+    },
+    "task": {
+     "enum": [
+      "upscale",
+      "svg_layering"
+     ],
+     "type": "string"
     }
    },
    "type": "object",
@@ -3738,6 +4461,12 @@
   },
   "ImageContent": {
    "properties": {
+    "annotations": {
+     "items": {
+      "$ref": "#/components/schemas/ImageAnnotation"
+     },
+     "type": "array"
+    },
     "data": {
      "format": "byte",
      "type": "string",
@@ -3808,6 +4537,25 @@
    "type": "object",
    "x-speakeasy-model-namespace": "interactions"
   },
+  "ImageMetadata": {
+   "properties": {
+    "reference_type": {
+     "enum": [
+      "base_image",
+      "mask"
+     ],
+     "type": "string"
+    },
+    "type": {
+     "const": "image_metadata"
+    }
+   },
+   "required": [
+    "type"
+   ],
+   "type": "object",
+   "x-speakeasy-model-namespace": "interactions"
+  },
   "ImageResponseFormat": {
    "properties": {
     "aspect_ratio": {
@@ -3829,6 +4577,14 @@
      ],
      "type": "string"
     },
+    "background": {
+     "enum": [
+      "auto",
+      "transparent",
+      "opaque"
+     ],
+     "type": "string"
+    },
     "delivery": {
      "enum": [
       "inline",
@@ -3841,18 +4597,41 @@
       "512",
       "1K",
       "2K",
-      "4K"
+      "4K",
+      "8K"
      ],
      "type": "string"
     },
     "mime_type": {
      "enum": [
-      "image/jpeg"
+      "image/jpeg",
+      "image/png"
      ],
      "type": "string"
     },
     "type": {
      "const": "image"
+    }
+   },
+   "required": [
+    "type"
+   ],
+   "type": "object",
+   "x-speakeasy-model-namespace": "interactions"
+  },
+  "ImageUrlCitation": {
+   "properties": {
+    "image_url": {
+     "type": "string"
+    },
+    "title": {
+     "type": "string"
+    },
+    "type": {
+     "const": "url_citation"
+    },
+    "url": {
+     "type": "string"
     }
    },
    "required": [
@@ -3891,6 +4670,19 @@
     "background": {
      "type": "boolean",
      "writeOnly": true
+    },
+    "cache_control": {
+     "oneOf": [
+      {
+       "$ref": "#/components/schemas/RequestCacheControl"
+      },
+      {
+       "enum": [
+        "off"
+       ],
+       "type": "string"
+      }
+     ]
     },
     "continuation_token": {
      "format": "byte",
@@ -4268,6 +5060,21 @@
    ],
    "x-speakeasy-model-namespace": "interactions"
   },
+  "ListAgentTemplatesResponse": {
+   "properties": {
+    "agent_templates": {
+     "items": {
+      "$ref": "#/components/schemas/AgentTemplate"
+     },
+     "type": "array"
+    },
+    "next_page_token": {
+     "type": "string"
+    }
+   },
+   "type": "object",
+   "x-speakeasy-model-namespace": "interactions"
+  },
   "ListAgentsResponse": {
    "properties": {
     "agents": {
@@ -4381,6 +5188,12 @@
      },
      "type": "array"
     },
+    "credential": {
+     "type": "string"
+    },
+    "defer_loading": {
+     "type": "boolean"
+    },
     "headers": {
      "additionalProperties": {
       "type": "string"
@@ -4468,10 +5281,22 @@
        "items": {
         "oneOf": [
          {
+          "$ref": "#/components/schemas/AudioContent"
+         },
+         {
+          "$ref": "#/components/schemas/DocumentContent"
+         },
+         {
+          "$ref": "#/components/schemas/Function"
+         },
+         {
           "$ref": "#/components/schemas/ImageContent"
          },
          {
           "$ref": "#/components/schemas/TextContent"
+         },
+         {
+          "$ref": "#/components/schemas/VideoContent"
          }
         ]
        },
@@ -4513,10 +5338,22 @@
        "items": {
         "oneOf": [
          {
+          "$ref": "#/components/schemas/AudioContent"
+         },
+         {
+          "$ref": "#/components/schemas/DocumentContent"
+         },
+         {
+          "$ref": "#/components/schemas/Function"
+         },
+         {
           "$ref": "#/components/schemas/ImageContent"
          },
          {
           "$ref": "#/components/schemas/TextContent"
+         },
+         {
+          "$ref": "#/components/schemas/VideoContent"
          }
         ]
        },
@@ -4597,18 +5434,26 @@
     "nano-banana-pro-preview",
     "gemini-3.1-flash-image",
     "gemini-nano-banana-2.1",
+    "gemini-nano-banana-3",
     "gemini-3.1-flash-tts-preview",
     "gemini-3.5-flash",
     "gemini-3.6-flash",
     "gemini-3.7-flash",
     "gemini-3.8-flash",
+    "gemini-4-argon",
+    "gemini-4-carbon",
+    "gemini-4-hydrogen",
+    "gemini-4-neon",
     "gemini-3.8-flash-tts",
     "gemini-3.8-flash-lite-tts",
+    "gemini-3.5-transcribe",
+    "gemini-transcribe-1",
     "lyria-3-clip-preview",
     "lyria-3-pro-preview",
     "gemini-robotics-er-1.6-preview",
     "gemini-robotics-er-2-preview",
     "lyria-3.5",
+    "gemini-omni-1.2-flash",
     "gemini-omni-1.1-flash",
     "gemini-omni-flash-preview"
    ],
@@ -4645,6 +5490,62 @@
    ],
    "type": "object",
    "x-speakeasy-model-namespace": "interactions"
+  },
+  "NoulAnswer": {
+   "properties": {
+    "confidence": {
+     "format": "double",
+     "readOnly": true,
+     "type": "number"
+    },
+    "noul": {
+     "format": "double",
+     "readOnly": true,
+     "type": "number"
+    },
+    "type": {
+     "const": "noul"
+    }
+   },
+   "required": [
+    "confidence",
+    "noul",
+    "type"
+   ],
+   "type": "object",
+   "x-speakeasy-model-namespace": "decisions"
+  },
+  "NoulQuestion": {
+   "properties": {
+    "criteria": {
+     "$ref": "#/components/schemas/Criteria"
+    },
+    "instructions": {
+     "oneOf": [
+      {
+       "$ref": "#/components/schemas/DecisionInstructionContent"
+      },
+      {
+       "items": {
+        "$ref": "#/components/schemas/DecisionInstructionContent"
+       },
+       "type": "array"
+      },
+      {
+       "type": "string"
+      }
+     ]
+    },
+    "type": {
+     "const": "noul"
+    }
+   },
+   "required": [
+    "instructions",
+    "type"
+   ],
+   "type": "object",
+   "x-speakeasy-model-namespace": "decisions"
   },
   "OAuth2Config": {
    "properties": {
@@ -4715,6 +5616,30 @@
    "required": [
     "type"
    ],
+   "type": "object",
+   "x-speakeasy-model-namespace": "interactions"
+  },
+  "PageProcessingOptions": {
+   "properties": {
+    "content_layers": {
+     "items": {
+      "enum": [
+       "page_image",
+       "page_text"
+      ],
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "end_page": {
+     "format": "int32",
+     "type": "integer"
+    },
+    "start_page": {
+     "format": "int32",
+     "type": "integer"
+    }
+   },
    "type": "object",
    "x-speakeasy-model-namespace": "interactions"
   },
@@ -4875,6 +5800,25 @@
    "type": "object",
    "x-speakeasy-model-namespace": "interactions"
   },
+  "PromptFeedback": {
+   "properties": {
+    "block_reason": {
+     "enum": [
+      "safety",
+      "other",
+      "blocklist",
+      "prohibited_content",
+      "image_safety"
+     ],
+     "type": "string"
+    },
+    "block_reason_message": {
+     "type": "string"
+    }
+   },
+   "type": "object",
+   "x-speakeasy-model-namespace": "decisions"
+  },
   "PromptedVoice": {
    "properties": {
     "base_voice": {
@@ -4890,6 +5834,20 @@
    "type": "object",
    "x-speakeasy-model-namespace": "interactions"
   },
+  "Question": {
+   "oneOf": [
+    {
+     "$ref": "#/components/schemas/ChoiceQuestion"
+    },
+    {
+     "$ref": "#/components/schemas/NoulQuestion"
+    },
+    {
+     "$ref": "#/components/schemas/ScoreQuestion"
+    }
+   ],
+   "x-speakeasy-model-namespace": "decisions"
+  },
   "ReplicatedVoice": {
    "properties": {
     "consent_audio": {
@@ -4902,6 +5860,21 @@
    "required": [
     "consent_audio",
     "source_audio"
+   ],
+   "type": "object",
+   "x-speakeasy-model-namespace": "interactions"
+  },
+  "RequestCacheControl": {
+   "properties": {
+    "mode": {
+     "enum": [
+      "off"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "mode"
    ],
    "type": "object",
    "x-speakeasy-model-namespace": "interactions"
@@ -5024,6 +5997,83 @@
    "type": "object",
    "x-speakeasy-model-namespace": "interactions"
   },
+  "ScoreAnswer": {
+   "properties": {
+    "confidence": {
+     "format": "double",
+     "readOnly": true,
+     "type": "number"
+    },
+    "legend": {
+     "additionalProperties": {
+      "type": "string"
+     },
+     "readOnly": true,
+     "type": "object"
+    },
+    "probabilities": {
+     "additionalProperties": {
+      "format": "double",
+      "type": "number"
+     },
+     "readOnly": true,
+     "type": "object"
+    },
+    "score": {
+     "format": "double",
+     "readOnly": true,
+     "type": "number"
+    },
+    "type": {
+     "const": "score"
+    }
+   },
+   "required": [
+    "confidence",
+    "legend",
+    "probabilities",
+    "score",
+    "type"
+   ],
+   "type": "object",
+   "x-speakeasy-model-namespace": "decisions"
+  },
+  "ScoreQuestion": {
+   "properties": {
+    "criteria": {
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "instructions": {
+     "oneOf": [
+      {
+       "$ref": "#/components/schemas/DecisionInstructionContent"
+      },
+      {
+       "items": {
+        "$ref": "#/components/schemas/DecisionInstructionContent"
+       },
+       "type": "array"
+      },
+      {
+       "type": "string"
+      }
+     ]
+    },
+    "type": {
+     "const": "score"
+    }
+   },
+   "required": [
+    "criteria",
+    "instructions",
+    "type"
+   ],
+   "type": "object",
+   "x-speakeasy-model-namespace": "decisions"
+  },
   "ServiceTier": {
    "enum": [
     "flex",
@@ -5096,6 +6146,14 @@
       "$ref": "#/components/schemas/SpeechConfig"
      },
      "type": "array"
+    },
+    "text_normalization": {
+     "enum": [
+      "auto",
+      "enabled",
+      "disabled"
+     ],
+     "type": "string"
     }
    },
    "type": "object",
@@ -5142,8 +6200,43 @@
    "type": "object",
    "x-speakeasy-model-namespace": "interactions"
   },
+  "SpreadsheetProcessingOptions": {
+   "properties": {
+    "content_layers": {
+     "items": {
+      "enum": [
+       "visual",
+       "data",
+       "formulas"
+      ],
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "sheet_index": {
+     "format": "int32",
+     "type": "integer"
+    },
+    "visible_cells": {
+     "type": "string"
+    }
+   },
+   "type": "object",
+   "x-speakeasy-model-namespace": "interactions"
+  },
   "StaticMediaProcessing": {
    "properties": {
+    "content_layers": {
+     "items": {
+      "enum": [
+       "frames",
+       "audio",
+       "transcript"
+      ],
+      "type": "string"
+     },
+     "type": "array"
+    },
     "end_offset": {
      "format": "google-duration",
      "type": "string"
@@ -5214,7 +6307,16 @@
      "$ref": "#/components/schemas/ProcessingResultStep"
     },
     {
+     "$ref": "#/components/schemas/SystemInputStep"
+    },
+    {
      "$ref": "#/components/schemas/ThoughtStep"
+    },
+    {
+     "$ref": "#/components/schemas/ToolSearchCallStep"
+    },
+    {
+     "$ref": "#/components/schemas/ToolSearchResultStep"
     },
     {
      "$ref": "#/components/schemas/UrlContextCallStep"
@@ -5295,6 +6397,9 @@
      "$ref": "#/components/schemas/GoogleSearchResultDelta"
     },
     {
+     "$ref": "#/components/schemas/ImageAnnotationDelta"
+    },
+    {
      "$ref": "#/components/schemas/ImageDelta"
     },
     {
@@ -5320,6 +6425,12 @@
     },
     {
      "$ref": "#/components/schemas/ThoughtSummaryDelta"
+    },
+    {
+     "$ref": "#/components/schemas/ToolSearchCallDelta"
+    },
+    {
+     "$ref": "#/components/schemas/ToolSearchResultDelta"
     },
     {
      "$ref": "#/components/schemas/UrlContextCallDelta"
@@ -5389,6 +6500,36 @@
    "required": [
     "event_type",
     "index"
+   ],
+   "type": "object",
+   "x-speakeasy-model-namespace": "interactions"
+  },
+  "SystemInputStep": {
+   "properties": {
+    "added_tools": {
+     "items": {
+      "$ref": "#/components/schemas/Tool"
+     },
+     "type": "array"
+    },
+    "content": {
+     "items": {
+      "$ref": "#/components/schemas/Content"
+     },
+     "type": "array"
+    },
+    "removed_tools": {
+     "items": {
+      "$ref": "#/components/schemas/Tool"
+     },
+     "type": "array"
+    },
+    "type": {
+     "const": "system_input"
+    }
+   },
+   "required": [
+    "type"
    ],
    "type": "object",
    "x-speakeasy-model-namespace": "interactions"
@@ -5477,7 +6618,8 @@
     "minimal",
     "low",
     "medium",
-    "high"
+    "high",
+    "xhigh"
    ],
    "type": "string",
    "x-speakeasy-model-namespace": "interactions"
@@ -5581,6 +6723,9 @@
      "$ref": "#/components/schemas/McpServer"
     },
     {
+     "$ref": "#/components/schemas/ToolSearch"
+    },
+    {
      "$ref": "#/components/schemas/UrlContext"
     }
    ],
@@ -5593,6 +6738,139 @@
      "$ref": "#/components/schemas/AllowedTools"
     }
    },
+   "type": "object",
+   "x-speakeasy-model-namespace": "interactions"
+  },
+  "ToolSearch": {
+   "properties": {
+    "description": {
+     "type": "string"
+    },
+    "execution": {
+     "enum": [
+      "server",
+      "client"
+     ],
+     "type": "string"
+    },
+    "name": {
+     "type": "string"
+    },
+    "parameters": {},
+    "type": {
+     "const": "tool_search"
+    }
+   },
+   "required": [
+    "type"
+   ],
+   "type": "object",
+   "x-speakeasy-model-namespace": "interactions"
+  },
+  "ToolSearchCallDelta": {
+   "properties": {
+    "arguments": {
+     "$ref": "#/components/schemas/ToolSearchCallStepArguments"
+    },
+    "signature": {
+     "format": "byte",
+     "type": "string",
+     "x-speakeasy-base64-input-mode": "file"
+    },
+    "type": {
+     "const": "tool_search_call"
+    }
+   },
+   "required": [
+    "type"
+   ],
+   "type": "object",
+   "x-speakeasy-model-namespace": "interactions"
+  },
+  "ToolSearchCallStep": {
+   "properties": {
+    "arguments": {
+     "$ref": "#/components/schemas/ToolSearchCallStepArguments"
+    },
+    "id": {
+     "type": "string"
+    },
+    "signature": {
+     "format": "byte",
+     "type": "string",
+     "x-speakeasy-base64-input-mode": "file"
+    },
+    "type": {
+     "const": "tool_search_call"
+    }
+   },
+   "required": [
+    "arguments",
+    "id",
+    "type"
+   ],
+   "type": "object",
+   "x-speakeasy-model-namespace": "interactions"
+  },
+  "ToolSearchCallStepArguments": {
+   "properties": {
+    "function_names": {
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    }
+   },
+   "type": "object",
+   "x-speakeasy-model-namespace": "interactions"
+  },
+  "ToolSearchResultDelta": {
+   "properties": {
+    "result": {
+     "items": {
+      "$ref": "#/components/schemas/Function"
+     },
+     "type": "array"
+    },
+    "signature": {
+     "format": "byte",
+     "type": "string",
+     "x-speakeasy-base64-input-mode": "file"
+    },
+    "type": {
+     "const": "tool_search_result"
+    }
+   },
+   "required": [
+    "type"
+   ],
+   "type": "object",
+   "x-speakeasy-model-namespace": "interactions"
+  },
+  "ToolSearchResultStep": {
+   "properties": {
+    "call_id": {
+     "type": "string"
+    },
+    "result": {
+     "items": {
+      "$ref": "#/components/schemas/Function"
+     },
+     "type": "array"
+    },
+    "signature": {
+     "format": "byte",
+     "type": "string",
+     "x-speakeasy-base64-input-mode": "file"
+    },
+    "type": {
+     "const": "tool_search_result"
+    }
+   },
+   "required": [
+    "call_id",
+    "type"
+   ],
    "type": "object",
    "x-speakeasy-model-namespace": "interactions"
   },
@@ -5891,6 +7169,9 @@
     "end_index": {
      "format": "int32",
      "type": "integer"
+    },
+    "image_url": {
+     "type": "string"
     },
     "start_index": {
      "format": "int32",
@@ -6501,6 +7782,9 @@
     },
     "end_offset": {
      "format": "google-duration",
+     "type": "string"
+    },
+    "language_code": {
      "type": "string"
     },
     "speaker": {

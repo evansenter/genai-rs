@@ -4340,6 +4340,17 @@ dependency of `serde_json`; it was already in the tree.
 `schemas_keep_the_callers_key_order` and
 `test_parameters_keep_signature_order` fail if the feature goes.
 
+## D-077 — The coverage oracle's lists of unmodeled surface have their own files (2026-12-24)
+
+**Decision.** The google-genai 3.9.0 baseline added enough entries to put
+two oracle modules over D-014's 800 lines, so the lists moved out, as pure
+moves (no entry or check changed). Per D-011:
+
+| Was in | Now in |
+|--------|--------|
+| `NOT_SENT` and its reasons, `src/coverage_oracle/request/mod.rs` | `src/coverage_oracle/request/not_sent.rs` |
+| `GAPS` and its reasons, `src/coverage_oracle/response.rs` | `src/coverage_oracle/response_gaps.rs` |
+
 ## D-080 — `NetworkConfig` has its own file (2026-12-24)
 
 **Decision.** Hand-writing its `Debug` (#588) put
