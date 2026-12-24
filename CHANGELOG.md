@@ -5,7 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.17.0] - 2026-12-24
+
+Tracks the Interactions API as of `google-genai` 3.12.0 (swept 2026-12-24;
+OpenAPI spec snapshot of 2026-12-24) and Antigravity harness 0.1.24
+(`google-antigravity==0.1.24`, `SUPPORTED_HARNESS_VERSION`).
+
+### Added
+
+- `VideoProcessing::Auto` (`"auto"`) lets the API choose how it processes a
+  video.
 
 ### Fixed
 
@@ -21,11 +30,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   feature, and Cargo turns a feature on for the whole build: every
   `serde_json::Map` in your program keeps insertion order too, so JSON you
   relied on being sorted no longer is (D-076).
-
-### Added
-
-- `VideoProcessing::Auto` (`"auto"`) lets the API choose how it processes a
-  video.
 
 ### Changed
 
