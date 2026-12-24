@@ -56,15 +56,16 @@
 //! request.
 
 mod files;
+mod network;
 mod spec;
 
 pub use files::{
     EnvironmentFile, EnvironmentFileDownload, EnvironmentFileListResponse, EnvironmentFileType,
     EnvironmentFileUpload, EnvironmentFiles, ListEnvironmentFiles,
 };
+pub use network::NetworkConfig;
 pub use spec::{
-    AllowlistEntry, EnvVar, EnvironmentSource, EnvironmentSpec, NetworkConfig, RemoteEnvironment,
-    SourceType,
+    AllowlistEntry, EnvVar, EnvironmentSource, EnvironmentSpec, RemoteEnvironment, SourceType,
 };
 
 use crate::client::Client;

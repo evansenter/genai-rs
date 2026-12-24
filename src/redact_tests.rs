@@ -110,6 +110,22 @@ fn debug_never_prints_a_secret() {
         serde_json::from_value(json!([SECRET])).unwrap();
     let object_typed_environment: EnvironmentSpec =
         serde_json::from_value(json!({"type": {"note": SECRET}})).unwrap();
+    // An allowlist the crate cannot read, and a network config of no shape it
+    // knows, whose type describes its JSON.
+    let unread_allowlist: NetworkConfig = serde_json::from_value(json!({
+        "allowlist": [{"domain": "example.com", "transform": {"Authorization": SECRET}}],
+    }))
+    .unwrap();
+    let unrecognized_network: NetworkConfig =
+        serde_json::from_value(json!({"proxy": {"Authorization": SECRET}})).unwrap();
+    assert!(unread_allowlist.is_unknown() && unrecognized_network.is_unknown());
+    let allowlist_sibling = NetworkConfig::Allowlist {
+        entries: vec![],
+        extra: json!({"auth": {"token": SECRET}})
+            .as_object()
+            .unwrap()
+            .clone(),
+    };
     // A tool whose `type` is an object holding a secret: its type describes
     // the tag with the secret redacted (D-075).
     let object_typed_tool: Tool =
@@ -409,6 +425,18 @@ fn debug_never_prints_a_secret() {
             format!("{object_typed_environment:?}"),
         ),
         (
+            "NetworkConfig::Unknown (allowlist)",
+            format!("{unread_allowlist:?}"),
+        ),
+        (
+            "NetworkConfig::Unknown (unrecognized)",
+            format!("{unrecognized_network:?}"),
+        ),
+        (
+            "NetworkConfig::Allowlist's extra",
+            format!("{allowlist_sibling:?}"),
+        ),
+        (
             "Tool::Unknown (object type)",
             format!("{object_typed_tool:?}"),
         ),
@@ -471,7 +499,7 @@ fn debug_never_prints_a_secret() {
         "auth",
         "en-US",
     ];
-    let kept: [(&str, &[&str]); 16] = [
+    let kept: [(&str, &[&str]); 19] = [
         ("InteractionRequest", &request_names),
         ("WireEvent::Request", &request_names),
         ("WireEvent::WsReceive", &["Authorization", "API_KEY"]),
@@ -488,6 +516,15 @@ fn debug_never_prints_a_secret() {
             &["API_KEY", "OTHER", "setup", "note"],
         ),
         ("EnvironmentSpec::Unknown (object type)", &["note"]),
+        (
+            "NetworkConfig::Unknown (allowlist)",
+            &["allowlist", "domain", "Authorization"],
+        ),
+        (
+            "NetworkConfig::Unknown (unrecognized)",
+            &["<unrecognized: ", "proxy", "Authorization"],
+        ),
+        ("NetworkConfig::Allowlist's extra", &["auth"]),
         ("Tool::Unknown (object type)", &["api_key"]),
         ("CreateVoiceRequest", &["A calm narrator.", "voice_hint"]),
         ("Voice (base voice)", &["voice_1", "auth"]),
@@ -681,4 +718,23 @@ fn an_unset_secret_prints_as_none() {
         format!("{:?}", Tool::code_execution()),
         "CodeExecution { extra: {} }"
     );
+}
+
+#[test]
+fn warnings_about_an_unread_network_config_carry_no_header_value() {
+    let shapes = [
+        // serde's error would quote this one's `transform`.
+        json!({"allowlist": [{"domain": "example.com", "transform": SECRET}]}),
+        json!({"proxy": {"Authorization": SECRET}}),
+        json!([SECRET]),
+    ];
+    for shape in shapes {
+        let messages = crate::test_subscriber::capture_messages(|| {
+            let read: NetworkConfig = serde_json::from_value(shape.clone()).unwrap();
+            assert_eq!(read.unknown_data(), Some(&shape));
+        });
+        assert_eq!(messages.len(), 1, "{shape}: {messages:?}");
+        assert!(!messages[0].contains(SECRET), "{shape}: {messages:?}");
+        assert!(messages[0].contains(REDACTED), "{shape}: {messages:?}");
+    }
 }

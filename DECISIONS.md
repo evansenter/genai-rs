@@ -4339,3 +4339,13 @@ moves the last key into the gap. A map is
 dependency of `serde_json`; it was already in the tree.
 `schemas_keep_the_callers_key_order` and
 `test_parameters_keep_signature_order` fail if the feature goes.
+
+## D-080 — `NetworkConfig` has its own file (2026-12-24)
+
+**Decision.** Hand-writing its `Debug` (#588) put
+`src/environments/spec.rs` over D-014's 800 lines, so the type moved out.
+Its public path is unchanged. Per D-011:
+
+| Was in | Now in |
+|--------|--------|
+| `NetworkConfig`, `src/environments/spec.rs` | `src/environments/network.rs` |
