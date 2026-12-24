@@ -491,7 +491,7 @@ impl<'de> Deserialize<'de> for InteractionStreamEvent {
             object: &mut serde_json::Map<String, serde_json::Value>,
             key: &str,
         ) -> Result<Option<T>, E> {
-            match object.remove(key) {
+            match object.shift_remove(key) {
                 None | Some(serde_json::Value::Null) => Ok(None),
                 Some(value) => serde_json::from_value(value).map(Some).map_err(E::custom),
             }
@@ -612,20 +612,33 @@ mod tests {
     /// A delta is the event a stream sends most, and every event is as big
     /// as the largest variant, so the large, rare payloads are boxed: the
     /// interaction responses, the usage fields and a thought summary's
-    /// content (#490). Unboxed, an event was 1.9 KB.
+    /// content (#490). Unboxed, an event was 1.9 KB. Each `extra` map takes
+    /// 72 bytes, as `preserve_order` makes it an index map (D-076).
     #[test]
     fn stream_event_size_is_bounded() {
         use std::mem::size_of;
         assert!(
-            size_of::<StreamEvent>() <= 256,
+            size_of::<StreamEvent>() <= 448,
             "StreamEvent is {} bytes",
             size_of::<StreamEvent>()
         );
         assert!(
-            size_of::<crate::AutoFunctionStreamEvent>() <= 256,
+            size_of::<crate::AutoFunctionStreamEvent>() <= 448,
             "AutoFunctionStreamEvent is {} bytes",
             size_of::<crate::AutoFunctionStreamEvent>()
         );
+    }
+
+    /// Taking the modeled keys out leaves the others in the order they came
+    /// (D-076): `Map::remove` would move the last key into each gap.
+    #[test]
+    fn an_events_extra_keeps_the_wire_order() {
+        let event: InteractionStreamEvent = serde_json::from_str(
+            r#"{"event_type":"step.stop","zeta":1,"index":0,"alpha":2,"mid":3,"beta":4}"#,
+        )
+        .unwrap();
+        let keys: Vec<_> = event.extra.keys().collect();
+        assert_eq!(keys, ["zeta", "alpha", "mid", "beta"]);
     }
 
     #[test]

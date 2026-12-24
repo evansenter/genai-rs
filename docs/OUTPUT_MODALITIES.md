@@ -55,6 +55,10 @@ println!("{} is {}", data["name"], data["age"]);
 # }
 ```
 
+The schema's keys are sent in the order you write them, and the order affects
+the answer: put required properties before optional ones (see the
+[gap tracker](INTERACTIONS_API_GAP.md#models)).
+
 There is no `with_response_mime_type()`. The API rejects any request that
 sets `response_mime_type`, even alongside `response_format` (400
 "responseFormat must be set when responseMimeType is set"; see the

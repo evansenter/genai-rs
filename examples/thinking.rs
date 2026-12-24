@@ -7,8 +7,8 @@
 //! `with_thinking_summaries(ThinkingSummaries::Auto)` is set, a readable
 //! summary.
 //!
-//! `ThinkingLevel::Minimal` is model-dependent, and `DEFAULT_MODEL` rejects
-//! it, so this example compares `Low` and `High`.
+//! Which levels a model takes varies; `DEFAULT_MODEL` takes them all, and
+//! this example compares `Minimal` and `High`.
 //!
 //! Run with: `cargo run --example thinking`
 
@@ -35,7 +35,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     println!("--- Thinking levels ---");
     let levels = [
-        (genai_rs::DEFAULT_MODEL, ThinkingLevel::Low),
+        (genai_rs::DEFAULT_MODEL, ThinkingLevel::Minimal),
         (genai_rs::DEFAULT_MODEL, ThinkingLevel::High),
     ];
     for (model, level) in levels {

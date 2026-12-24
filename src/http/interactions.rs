@@ -65,7 +65,7 @@ pub async fn create_interaction(
 /// copy there would override it (an SSE answer to `execute()`, which then
 /// fails to parse).
 fn drop_transport_keys(request: &mut InteractionRequest) {
-    if request.extra.remove("stream").is_some() {
+    if request.extra.shift_remove("stream").is_some() {
         warn!(
             "InteractionRequest::extra has a `stream` key; dropped it, since \
              execute() and execute_stream() set `stream` themselves"

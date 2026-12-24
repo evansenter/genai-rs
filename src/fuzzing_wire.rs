@@ -207,12 +207,21 @@ pub(super) fn network_config(network: &NetworkConfig, input: &Value) -> Value {
     }
 }
 
+/// Takes out the `keys` of an object that hold `""`: a string the crate
+/// reads as `""` when the wire has none, and does not write when empty.
+fn drop_empty(value: &mut Value, keys: &[&str]) {
+    if let Some(object) = value.as_object_mut() {
+        object.retain(|key, value| !(keys.contains(&key.as_str()) && *value == ""));
+    }
+}
+
 /// What an [`Agent`] read from `input` writes back: its
 /// `base_environment` as [`environment_spec`] writes it, an unknown tool
 /// with its type tag merged in, as every unknown tagged union does
-/// ([`super::unknown_read_back`]), and a retrieval tool's backend configs
-/// as they read: sent only, they keep no `extra` (D-034), so a key they do
-/// not model is not written back.
+/// ([`super::unknown_read_back`]), the strings a tool does not write when
+/// empty left out ([`drop_empty`]), and a retrieval tool's backend configs as
+/// they read: sent only, they keep no `extra` (D-034), so a key they do not
+/// model is not written back.
 pub(super) fn agent(agent: &Agent, input: &Value) -> Value {
     let mut object = input.as_object().cloned().unwrap_or_default();
     if let (Some(spec), Some(value)) = (&agent.base_environment, object.get_mut("base_environment"))
@@ -223,6 +232,14 @@ pub(super) fn agent(agent: &Agent, input: &Value) -> Value {
         for (tool, value) in tools.iter().zip(values) {
             match tool {
                 Tool::Unknown { tool_type, .. } => super::unknown_read_back(tool_type, value),
+                Tool::McpServer { .. } => drop_empty(value, &["name", "url"]),
+                Tool::ComputerUse { .. } => drop_empty(value, &["environment"]),
+                Tool::Function { .. } => {
+                    drop_empty(value, &["name"]);
+                    if let Some(parameters) = value.get_mut("parameters") {
+                        drop_empty(parameters, &["type"]);
+                    }
+                }
                 Tool::Retrieval {
                     vertex_ai_search_config,
                     exa_ai_search_config,

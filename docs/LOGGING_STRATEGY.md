@@ -105,7 +105,7 @@ LOUD_WIRE=1 cargo run --example simple_interaction
 [LOUD_WIRE] 2026-01-01T10:30:45Z [REQ#1] >>> POST https://generativelanguage.googleapis.com/v1beta/interactions
 [LOUD_WIRE] 2026-01-01T10:30:45Z [REQ#1] Body:
 [LOUD_WIRE] 2026-01-01T10:30:45Z [REQ#1] {
-[LOUD_WIRE] 2026-01-01T10:30:45Z [REQ#1]   "model": "gemini-3.8-flash",
+[LOUD_WIRE] 2026-01-01T10:30:45Z [REQ#1]   "model": "gemini-helium",
 [LOUD_WIRE] 2026-01-01T10:30:45Z [REQ#1]   "input": "Hello!"
 [LOUD_WIRE] 2026-01-01T10:30:45Z [REQ#1] }
 [LOUD_WIRE] 2026-01-01T10:30:46Z [RES#1] <<< 200 OK

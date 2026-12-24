@@ -508,6 +508,15 @@ fn regression_harness_event_round_trips() {
     }
 }
 
+/// `harness_output_event`, 2026-12-24: of two unknown keys the first is the
+/// payload, and `Map::remove` moved the last key first once maps kept their
+/// order (D-076), so the event read back with the other one.
+#[cfg(feature = "antigravity")]
+#[test]
+fn an_unknown_payload_is_the_first_key_on_the_wire() {
+    harness_output_event(br#"{"seqNum":1,"sum":1,"onse":"yes"}"#);
+}
+
 /// `harness_output_event`, 2026-11-13 (its first run): a `toolResponse`
 /// with no `id` was written back with `"id": ""`. The same message in
 /// proto3, which has no presence for a scalar at its default, so the
@@ -621,6 +630,37 @@ fn proto3_int64_keys_are_the_fields_read_as_int64() {
         .map(|key| (*key).to_string())
         .collect();
     assert_eq!(listed, keys);
+}
+
+/// `resource`, 2026-12-24: an agent's MCP server tool with an empty `name`
+/// is written back without it, as `Tool::McpServer` documents, and so are
+/// the other tools' strings that read as empty when missing. An empty key
+/// the crate does not model is kept.
+#[test]
+fn a_tools_empty_strings_are_not_written() {
+    use serde_json::json;
+    for (tool, written) in [
+        (
+            json!({"type": "mcp_server", "name": "", "url": "", "label": ""}),
+            json!({"type": "mcp_server", "label": ""}),
+        ),
+        (
+            json!({"type": "computer_use", "environment": "", "label": ""}),
+            json!({"type": "computer_use", "label": ""}),
+        ),
+        (
+            json!({"type": "function", "name": "", "parameters": {"type": "", "title": ""}}),
+            json!({"type": "function", "parameters": {"title": ""}}),
+        ),
+    ] {
+        let input = json!({"id": "a", "tools": [tool]});
+        resource(input.to_string().as_bytes());
+        let agent: Agent = serde_json::from_value(input.clone()).unwrap();
+        assert_eq!(
+            wire::agent(&agent, &input),
+            json!({"id": "a", "tools": [written]})
+        );
+    }
 }
 
 /// The normalizers apply what each type documents and nothing more: an
