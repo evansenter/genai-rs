@@ -91,7 +91,7 @@ jiff = { version = "1.1", default-features = false, features = ["std", "serde"] 
 
 [package]
 name = "genai-rs"
-version = "0.16.0"
+version = "0.17.0"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT"
@@ -146,7 +146,7 @@ rustdoc-args = ["--cfg", "docsrs"]
 workspace = true
 
 [dependencies]
-genai-rs-macros = { version = "0.16.0", path = "./genai-rs-macros" }
+genai-rs-macros = { version = "0.17.0", path = "./genai-rs-macros" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 reqwest = { workspace = true }

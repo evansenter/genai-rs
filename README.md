@@ -93,11 +93,11 @@ for what the API accepts and does, and
 
 ```toml
 [dependencies]
-genai-rs = "0.16"
+genai-rs = "0.17"
 tokio = { version = "1.0", features = ["full"] }
 
 # For the #[tool] macro
-genai-rs-macros = "0.16"
+genai-rs-macros = "0.17"
 
 # Optional
 futures-util = "0.3"     # For streaming
