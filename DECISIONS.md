@@ -4350,3 +4350,26 @@ moves (no entry or check changed). Per D-011:
 |--------|--------|
 | `NOT_SENT` and its reasons, `src/coverage_oracle/request/mod.rs` | `src/coverage_oracle/request/not_sent.rs` |
 | `GAPS` and its reasons, `src/coverage_oracle/response.rs` | `src/coverage_oracle/response_gaps.rs` |
+
+## D-078 — `spawn()` no longer refuses subagents beside a gate (2026-12-24)
+
+**Context.** #593, closing D-042. That decision refused subagents beside any
+gate because harness 0.1.23 held none of a subagent's calls to them, and
+said the refusal and `with_ungated_subagents` could go once a release did.
+0.1.24 does. Probed one gate at a time (the table is in
+`docs/ANTIGRAVITY_BRIDGE_DESIGN.md`): policies, the pre-tool hook, the auto
+policy and workspace containment now hold for a subagent, and the agent's
+`run_command` sandbox always did.
+
+**Decision.** The refusal and the setter are removed. The one scripted test
+that set every gate together is now one check per gate, each with a control
+that the ungated call goes through: with several set, one that holds hides
+one that does not.
+
+**Consequences.** Breaking (D-007): `with_ungated_subagents` is gone. A
+harness known to be older than 0.1.24 still starts, but `spawn()` refuses
+subagents beside a gate there, once the harness has told its version: a
+version warning alone would let a gate the caller set stop holding. An
+unknown version (a binary outside a wheel install) is let through. If one
+of the gate tests in `tests/antigravity_scripted/subagents.rs` fails on a
+later release, the refusal covers that release for that gate too.

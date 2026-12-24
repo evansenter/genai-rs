@@ -15,7 +15,78 @@ fn config(message: impl Into<String>) -> AntigravityError {
     AntigravityError::Config(message.into())
 }
 
+/// The first harness that holds a subagent's own tool calls to the agent's
+/// gates (D-078).
+const SUBAGENTS_GATED_SINCE: [u64; 3] = [0, 1, 24];
+
+/// Whether `version` is known to come before [`SUBAGENTS_GATED_SINCE`],
+/// going by its leading `X.Y.Z`: a suffix (`0.1.23.post1`, `0.1.23rc1`)
+/// does not change the line it belongs to. False for a version that does not
+/// start with three dotted numbers, which says nothing either way.
+pub(super) fn lets_subagents_loose(version: &str) -> bool {
+    let mut parts = version.splitn(3, '.');
+    let mut next = || {
+        let part = parts.next()?;
+        let digits = part.find(|c: char| !c.is_ascii_digit());
+        part[..digits.unwrap_or(part.len())].parse::<u64>().ok()
+    };
+    let (Some(major), Some(minor), Some(patch)) = (next(), next(), next()) else {
+        return false;
+    };
+    [major, minor, patch] < SUBAGENTS_GATED_SINCE
+}
+
 impl AgentBuilder {
+    /// Refuses an agent that offers subagents beside a gate when the
+    /// harness is known to be too old to hold them to it: they would run
+    /// past it, with nothing but a version warning to say so. An unknown
+    /// version is let through, as everywhere else.
+    pub(super) fn refuse_subagents_an_old_harness_lets_loose(
+        &self,
+        harness_version: Option<&str>,
+    ) -> Result<(), AntigravityError> {
+        let Some(version) = harness_version.filter(|v| lets_subagents_loose(v)) else {
+            return Ok(());
+        };
+        if !self.capabilities.is_enabled(BuiltinTool::InvokeSubagent)
+            && !self.options.define_subagent_tool
+        {
+            return Ok(());
+        }
+        // A policy set that only allows refuses nothing, so there is
+        // nothing for a subagent to get around.
+        let refusing_policy = self
+            .policies
+            .iter()
+            .any(|p| !p.is_auto() && p.decision() != PolicyDecision::Allow);
+        let gates: Vec<&str> = [
+            (self.pre_tool.is_some(), "a pre-tool hook (on_pre_tool)"),
+            (refusing_policy, "a deny or confirm policy (add_policy)"),
+            (
+                self.policies.iter().any(Policy::is_auto),
+                "the auto policy (policy::auto)",
+            ),
+            (
+                self.contains_workspaces(),
+                "workspace containment (on by default with a workspace)",
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(set, gate)| set.then_some(gate))
+        .collect();
+        if gates.is_empty() {
+            return Ok(());
+        }
+        let [major, minor, patch] = SUBAGENTS_GATED_SINCE;
+        Err(config(format!(
+            "the harness is google-antigravity {version}, where subagents bypass this agent's \
+             gates: {}. Harness {major}.{minor}.{patch} holds them to all of these: install it \
+             with `pip install google-antigravity=={}`, or remove the gates or the subagent tools",
+            gates.join(", "),
+            crate::antigravity::SUPPORTED_HARNESS_VERSION
+        )))
+    }
+
     /// Everything `spawn()` checks before it starts a harness: errors for
     /// configurations that cannot work or would be unsafe, `warn!`s for the
     /// likeliest harmless misconfigurations.
@@ -155,7 +226,6 @@ impl AgentBuilder {
                  with_capabilities(Capabilities::read_only().enable(BuiltinTool::InvokeSubagent))."
             );
         }
-        self.refuse_ungated_subagents(invokes)?;
         if !invokes
             && let Some(setter) = [
                 (
@@ -197,71 +267,6 @@ impl AgentBuilder {
             }
         }
         Ok(())
-    }
-
-    /// Refuses an agent that offers subagents while a gate is set, unless
-    /// the caller opted in with `with_ungated_subagents(true)` (#520,
-    /// D-042): a subagent's own tool calls bypass every gate (harness
-    /// 0.1.23, pinned by
-    /// `test_scripted_harness_does_not_gate_a_subagents_tool_calls`).
-    ///
-    /// `define_subagent` counts on its own: the harness offers it only
-    /// beside `invoke_subagent` (0.1.23), which a later release may change.
-    fn refuse_ungated_subagents(&self, invokes: bool) -> Result<(), AntigravityError> {
-        let offered: Vec<&str> = [
-            (invokes, "invoke_subagent (BuiltinTool::InvokeSubagent)"),
-            (
-                self.options.define_subagent_tool,
-                "define_subagent (with_define_subagent_tool)",
-            ),
-        ]
-        .into_iter()
-        .filter_map(|(on, tool)| on.then_some(tool))
-        .collect();
-        if offered.is_empty() || self.ungated_subagents {
-            return Ok(());
-        }
-        let gates = self.subagent_bypassed_gates();
-        if gates.is_empty() {
-            return Ok(());
-        }
-        Err(config(format!(
-            "{} would let subagents bypass this agent's gates: {}. A subagent's own tool \
-             calls, the harness's built-in research subagent's included, reach none of \
-             them; only the subagent's capabilities limit it. Call \
-             with_ungated_subagents(true) to run subagents anyway, or remove the gates or \
-             the subagent tools",
-            offered.join(" and "),
-            gates.join(", ")
-        )))
-    }
-
-    /// The gates set on this agent that a subagent's own tool calls bypass.
-    /// A policy set that only allows is not one: it refuses nothing, so
-    /// there is nothing for a subagent to get around. Nor is a sandbox on a
-    /// `run_command` the agent does not have: it confines nothing.
-    fn subagent_bypassed_gates(&self) -> Vec<&'static str> {
-        let refusing_policy = self
-            .policies
-            .iter()
-            .any(|p| !p.is_auto() && p.decision() != PolicyDecision::Allow);
-        let auto_policy = self.policies.iter().any(Policy::is_auto);
-        [
-            (self.pre_tool.is_some(), "a pre-tool hook (on_pre_tool)"),
-            (refusing_policy, "a deny or confirm policy (add_policy)"),
-            (auto_policy, "the auto policy (policy::auto)"),
-            (
-                self.contains_workspaces(),
-                "workspace containment (on by default with a workspace)",
-            ),
-            (
-                self.sandboxes_commands(),
-                "the run_command sandbox (RunCommandOptions::with_sandbox)",
-            ),
-        ]
-        .into_iter()
-        .filter_map(|(set, gate)| set.then_some(gate))
-        .collect()
     }
 
     /// Range and combination checks on the harness options (the Python

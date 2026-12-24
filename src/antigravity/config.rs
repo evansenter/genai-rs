@@ -16,7 +16,7 @@ use super::protocol;
 /// with:
 ///
 /// ```bash
-/// pip install google-antigravity==0.1.23
+/// pip install google-antigravity==0.1.24
 /// ```
 ///
 /// The 0.1.5 → 0.1.10 move renamed two wire spellings that the bridge
@@ -27,13 +27,16 @@ use super::protocol;
 /// harness-side parse error. An outbound shape cannot be aliased, so a
 /// build drives one revision. 0.1.23 added the `runWorkflow` toggle, which
 /// this build writes (disabled) and 0.1.18 rejects at init with `unknown
-/// field "runWorkflow"`, so this build drives 0.1.23 only.
+/// field "runWorkflow"`. 0.1.23 still takes everything this build sends,
+/// but it does not hold a subagent's tool calls to your policies, hooks and
+/// workspace containment, as 0.1.24 does, so `spawn()` refuses the two
+/// together there.
 ///
 /// "Degrades gracefully" is doing real work in the sentence above, too: a
 /// renamed value an `Unknown` variant absorbs is invisible until behavior
 /// that *matched* on it silently stops firing, and a rejected input is
 /// reported only on the harness's stderr.
-pub const SUPPORTED_HARNESS_VERSION: &str = "0.1.23";
+pub const SUPPORTED_HARNESS_VERSION: &str = "0.1.24";
 
 /// How the harness frames the agent's task in its system prompt.
 ///

@@ -38,7 +38,7 @@
 //! ## Requirements
 //!
 //! ```bash
-//! pip install google-antigravity==0.1.23   # or set ANTIGRAVITY_HARNESS_PATH
+//! pip install google-antigravity==0.1.24   # or set ANTIGRAVITY_HARNESS_PATH
 //! export GEMINI_API_KEY=...
 //! cargo run --example proactive_agent --features antigravity
 //! LOUD_WIRE=automatedTrigger,summary cargo run --example proactive_agent --features antigravity

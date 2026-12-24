@@ -36,7 +36,7 @@ jobs:
       - name: Run unit tests (antigravity feature)
         run: cargo nextest run --workspace --features antigravity
       - name: Install pinned localharness wheel
-        run: pip install google-antigravity==0.1.23
+        run: pip install google-antigravity==0.1.24
       - name: Run harness integration tests
         run: |
           set -euo pipefail

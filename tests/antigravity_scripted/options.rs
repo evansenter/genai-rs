@@ -207,19 +207,18 @@ async fn test_scripted_model_options_reach_the_model_request() {
     );
     agent.shutdown().await.expect("shutdown");
 
-    // The harness forwards both fifth levels unchanged. Python's
-    // `ThinkingLevel.EXTRA_HIGH` is "extra_high", which the Interactions
-    // API's ThinkingLevel does not name, so it passes through as an unknown
-    // value. The API's own "xhigh" (`XHigh`) is a different level to
-    // generateContent: on 2026-11-14 gemini-3.8-flash took "extra_high" and
-    // refused "xhigh" with a 400, so neither is rewritten into the other.
+    // The API's fifth level, "xhigh" (`XHigh`), goes out unchanged. Python's
+    // `ThinkingLevel.EXTRA_HIGH`, "extra_high", is not a level the crate
+    // names, and the harness rewrites it to "XHIGH" since 0.1.24 (0.1.23
+    // forwarded it), which gemini-3.8-flash refuses and gemini-helium takes
+    // (2026-12-24).
     for (level, wire) in [
         (
             genai_rs::ThinkingLevel::Unknown {
                 level_type: "extra_high".to_string(),
                 data: json!("extra_high"),
             },
-            "extra_high",
+            "XHIGH",
         ),
         (genai_rs::ThinkingLevel::XHigh, "xhigh"),
     ] {
@@ -547,13 +546,10 @@ async fn test_scripted_harness_env_reaches_commands() {
 #[ignore = "Requires localharness binary"]
 async fn test_scripted_compaction_threshold_compacts_and_fires_the_hook() {
     // The threshold must clear the harness's own prompt and tools (about
-    // 2,700 tokens on 0.1.23) and a long first turn must pass it.
-    let long_prompt = (0..1500)
-        .map(|i| format!("w{i}"))
-        .collect::<Vec<_>>()
-        .join(" ");
+    // 5,700 tokens). The harness goes by the prompt tokens the model
+    // reports (0.1.24).
     let fake = FakeGemini::start(vec![
-        ModelTurn::text("first-answer"),
+        ModelTurn::text_after_prompt("first-answer", 9000),
         ModelTurn::text("SUMMARY-MARK-8812"),
         ModelTurn::text("second-answer"),
     ])
@@ -561,18 +557,21 @@ async fn test_scripted_compaction_threshold_compacts_and_fires_the_hook() {
     let summaries: Arc<Mutex<Vec<String>>> = Arc::default();
     let seen = Arc::clone(&summaries);
     let mut agent = scripted_agent(&fake)
-        .with_compaction_threshold(4000)
+        .with_compaction_threshold(8000)
         .on_compaction(move |event| seen.lock().unwrap().push(event.summary.clone()))
         .spawn()
         .await
         .expect("spawn");
-    let response = agent.chat(long_prompt).await.expect("turn");
+    let response = agent.chat("hi").await.expect("turn");
     assert_eq!(response.text(), "first-answer");
     assert_eq!(
         summaries.lock().unwrap().as_slice(),
         ["SUMMARY-MARK-8812"],
         "the compaction hook gets the model's summary"
     );
+    // The conversation goes on from the summary.
+    let response = agent.chat("next").await.expect("turn");
+    assert_eq!(response.text(), "second-answer");
     agent.shutdown().await.expect("shutdown");
 }
 
@@ -728,7 +727,7 @@ async fn test_scripted_sandbox_confines_what_commands_write() {
         agent.chat("write").await.expect("turn");
         let available = agent
             .sandbox_status()
-            .expect("0.1.23 reports a sandbox status")
+            .expect("the harness reports a sandbox status")
             .available;
         let told = function_response_text(&fake, 1);
         println!("sandbox={sandbox}, available={available:?}");
@@ -791,7 +790,6 @@ async fn test_scripted_every_option_together_is_accepted_and_runs_a_turn() {
         )
         .with_max_subagent_depth(2)
         .with_allowed_subagents(["helper"])
-        .with_ungated_subagents(true)
         .with_budget(Budget::new().with_max_model_calls(10))
         .with_retry(RetryConfig::new().with_max_api_retries(1))
         .with_compaction_threshold(100_000)

@@ -51,7 +51,6 @@ SPEC = {
     },
     "connections/local/local_connection_config.py": {
         "fields": ["BaseLocalAgentConfig", "LocalAgentConfig"],
-        "names": ["InteractionsAgentConfig"],
     },
     "connections/local/local_openai_connection_config.py": {
         "fields": ["LocalOpenAIAgentConfig"],
@@ -180,9 +179,6 @@ MODULE_SKIP = {
     "connections/local/event_processor.py",
     "connections/local/hook_router.py",
     "connections/local/interactions_config_converter.py",
-    "connections/local/interactions_connection.py",
-    "connections/local/interactions_event_processor.py",
-    "connections/local/interactions_step_assembler.py",
     "connections/local/litert_connection.py",
     "connections/local/litert_server.py",
     "connections/local/local_connection.py",

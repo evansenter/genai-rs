@@ -73,9 +73,7 @@ impl AgentBuilder {
     /// `~/.gemini/antigravity/brain` (verified on 0.1.23). The Python SDK
     /// contains by default too.
     ///
-    /// It confines the agent's own calls, not a subagent's (harness
-    /// 0.1.23), so with subagents enabled `spawn()` also needs
-    /// [`Self::with_ungated_subagents`].
+    /// It confines a subagent's calls too, since harness 0.1.24.
     ///
     /// Turn it off only if the agent must reach paths outside its
     /// workspaces, and gate those tools with a pre-tool hook or policy:

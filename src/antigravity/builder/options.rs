@@ -180,13 +180,9 @@ impl AgentBuilder {
     /// **Off by default**: enabling the subagent builtin gives the model
     /// your static subagents, `invoke_subagent`, `manage_subagents` and
     /// `send_message`, but not this. The Python SDK leaves it on (it has no
-    /// setting for it). Harness 0.1.23 offers it only beside
+    /// setting for it). The harness offers it only beside
     /// [`BuiltinTool::InvokeSubagent`](crate::antigravity::BuiltinTool::InvokeSubagent):
     /// set alone, it adds no tool.
-    ///
-    /// Like the subagent builtin, it makes `spawn()` refuse an agent with
-    /// any gate a subagent bypasses unless
-    /// [`Self::with_ungated_subagents`] opts in.
     #[must_use]
     pub fn with_define_subagent_tool(mut self, enabled: bool) -> Self {
         self.options.define_subagent_tool = enabled;
@@ -220,8 +216,9 @@ impl AgentBuilder {
     /// that writes the summary;
     /// [`on_compaction`](Self::on_compaction) observes it. The threshold
     /// must leave room for the harness's own prompt and tool declarations
-    /// (about 2,700 tokens on 0.1.23 with the read-only tools), or the turn
-    /// fails.
+    /// (about 5,700 tokens with the read-only tools), or the turn
+    /// after the compaction fails. The harness compares it with the prompt
+    /// tokens the model reports (0.1.24).
     #[must_use]
     pub fn with_compaction_threshold(mut self, tokens: u32) -> Self {
         self.options.compaction_threshold = Some(tokens);
