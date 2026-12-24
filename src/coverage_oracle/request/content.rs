@@ -125,7 +125,11 @@ pub(super) fn contents() -> Vec<Content> {
         }
     }
     let mut out = all;
-    for processing in [VideoProcessing::Static, VideoProcessing::Agentic] {
+    for processing in [
+        VideoProcessing::Static,
+        VideoProcessing::Agentic,
+        VideoProcessing::Auto,
+    ] {
         out.push(Content::Video {
             data: None,
             uri: Some("https://example.com/v.mp4".into()),

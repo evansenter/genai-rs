@@ -605,6 +605,7 @@ omitting the field does are under Models in `docs/INTERACTIONS_API_GAP.md`.
 |---------|------------|
 | `Static` | `"static"` |
 | `Agentic` | `"agentic"` |
+| `Auto` | `"auto"` |
 | `StaticSegment { start_offset, end_offset, fps, extra }` | `{"type": "static", "start_offset": "10.5s", "end_offset": "30s", "fps": 1.0}`; other keys go to `extra`, and a mistyped field makes it `Unknown` |
 | `Unknown { processing_type, data }` | The original string or object |
 
@@ -624,6 +625,10 @@ On 2026-08-16 the window's saving was ~127x (455 vs 57,775); the clipped
 accounting has since been revised. What has held across both measurements:
 a window reduces ingestion among the `static` forms, and `fps` alone does
 not.
+
+`"auto"` (google-genai 3.12.0) is accepted: on 2026-12-24 one YouTube video
+on `gemini-helium` billed 15,063 video tokens under `"auto"`, `"static"` and
+no `processing` alike, and `"agentic"` 1,065, as tool use.
 
 - **Position.** `processing` is accepted only inside a `user_input` step. A
   bare content array gets `400 Unknown parameter 'processing' at 'input[1]'`.

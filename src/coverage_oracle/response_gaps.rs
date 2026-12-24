@@ -7,6 +7,9 @@ const GAP_FIELD: &str = "New in the 3.9.0 baseline: not modeled yet; \
      enumerated debt until modeled. It lands in `extra` if it comes.";
 const GAP_VALUE: &str = "New in the 3.9.0 baseline: not modeled yet; \
      enumerated debt until modeled. It reads as `Unknown` if it comes.";
+const LIVE_FIELD: &str = "New in the 3.12.0 baseline, for live sessions, \
+     which the crate does not open: on no response checked live 2026-12-24. \
+     It lands in `extra` if it comes.";
 /// Fields and values the crate does not model yet: the next modeling
 /// pass's work list, empty when the crate has caught up with the snapshot.
 pub(super) const GAPS: &[Allowed] = &[
@@ -46,7 +49,6 @@ pub(super) const GAPS: &[Allowed] = &[
     ("interactions.ImageResponseFormat.background", GAP_FIELD),
     ("ImageResponseFormat.background", GAP_FIELD),
     ("interactions.ImageResponseFormat.gcs_uri", GAP_FIELD),
-    ("Interaction.cache_control", GAP_FIELD),
     ("interactions.MCPServer.defer_loading", GAP_FIELD),
     ("interactions.SpeakerConfig.text_normalization", GAP_FIELD),
     (
@@ -111,4 +113,17 @@ pub(super) const GAPS: &[Allowed] = &[
     ("McpServer.credential", GAP_FIELD),
     ("McpServer.defer_loading", GAP_FIELD),
     ("UrlCitation.image_url", GAP_FIELD),
+    ("interactions.GenerationConfig.audio_config", LIVE_FIELD),
+    (
+        "interactions.GenerationConfig.proactivity_config",
+        LIVE_FIELD,
+    ),
+    ("interactions.Usage.total_audio_seconds", LIVE_FIELD),
+    ("interactions.Usage.total_audio_video_seconds", LIVE_FIELD),
+    ("interactions.Usage.total_standby_seconds", LIVE_FIELD),
+    (
+        "interactions.AudioTiming.type=audio_timing",
+        "New in the 3.12.0 baseline: no live response had carried it on \
+         2026-12-24. It reads as `Annotation::Unknown` if it comes.",
+    ),
 ];

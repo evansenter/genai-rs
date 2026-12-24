@@ -45,7 +45,7 @@
   "POST /{api_version}/webhooks/{id}:rotateSigningSecret",
   "PUT /upload/{api_version}/environments/{environment}/files/{path}"
  ],
- "fetched": "2026-12-13",
+ "fetched": "2026-12-24",
  "operations": {
   "DELETE /{api_version}/agents/templates/{templatesId}": {
    "header": {},
@@ -4682,7 +4682,8 @@
        ],
        "type": "string"
       }
-     ]
+     ],
+     "writeOnly": true
     },
     "continuation_token": {
      "format": "byte",
@@ -5453,6 +5454,7 @@
     "gemini-robotics-er-1.6-preview",
     "gemini-robotics-er-2-preview",
     "lyria-3.5",
+    "lyria-4",
     "gemini-omni-1.2-flash",
     "gemini-omni-1.1-flash",
     "gemini-omni-flash-preview"
@@ -7498,7 +7500,8 @@
       {
        "enum": [
         "static",
-        "agentic"
+        "agentic",
+        "auto"
        ],
        "type": "string"
       }

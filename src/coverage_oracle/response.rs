@@ -432,6 +432,7 @@ const FREE_FORM: &[&str] = &[
 const UNMODELED_VARIANT: &[&str] = &[
     "interactions.AllowedTools",
     "interactions.AudioStaticMediaProcessing",
+    "interactions.AudioTiming",
     "interactions.CodeExecution",
     "interactions.ComputerUse",
     "interactions.DocumentStaticMediaProcessing",

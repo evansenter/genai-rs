@@ -17,6 +17,10 @@ fn test_video_processing_bare_modes_serialize() {
         serde_json::to_string(&VideoProcessing::Agentic).unwrap(),
         "\"agentic\""
     );
+    assert_eq!(
+        serde_json::to_string(&VideoProcessing::Auto).unwrap(),
+        "\"auto\""
+    );
 }
 
 #[test]
@@ -28,6 +32,10 @@ fn test_video_processing_bare_modes_deserialize() {
     assert_eq!(
         serde_json::from_str::<VideoProcessing>("\"agentic\"").unwrap(),
         VideoProcessing::Agentic
+    );
+    assert_eq!(
+        serde_json::from_str::<VideoProcessing>("\"auto\"").unwrap(),
+        VideoProcessing::Auto
     );
 }
 

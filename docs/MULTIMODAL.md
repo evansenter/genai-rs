@@ -145,6 +145,7 @@ video token cost.
 | *(not set)* / `VideoProcessing::Static` | omitted / `"static"` | Default frame sampling |
 | `VideoProcessing::segment()…build()` | `{"type": "static", "start_offset": "5s", "end_offset": "10s", "fps": 1.0}` | A time window and/or frame rate |
 | `VideoProcessing::Agentic` | `"agentic"` | Model-driven exploration of the video |
+| `VideoProcessing::Auto` | `"auto"` | The API chooses the mode |
 
 ```rust
 use genai_rs::{Content, VideoProcessing};

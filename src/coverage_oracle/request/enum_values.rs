@@ -32,6 +32,16 @@ pub(in crate::coverage_oracle) const NOT_SENT_VALUES: &[Allowed] = &[
         "Cache control is request-only since the 3.10.0 baseline dropped it \
          from the Interaction response: not sent until it is modeled.",
     ),
+    (
+        "interactions.InputMode=immediate",
+        "What a request without `input_mode` does (live 2026-12-24); the field \
+         is for live sessions, which the crate does not open.",
+    ),
+    (
+        "interactions.InputMode=silent",
+        "400 `only supported for live interactions` (live 2026-12-24, \
+         docs/INTERACTIONS_API_GAP.md, \"Sweep 3.10.0 → 3.12.0\").",
+    ),
 ];
 
 /// The enumerations `classes` reach, by the name

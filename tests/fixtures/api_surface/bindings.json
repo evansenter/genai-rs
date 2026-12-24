@@ -1,5 +1,5 @@
 {
-  "sdk_version": "3.10.0",
+  "sdk_version": "3.12.0",
   "api_revision": "2026-05-20",
   "endpoints": {
     "DELETE /{}/agents/templates/{}": {"query": []},
@@ -94,14 +94,15 @@
     "environments.Type": {"kind": "literal", "open": true, "values": ["directory", "file"]},
     "interactions.AgentOption": {"kind": "literal", "open": true, "values": ["antigravity-preview-05-2026", "antigravity-preview-09-2026", "deep-research-max-preview-04-2026", "deep-research-preview-04-2026"]},
     "interactions.Allowlist": {"arms": [{"item": {"kind": "ref", "name": "interactions.AllowlistEntry"}, "kind": "list"}, {"kind": "ref", "name": "interactions.Disabled"}], "kind": "union"},
-    "interactions.Annotation": {"arms": [{"kind": "ref", "name": "interactions.FileCitation"}, {"kind": "ref", "name": "interactions.PlaceCitation"}, {"kind": "ref", "name": "interactions.SpeechAnnotation"}, {"kind": "ref", "name": "interactions.URLCitation"}, {"kind": "ref", "name": "interactions.WordInfo"}], "kind": "union"},
+    "interactions.Annotation": {"arms": [{"kind": "ref", "name": "interactions.AudioTiming"}, {"kind": "ref", "name": "interactions.FileCitation"}, {"kind": "ref", "name": "interactions.PlaceCitation"}, {"kind": "ref", "name": "interactions.SpeechAnnotation"}, {"kind": "ref", "name": "interactions.URLCitation"}, {"kind": "ref", "name": "interactions.WordInfo"}], "kind": "union"},
+    "interactions.AudioConfigInputStream": {"arms": [{"item": {"kind": "ref", "name": "interactions.AudioStream"}, "kind": "list"}, {"kind": "ref", "name": "interactions.AudioStream"}, {"kind": "str"}], "kind": "union"},
     "interactions.AudioContentMimeType": {"kind": "literal", "open": true, "values": ["audio/aac", "audio/aiff", "audio/alaw", "audio/flac", "audio/l16", "audio/m4a", "audio/mp3", "audio/mpeg", "audio/mulaw", "audio/ogg", "audio/opus", "audio/wav", "audio/webm"]},
     "interactions.AudioDeltaMimeType": {"kind": "literal", "open": true, "values": ["audio/aac", "audio/aiff", "audio/alaw", "audio/flac", "audio/l16", "audio/m4a", "audio/mp3", "audio/mpeg", "audio/mulaw", "audio/ogg", "audio/opus", "audio/wav", "audio/webm"]},
     "interactions.AudioProcessing": {"arms": [{"kind": "ref", "name": "interactions.AudioProcessingEnum"}, {"kind": "ref", "name": "interactions.AudioStaticMediaProcessing"}], "kind": "union"},
     "interactions.AudioProcessingEnum": {"kind": "literal", "open": true, "values": ["static"]},
     "interactions.AudioResponseFormatDelivery": {"kind": "literal", "open": true, "values": ["inline", "uri"]},
     "interactions.AudioResponseFormatMimeType": {"kind": "literal", "open": true, "values": ["audio/alaw", "audio/l16", "audio/mp3", "audio/mulaw", "audio/ogg_opus", "audio/wav"]},
-    "interactions.ClientEvent": {"arms": [{"kind": "ref", "name": "interactions.CancelInteractionEvent"}, {"kind": "ref", "name": "interactions.CompleteInteractionEvent"}, {"kind": "ref", "name": "interactions.ConnectInteractionEvent"}, {"kind": "ref", "name": "interactions.CreateInteractionEvent"}, {"kind": "ref", "name": "interactions.DisconnectEvent"}, {"kind": "ref", "name": "interactions.InputEvent"}, {"kind": "ref", "name": "interactions.UserActionInput"}, {"kind": "ref", "name": "interactions.WorldSetupEvent"}], "kind": "union"},
+    "interactions.ClientEvent": {"arms": [{"kind": "ref", "name": "interactions.AudioActivityEnd"}, {"kind": "ref", "name": "interactions.AudioActivityStart"}, {"kind": "ref", "name": "interactions.AudioStreamAppend"}, {"kind": "ref", "name": "interactions.AudioStreamStop"}, {"kind": "ref", "name": "interactions.CancelInteractionEvent"}, {"kind": "ref", "name": "interactions.CompleteInteractionEvent"}, {"kind": "ref", "name": "interactions.ConnectInteractionEvent"}, {"kind": "ref", "name": "interactions.CreateInteractionEvent"}, {"kind": "ref", "name": "interactions.DisconnectEvent"}, {"kind": "ref", "name": "interactions.FunctionResultEvent"}, {"kind": "ref", "name": "interactions.InputEvent"}, {"kind": "ref", "name": "interactions.InteractionConfigUpdate"}, {"kind": "ref", "name": "interactions.UserActionInput"}, {"kind": "ref", "name": "interactions.VideoStreamAppend"}, {"kind": "ref", "name": "interactions.WorldSetupEvent"}], "kind": "union"},
     "interactions.ClientEventBatch": {"arms": [{"kind": "ref", "name": "interactions.ClientEvent"}, {"kind": "ref", "name": "interactions.ClientEventList"}], "kind": "union"},
     "interactions.CodeExecutionResultStepResult": {"arms": [{"item": {"kind": "ref", "name": "interactions.Content"}, "kind": "list"}, {"kind": "str"}], "kind": "union"},
     "interactions.Content": {"arms": [{"kind": "ref", "name": "interactions.AudioContent"}, {"kind": "ref", "name": "interactions.DocumentContent"}, {"kind": "ref", "name": "interactions.ImageContent"}, {"kind": "ref", "name": "interactions.TextContent"}, {"kind": "ref", "name": "interactions.VideoContent"}], "kind": "union"},
@@ -117,6 +118,7 @@
     "interactions.DocumentDeltaMimeType": {"kind": "literal", "open": true, "values": ["application/msword", "application/pdf", "application/vnd.ms-excel", "application/vnd.ms-powerpoint", "application/vnd.oasis.opendocument.presentation", "application/vnd.oasis.opendocument.spreadsheet", "application/vnd.oasis.opendocument.text", "application/vnd.openxmlformats-officedocument.presentationml.presentation", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "application/vnd.openxmlformats-officedocument.wordprocessingml.template", "text/csv"]},
     "interactions.DocumentProcessing": {"arms": [{"kind": "ref", "name": "interactions.DocumentProcessingEnum"}, {"kind": "ref", "name": "interactions.DocumentStaticMediaProcessing"}], "kind": "union"},
     "interactions.DocumentProcessingEnum": {"kind": "literal", "open": true, "values": ["static"]},
+    "interactions.EndOfSpeechSensitivity": {"kind": "literal", "open": true, "values": ["high", "low"]},
     "interactions.Env": {"arms": [{"kind": "ref", "name": "interactions.EnvVar"}, {"kind": "str"}], "kind": "union"},
     "interactions.EnvironmentEnum": {"kind": "literal", "open": true, "values": ["browser", "desktop", "mobile"]},
     "interactions.EnvironmentMode": {"kind": "literal", "open": true, "values": ["on_demand", "self_hosted"]},
@@ -140,6 +142,8 @@
     "interactions.ImageResponseFormatDelivery": {"kind": "literal", "open": true, "values": ["inline", "uri"]},
     "interactions.ImageResponseFormatImageSize": {"kind": "literal", "open": true, "values": ["1K", "2K", "4K", "512", "8K"]},
     "interactions.ImageResponseFormatMimeType": {"kind": "literal", "open": true, "values": ["image/jpeg", "image/png"]},
+    "interactions.InputDeliveryMode": {"kind": "literal", "open": false, "values": ["immediate", "queue", "silent"]},
+    "interactions.InputMode": {"kind": "literal", "open": false, "values": ["immediate", "silent"]},
     "interactions.InteractionAgentConfig": {"arms": [{"kind": "ref", "name": "interactions.AntigravityAgentConfig"}, {"kind": "ref", "name": "interactions.CodeMenderAgentConfig"}, {"kind": "ref", "name": "interactions.DeepResearchAgentConfig"}, {"kind": "ref", "name": "interactions.DynamicAgentConfig"}], "kind": "union"},
     "interactions.InteractionEnvironment": {"arms": [{"kind": "ref", "name": "interactions.Environment"}, {"kind": "str"}], "kind": "union"},
     "interactions.InteractionResponseFormat": {"arms": [{"item": {"kind": "ref", "name": "interactions.ResponseFormat"}, "kind": "list"}, {"kind": "ref", "name": "interactions.ResponseFormat"}], "kind": "union"},
@@ -151,17 +155,19 @@
     "interactions.Language": {"kind": "literal", "open": true, "values": ["bash", "python"]},
     "interactions.MCPServerToolResultDeltaResultUnion": {"arms": [{"item": {"kind": "ref", "name": "interactions.FunctionResultSubcontent"}, "kind": "list"}, {"kind": "ref", "name": "interactions.MCPServerToolResultDeltaResult"}, {"kind": "str"}], "kind": "union"},
     "interactions.MCPServerToolResultStepResultUnion": {"arms": [{"item": {"kind": "ref", "name": "interactions.FunctionResultSubcontent"}, "kind": "list"}, {"kind": "ref", "name": "interactions.MCPServerToolResultStepResult"}, {"kind": "str"}], "kind": "union"},
+    "interactions.MediaActiveReason": {"kind": "literal", "open": true, "values": ["client_input", "server_output", "speech_detected"]},
     "interactions.MediaResolution": {"kind": "literal", "open": true, "values": ["high", "low", "medium", "ultra_high"]},
+    "interactions.MediaStandbyReason": {"kind": "literal", "open": true, "values": ["idle_timeout"]},
     "interactions.Method": {"kind": "literal", "open": true, "values": ["probability", "severity"]},
     "interactions.Mode": {"kind": "literal", "open": true, "values": ["scan", "verify"]},
-    "interactions.Model": {"kind": "literal", "open": true, "values": ["gemini-2.5-flash", "gemini-2.5-flash-image", "gemini-2.5-flash-lite", "gemini-2.5-pro", "gemini-3-flash-preview", "gemini-3-pro-image", "gemini-3.1-flash-image", "gemini-3.1-flash-lite", "gemini-3.1-flash-lite-image", "gemini-3.1-flash-tts-preview", "gemini-3.1-pro-preview", "gemini-3.1-pro-preview-customtools", "gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.5-transcribe", "gemini-3.6-flash", "gemini-3.7-flash", "gemini-3.8-flash", "gemini-3.8-flash-lite-tts", "gemini-3.8-flash-tts", "gemini-4-argon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-neon", "gemini-flash-latest", "gemini-flash-lite-latest", "gemini-nano-banana-2.1", "gemini-nano-banana-3", "gemini-omni-1.1-flash", "gemini-omni-1.2-flash", "gemini-omni-flash-preview", "gemini-pro-latest", "gemini-robotics-er-1.6-preview", "gemini-robotics-er-2-preview", "gemma-4-26b-a4b-it", "gemma-4-31b-it", "lyria-3-clip-preview", "lyria-3-pro-preview", "lyria-3.5", "lyria-4", "nano-banana-pro-preview"]},
+    "interactions.Model": {"kind": "literal", "open": true, "values": ["gemini-2.5-flash", "gemini-2.5-flash-image", "gemini-2.5-flash-lite", "gemini-2.5-pro", "gemini-3-flash-preview", "gemini-3-pro-image", "gemini-3.1-flash-image", "gemini-3.1-flash-lite", "gemini-3.1-flash-lite-image", "gemini-3.1-flash-tts-preview", "gemini-3.1-pro-preview", "gemini-3.1-pro-preview-customtools", "gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.5-transcribe", "gemini-3.6-flash", "gemini-3.7-flash", "gemini-3.8-flash", "gemini-3.8-flash-lite-tts", "gemini-3.8-flash-tts", "gemini-4-argon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-neon", "gemini-flash-latest", "gemini-flash-lite-latest", "gemini-helium", "gemini-nano-banana-2.1", "gemini-nano-banana-3", "gemini-omni-1.1-flash", "gemini-omni-1.2-flash", "gemini-omni-flash-preview", "gemini-pro-latest", "gemini-robotics-er-1.6-preview", "gemini-robotics-er-2-preview", "gemini-transcribe-1", "gemma-4-26b-a4b-it", "gemma-4-31b-it", "lyria-3-clip-preview", "lyria-3-pro-preview", "lyria-3.5", "lyria-4", "nano-banana-pro-preview"]},
     "interactions.ModelInteractionCacheControlEnum": {"kind": "literal", "open": false, "values": ["off"]},
     "interactions.Network": {"arms": [{"kind": "ref", "name": "interactions.EnvironmentNetworkEgressAllowlist"}, {"kind": "ref", "name": "interactions.NetworkEnum"}], "kind": "union"},
     "interactions.NetworkEnum": {"kind": "literal", "open": true, "values": ["disabled"]},
     "interactions.PageProcessingOptionsContentLayer": {"kind": "literal", "open": true, "values": ["page_image", "page_text"]},
     "interactions.PersonGeneration": {"kind": "literal", "open": true, "values": ["allow_adult", "allow_all", "allow_none"]},
     "interactions.Processing": {"arms": [{"kind": "ref", "name": "interactions.ProcessingEnum"}, {"kind": "ref", "name": "interactions.StaticMediaProcessing"}], "kind": "union"},
-    "interactions.ProcessingEnum": {"kind": "literal", "open": true, "values": ["agentic", "static"]},
+    "interactions.ProcessingEnum": {"kind": "literal", "open": true, "values": ["agentic", "auto", "static"]},
     "interactions.ProminentPeople": {"kind": "literal", "open": true, "values": ["allow", "block"]},
     "interactions.RequestCacheControlMode": {"kind": "literal", "open": true, "values": ["off"]},
     "interactions.Resolution": {"kind": "literal", "open": true, "values": ["1080p", "360p", "4k", "720p"]},
@@ -170,11 +176,12 @@
     "interactions.RetrievalCallDeltaRetrievalType": {"kind": "literal", "open": true, "values": ["exa_ai_search", "parallel_ai_search", "rag_store", "vertex_ai_search"]},
     "interactions.RetrievalCallStepRetrievalType": {"kind": "literal", "open": true, "values": ["exa_ai_search", "parallel_ai_search", "rag_store", "vertex_ai_search"]},
     "interactions.RetrievalRetrievalType": {"kind": "literal", "open": true, "values": ["exa_ai_search", "parallel_ai_search", "rag_store", "vertex_ai_search"]},
-    "interactions.ServerEvent": {"arms": [{"kind": "ref", "name": "interactions.ErrorEvent"}, {"kind": "ref", "name": "interactions.InteractionCancelledEvent"}, {"kind": "ref", "name": "interactions.InteractionConnectedEvent"}, {"kind": "ref", "name": "interactions.LiveInteractionCompletedEvent"}, {"kind": "ref", "name": "interactions.LiveInteractionCreatedEvent"}, {"kind": "ref", "name": "interactions.StepDelta"}, {"kind": "ref", "name": "interactions.StepStart"}, {"kind": "ref", "name": "interactions.StepStop"}], "kind": "union"},
+    "interactions.ServerEvent": {"arms": [{"kind": "ref", "name": "interactions.ErrorEvent"}, {"kind": "ref", "name": "interactions.FunctionInvocation"}, {"kind": "ref", "name": "interactions.InteractionCancelledEvent"}, {"kind": "ref", "name": "interactions.InteractionConnectedEvent"}, {"kind": "ref", "name": "interactions.InteractionStatusUpdate"}, {"kind": "ref", "name": "interactions.LiveInteractionCompletedEvent"}, {"kind": "ref", "name": "interactions.LiveInteractionCreatedEvent"}, {"kind": "ref", "name": "interactions.MediaActiveEvent"}, {"kind": "ref", "name": "interactions.MediaStandbyEvent"}, {"kind": "ref", "name": "interactions.OutputAudioStreamAppend"}, {"kind": "ref", "name": "interactions.OutputAudioStreamStart"}, {"kind": "ref", "name": "interactions.OutputAudioStreamStop"}, {"kind": "ref", "name": "interactions.OutputInterruptedEvent"}, {"kind": "ref", "name": "interactions.ReconnectionRequiredEvent"}, {"kind": "ref", "name": "interactions.StepDelta"}, {"kind": "ref", "name": "interactions.StepStart"}, {"kind": "ref", "name": "interactions.StepStop"}, {"kind": "ref", "name": "interactions.TranscriptEventDelta"}, {"kind": "ref", "name": "interactions.TranscriptEventStart"}, {"kind": "ref", "name": "interactions.TranscriptEventStop"}], "kind": "union"},
     "interactions.ServiceTier": {"kind": "literal", "open": true, "values": ["deferred", "flex", "priority", "standard"]},
     "interactions.SourceType": {"kind": "literal", "open": true, "values": ["gcs", "inline", "repository", "skill_registry"]},
     "interactions.SpeechConfigUnion": {"arms": [{"item": {"kind": "ref", "name": "interactions.SpeechConfig"}, "kind": "list"}, {"kind": "ref", "name": "interactions.SpeakerConfig"}], "kind": "union"},
     "interactions.SpreadsheetProcessingOptionsContentLayer": {"kind": "literal", "open": true, "values": ["data", "formulas", "visual"]},
+    "interactions.StartOfSpeechSensitivity": {"kind": "literal", "open": true, "values": ["high", "low"]},
     "interactions.StaticMediaProcessingContentLayer": {"kind": "literal", "open": true, "values": ["audio", "frames", "transcript"]},
     "interactions.Step": {"arms": [{"kind": "ref", "name": "interactions.CodeExecutionCallStep"}, {"kind": "ref", "name": "interactions.CodeExecutionResultStep"}, {"kind": "ref", "name": "interactions.FileSearchCallStep"}, {"kind": "ref", "name": "interactions.FileSearchResultStep"}, {"kind": "ref", "name": "interactions.FunctionCallStep"}, {"kind": "ref", "name": "interactions.FunctionResultStep"}, {"kind": "ref", "name": "interactions.GoogleMapsCallStep"}, {"kind": "ref", "name": "interactions.GoogleMapsResultStep"}, {"kind": "ref", "name": "interactions.GoogleSearchCallStep"}, {"kind": "ref", "name": "interactions.GoogleSearchResultStep"}, {"kind": "ref", "name": "interactions.MCPServerToolCallStep"}, {"kind": "ref", "name": "interactions.MCPServerToolResultStep"}, {"kind": "ref", "name": "interactions.ModelOutputStep"}, {"kind": "ref", "name": "interactions.ProcessingCallStep"}, {"kind": "ref", "name": "interactions.ProcessingResultStep"}, {"kind": "ref", "name": "interactions.RetrievalCallStep"}, {"kind": "ref", "name": "interactions.RetrievalResultStep"}, {"kind": "ref", "name": "interactions.SystemInputStep"}, {"kind": "ref", "name": "interactions.ThoughtStep"}, {"kind": "ref", "name": "interactions.ToolSearchCallStep"}, {"kind": "ref", "name": "interactions.ToolSearchResultStep"}, {"kind": "ref", "name": "interactions.URLContextCallStep"}, {"kind": "ref", "name": "interactions.URLContextResultStep"}, {"kind": "ref", "name": "interactions.UserInputStep"}], "kind": "union"},
     "interactions.StepDeltaData": {"arms": [{"kind": "ref", "name": "interactions.ArgumentsDelta"}, {"kind": "ref", "name": "interactions.AudioDelta"}, {"kind": "ref", "name": "interactions.CodeExecutionCallDelta"}, {"kind": "ref", "name": "interactions.CodeExecutionResultDelta"}, {"kind": "ref", "name": "interactions.DocumentDelta"}, {"kind": "ref", "name": "interactions.FileSearchCallDelta"}, {"kind": "ref", "name": "interactions.FileSearchResultDelta"}, {"kind": "ref", "name": "interactions.FunctionResultDelta"}, {"kind": "ref", "name": "interactions.GoogleMapsCallDelta"}, {"kind": "ref", "name": "interactions.GoogleMapsResultDelta"}, {"kind": "ref", "name": "interactions.GoogleSearchCallDelta"}, {"kind": "ref", "name": "interactions.GoogleSearchResultDelta"}, {"kind": "ref", "name": "interactions.ImageAnnotationDelta"}, {"kind": "ref", "name": "interactions.ImageDelta"}, {"kind": "ref", "name": "interactions.MCPServerToolCallDelta"}, {"kind": "ref", "name": "interactions.MCPServerToolResultDelta"}, {"kind": "ref", "name": "interactions.ProcessingCallDelta"}, {"kind": "ref", "name": "interactions.ProcessingResultDelta"}, {"kind": "ref", "name": "interactions.RetrievalCallDelta"}, {"kind": "ref", "name": "interactions.RetrievalResultDelta"}, {"kind": "ref", "name": "interactions.TextAnnotationDelta"}, {"kind": "ref", "name": "interactions.TextDelta"}, {"kind": "ref", "name": "interactions.ThoughtSignatureDelta"}, {"kind": "ref", "name": "interactions.ThoughtSummaryDelta"}, {"kind": "ref", "name": "interactions.ToolSearchCallDelta"}, {"kind": "ref", "name": "interactions.ToolSearchResultDelta"}, {"kind": "ref", "name": "interactions.URLContextCallDelta"}, {"kind": "ref", "name": "interactions.URLContextResultDelta"}, {"kind": "ref", "name": "interactions.VideoDelta"}], "kind": "union"},
@@ -188,13 +195,16 @@
     "interactions.Tool": {"arms": [{"kind": "ref", "name": "interactions.CodeExecution"}, {"kind": "ref", "name": "interactions.ComputerUse"}, {"kind": "ref", "name": "interactions.FileSearch"}, {"kind": "ref", "name": "interactions.Function"}, {"kind": "ref", "name": "interactions.GoogleMaps"}, {"kind": "ref", "name": "interactions.GoogleSearch"}, {"kind": "ref", "name": "interactions.MCPServer"}, {"kind": "ref", "name": "interactions.Retrieval"}, {"kind": "ref", "name": "interactions.ToolSearch"}, {"kind": "ref", "name": "interactions.URLContext"}], "kind": "union"},
     "interactions.ToolChoice": {"arms": [{"kind": "ref", "name": "interactions.ToolChoiceConfig"}, {"kind": "ref", "name": "interactions.ToolChoiceType"}], "kind": "union"},
     "interactions.ToolChoiceType": {"kind": "literal", "open": true, "values": ["any", "auto", "none", "validated"]},
+    "interactions.TranscriptSource": {"kind": "literal", "open": true, "values": ["model", "user"]},
     "interactions.TranscriptionConfigMode": {"arms": [{"kind": "ref", "name": "interactions.TranscriptionConfigModeEnum"}, {"kind": "ref", "name": "interactions.TranscriptionMode"}], "kind": "union"},
     "interactions.TranscriptionConfigModeEnum": {"kind": "literal", "open": true, "values": ["smart", "verbatim"]},
     "interactions.TranscriptionMode": {"arms": [{"kind": "ref", "name": "interactions.SmartTranscriptionMode"}, {"kind": "ref", "name": "interactions.VerbatimTranscriptionMode"}], "kind": "union"},
+    "interactions.TranscriptionType": {"kind": "literal", "open": true, "values": ["final", "interim"]},
     "interactions.Transform": {"arms": [{"item": {"kind": "map", "value": {"kind": "str"}}, "kind": "list"}, {"kind": "map", "value": {"kind": "str"}}], "kind": "union"},
     "interactions.URLContextResultStatus": {"kind": "literal", "open": true, "values": ["error", "paywall", "success", "unsafe"]},
     "interactions.UserActionKey": {"kind": "literal", "open": false, "values": ["arrow_down", "arrow_left", "arrow_right", "arrow_up", "key_a", "key_d", "key_e", "key_s", "key_w", "space"]},
     "interactions.UserActionType": {"kind": "literal", "open": false, "values": ["key_click", "key_down", "key_up"]},
+    "interactions.VadMode": {"kind": "literal", "open": true, "values": ["auto", "manual"]},
     "interactions.VideoContentMimeType": {"kind": "literal", "open": true, "values": ["video/3gpp", "video/avi", "video/mov", "video/mp4", "video/mpeg", "video/mpg", "video/webm", "video/wmv", "video/x-flv"]},
     "interactions.VideoDeltaMimeType": {"kind": "literal", "open": true, "values": ["video/3gpp", "video/avi", "video/jpeg2000", "video/mov", "video/mp4", "video/mpeg", "video/mpg", "video/webm", "video/wmv", "video/x-flv"]},
     "interactions.VideoResponseFormatAspectRatio": {"kind": "literal", "open": true, "values": ["16:9", "9:16"]},
@@ -434,6 +444,21 @@
       "arguments": {"deprecated": false, "required": false, "type": {"kind": "str"}},
       "type": {"deprecated": false, "required": false, "type": {"kind": "literal", "open": false, "values": ["arguments_delta"]}}
     }},
+    "interactions.AudioActivityEnd": {"file": "_gaos/types/interactions/audioactivityend.py", "open": false, "fields": {
+      "event_type": {"deprecated": false, "required": false, "type": {"kind": "literal", "open": false, "values": ["input.audio.activity_end"]}}
+    }},
+    "interactions.AudioActivityStart": {"file": "_gaos/types/interactions/audioactivitystart.py", "open": false, "fields": {
+      "event_type": {"deprecated": false, "required": false, "type": {"kind": "literal", "open": false, "values": ["input.audio.activity_start"]}}
+    }},
+    "interactions.AudioConfig": {"file": "_gaos/types/interactions/audioconfig.py", "open": false, "fields": {
+      "end_of_speech_sensitivity": {"deprecated": false, "required": false, "type": {"kind": "ref", "name": "interactions.EndOfSpeechSensitivity"}},
+      "input_stream": {"deprecated": false, "required": false, "type": {"kind": "ref", "name": "interactions.AudioConfigInputStream"}},
+      "prefix_padding_ms": {"deprecated": false, "required": false, "type": {"kind": "int"}},
+      "silence_duration_ms": {"deprecated": false, "required": false, "type": {"kind": "int"}},
+      "standby_config": {"deprecated": false, "required": false, "type": {"kind": "ref", "name": "interactions.StandbyConfig"}},
+      "start_of_speech_sensitivity": {"deprecated": false, "required": false, "type": {"kind": "ref", "name": "interactions.StartOfSpeechSensitivity"}},
+      "vad_mode": {"deprecated": false, "required": false, "type": {"kind": "ref", "name": "interactions.VadMode"}}
+    }},
     "interactions.AudioContent": {"file": "_gaos/types/interactions/audiocontent.py", "open": false, "fields": {
       "channels": {"deprecated": false, "required": false, "type": {"kind": "int"}},
       "data": {"deprecated": false, "required": false, "type": {"kind": "bytes"}},
@@ -463,6 +488,24 @@
       "end_offset": {"deprecated": false, "required": false, "type": {"kind": "str"}},
       "start_offset": {"deprecated": false, "required": false, "type": {"kind": "str"}},
       "type": {"deprecated": false, "required": false, "type": {"kind": "literal", "open": false, "values": ["static"]}}
+    }},
+    "interactions.AudioStream": {"file": "_gaos/types/interactions/audiostream.py", "open": false, "fields": {
+      "mime_type": {"deprecated": false, "required": false, "type": {"kind": "str"}}
+    }},
+    "interactions.AudioStreamAppend": {"file": "_gaos/types/interactions/audiostreamappend.py", "open": false, "fields": {
+      "data": {"deprecated": false, "required": false, "type": {"kind": "str"}},
+      "event_type": {"deprecated": false, "required": false, "type": {"kind": "literal", "open": false, "values": ["input.audio.append"]}}
+    }},
+    "interactions.AudioStreamStop": {"file": "_gaos/types/interactions/audiostreamstop.py", "open": false, "fields": {
+      "event_type": {"deprecated": false, "required": false, "type": {"kind": "literal", "open": false, "values": ["input.audio.stop"]}}
+    }},
+    "interactions.AudioTiming": {"file": "_gaos/types/interactions/audiotiming.py", "open": false, "fields": {
+      "end_index": {"deprecated": false, "required": false, "type": {"kind": "int"}},
+      "end_offset": {"deprecated": false, "required": false, "type": {"kind": "str"}},
+      "start_index": {"deprecated": false, "required": false, "type": {"kind": "int"}},
+      "start_offset": {"deprecated": false, "required": false, "type": {"kind": "str"}},
+      "step_index": {"deprecated": false, "required": false, "type": {"kind": "int"}},
+      "type": {"deprecated": false, "required": false, "type": {"kind": "literal", "open": false, "values": ["audio_timing"]}}
     }},
     "interactions.CancelInteractionEvent": {"file": "_gaos/types/interactions/cancelinteractionevent.py", "open": false, "fields": {
       "event_type": {"deprecated": false, "required": false, "type": {"kind": "literal", "open": false, "values": ["interaction.cancel"]}}
@@ -546,6 +589,9 @@
     }},
     "interactions.CreateInteractionEvent": {"file": "_gaos/types/interactions/createinteractionevent.py", "open": false, "fields": {
       "event_type": {"deprecated": false, "required": false, "type": {"kind": "literal", "open": false, "values": ["interaction.create"]}},
+      "generation_config": {"deprecated": false, "required": false, "type": {"kind": "ref", "name": "interactions.GenerationConfig"}},
+      "input": {"deprecated": false, "required": false, "type": {"kind": "ref", "name": "interactions.InteractionsInput"}},
+      "input_mode": {"deprecated": false, "required": false, "type": {"kind": "ref", "name": "interactions.InputMode"}},
       "model": {"deprecated": false, "required": false, "type": {"kind": "str"}},
       "previous_interaction_id": {"deprecated": false, "required": false, "type": {"kind": "str"}},
       "store": {"deprecated": false, "required": false, "type": {"kind": "bool"}},
@@ -560,6 +606,7 @@
       "environment": {"deprecated": false, "required": false, "type": {"kind": "ref", "name": "interactions.CreateModelInteractionEnvironment"}},
       "generation_config": {"deprecated": false, "required": false, "type": {"kind": "ref", "name": "interactions.GenerationConfig"}},
       "input": {"deprecated": false, "required": false, "type": {"kind": "ref", "name": "interactions.InteractionsInput"}},
+      "input_mode": {"deprecated": false, "required": false, "type": {"kind": "ref", "name": "interactions.InputMode"}},
       "labels": {"deprecated": false, "required": false, "type": {"kind": "map", "value": {"kind": "str"}}},
       "model": {"deprecated": false, "required": true, "type": {"kind": "ref", "name": "interactions.Model"}},
       "previous_interaction_id": {"deprecated": false, "required": false, "type": {"kind": "str"}},
@@ -709,6 +756,12 @@
       "name": {"deprecated": false, "required": true, "type": {"kind": "str"}},
       "type": {"deprecated": false, "required": false, "type": {"kind": "literal", "open": false, "values": ["function_call"]}}
     }},
+    "interactions.FunctionInvocation": {"file": "_gaos/types/interactions/functioninvocation.py", "open": false, "fields": {
+      "arguments": {"deprecated": false, "required": false, "type": {"kind": "map", "value": {"kind": "any"}}},
+      "call_id": {"deprecated": false, "required": false, "type": {"kind": "str"}},
+      "event_type": {"deprecated": false, "required": false, "type": {"kind": "literal", "open": false, "values": ["function_call"]}},
+      "name": {"deprecated": false, "required": false, "type": {"kind": "str"}}
+    }},
     "interactions.FunctionResultDelta": {"file": "_gaos/types/interactions/functionresultdelta.py", "open": false, "fields": {
       "is_error": {"deprecated": false, "required": false, "type": {"kind": "bool"}},
       "name": {"deprecated": false, "required": false, "type": {"kind": "str"}},
@@ -716,6 +769,13 @@
       "type": {"deprecated": false, "required": false, "type": {"kind": "literal", "open": false, "values": ["function_result"]}}
     }},
     "interactions.FunctionResultDeltaResult": {"file": "_gaos/types/interactions/functionresultdelta.py", "open": false, "fields": {
+    }},
+    "interactions.FunctionResultEvent": {"file": "_gaos/types/interactions/functionresultevent.py", "open": false, "fields": {
+      "call_id": {"deprecated": false, "required": false, "type": {"kind": "str"}},
+      "event_type": {"deprecated": false, "required": false, "type": {"kind": "literal", "open": false, "values": ["function_result"]}},
+      "is_error": {"deprecated": false, "required": false, "type": {"kind": "bool"}},
+      "name": {"deprecated": false, "required": false, "type": {"kind": "str"}},
+      "result": {"deprecated": false, "required": false, "type": {"kind": "any"}}
     }},
     "interactions.FunctionResultStep": {"file": "_gaos/types/interactions/functionresultstep.py", "open": false, "fields": {
       "call_id": {"deprecated": false, "required": true, "type": {"kind": "str"}},
@@ -727,8 +787,10 @@
     "interactions.FunctionResultStepResult": {"file": "_gaos/types/interactions/functionresultstep.py", "open": false, "fields": {
     }},
     "interactions.GenerationConfig": {"file": "_gaos/types/interactions/generationconfig.py", "open": false, "fields": {
+      "audio_config": {"deprecated": false, "required": false, "type": {"kind": "ref", "name": "interactions.AudioConfig"}},
       "image_config": {"deprecated": true, "required": false, "type": {"kind": "ref", "name": "interactions.ImageConfig"}},
       "max_output_tokens": {"deprecated": false, "required": false, "type": {"kind": "int"}},
+      "proactivity_config": {"deprecated": false, "required": false, "type": {"kind": "ref", "name": "interactions.ProactivityConfig"}},
       "seed": {"deprecated": false, "required": false, "type": {"kind": "int"}},
       "speech_config": {"deprecated": false, "required": false, "type": {"kind": "ref", "name": "interactions.SpeechConfigUnion"}},
       "stop_sequences": {"deprecated": false, "required": false, "type": {"item": {"kind": "str"}, "kind": "list"}},
@@ -871,7 +933,8 @@
     }},
     "interactions.InputEvent": {"file": "_gaos/types/interactions/inputevent.py", "open": false, "fields": {
       "content": {"deprecated": false, "required": false, "type": {"item": {"kind": "ref", "name": "interactions.Content"}, "kind": "list"}},
-      "event_type": {"deprecated": false, "required": false, "type": {"kind": "literal", "open": false, "values": ["input"]}}
+      "event_type": {"deprecated": false, "required": false, "type": {"kind": "literal", "open": false, "values": ["input"]}},
+      "mode": {"deprecated": false, "required": false, "type": {"kind": "ref", "name": "interactions.InputDeliveryMode"}}
     }},
     "interactions.Interaction": {"file": "_gaos/types/interactions/interaction.py", "open": false, "fields": {
       "agent": {"deprecated": false, "required": false, "type": {"kind": "ref", "name": "interactions.AgentOption"}},
@@ -921,6 +984,11 @@
       "event_id": {"deprecated": false, "required": false, "type": {"kind": "str"}},
       "event_type": {"deprecated": false, "required": false, "type": {"kind": "literal", "open": false, "values": ["interaction.completed"]}},
       "interaction": {"deprecated": false, "required": true, "type": {"kind": "ref", "name": "interactions.InteractionSseEventInteraction"}}
+    }},
+    "interactions.InteractionConfigUpdate": {"file": "_gaos/types/interactions/interactionconfigupdate.py", "open": false, "fields": {
+      "event_type": {"deprecated": false, "required": false, "type": {"kind": "literal", "open": false, "values": ["interaction.update"]}},
+      "system_instruction": {"deprecated": false, "required": false, "type": {"kind": "str"}},
+      "tools": {"deprecated": false, "required": false, "type": {"item": {"kind": "ref", "name": "interactions.Tool"}, "kind": "list"}}
     }},
     "interactions.InteractionConnectedEvent": {"file": "_gaos/types/interactions/interactionconnectedevent.py", "open": false, "fields": {
       "event_type": {"deprecated": false, "required": false, "type": {"kind": "literal", "open": false, "values": ["interaction.connected"]}}
@@ -1003,6 +1071,14 @@
     }},
     "interactions.MCPServerToolResultStepResult": {"file": "_gaos/types/interactions/mcpservertoolresultstep.py", "open": false, "fields": {
     }},
+    "interactions.MediaActiveEvent": {"file": "_gaos/types/interactions/mediaactiveevent.py", "open": false, "fields": {
+      "event_type": {"deprecated": false, "required": false, "type": {"kind": "literal", "open": false, "values": ["media.active"]}},
+      "reason": {"deprecated": false, "required": false, "type": {"kind": "ref", "name": "interactions.MediaActiveReason"}}
+    }},
+    "interactions.MediaStandbyEvent": {"file": "_gaos/types/interactions/mediastandbyevent.py", "open": false, "fields": {
+      "event_type": {"deprecated": false, "required": false, "type": {"kind": "literal", "open": false, "values": ["media.standby"]}},
+      "reason": {"deprecated": false, "required": false, "type": {"kind": "ref", "name": "interactions.MediaStandbyReason"}}
+    }},
     "interactions.ModalityTokens": {"file": "_gaos/types/interactions/modalitytokens.py", "open": false, "fields": {
       "modality": {"deprecated": false, "required": false, "type": {"kind": "ref", "name": "interactions.ResponseModality"}},
       "tokens": {"deprecated": false, "required": false, "type": {"kind": "int"}}
@@ -1011,6 +1087,23 @@
       "content": {"deprecated": false, "required": false, "type": {"item": {"kind": "ref", "name": "interactions.Content"}, "kind": "list"}},
       "error": {"deprecated": false, "required": false, "type": {"kind": "ref", "name": "interactions.Status"}},
       "type": {"deprecated": false, "required": false, "type": {"kind": "literal", "open": false, "values": ["model_output"]}}
+    }},
+    "interactions.OutputAudioStreamAppend": {"file": "_gaos/types/interactions/outputaudiostreamappend.py", "open": false, "fields": {
+      "data": {"deprecated": false, "required": false, "type": {"kind": "str"}},
+      "event_type": {"deprecated": false, "required": false, "type": {"kind": "literal", "open": false, "values": ["output.audio.append"]}},
+      "stream_id": {"deprecated": false, "required": false, "type": {"kind": "str"}}
+    }},
+    "interactions.OutputAudioStreamStart": {"file": "_gaos/types/interactions/outputaudiostreamstart.py", "open": false, "fields": {
+      "event_type": {"deprecated": false, "required": false, "type": {"kind": "literal", "open": false, "values": ["output.audio.start"]}},
+      "mime_type": {"deprecated": false, "required": false, "type": {"kind": "str"}},
+      "stream_id": {"deprecated": false, "required": false, "type": {"kind": "str"}}
+    }},
+    "interactions.OutputAudioStreamStop": {"file": "_gaos/types/interactions/outputaudiostreamstop.py", "open": false, "fields": {
+      "event_type": {"deprecated": false, "required": false, "type": {"kind": "literal", "open": false, "values": ["output.audio.stop"]}},
+      "stream_id": {"deprecated": false, "required": false, "type": {"kind": "str"}}
+    }},
+    "interactions.OutputInterruptedEvent": {"file": "_gaos/types/interactions/outputinterruptedevent.py", "open": false, "fields": {
+      "event_type": {"deprecated": false, "required": false, "type": {"kind": "literal", "open": false, "values": ["output.interrupted"]}}
     }},
     "interactions.PageProcessingOptions": {"file": "_gaos/types/interactions/pageprocessingoptions.py", "open": false, "fields": {
       "content_layers": {"deprecated": false, "required": false, "type": {"item": {"kind": "ref", "name": "interactions.PageProcessingOptionsContentLayer"}, "kind": "list"}},
@@ -1029,6 +1122,10 @@
       "start_index": {"deprecated": false, "required": false, "type": {"kind": "int"}},
       "type": {"deprecated": false, "required": false, "type": {"kind": "literal", "open": false, "values": ["place_citation"]}},
       "url": {"deprecated": false, "required": false, "type": {"kind": "str"}}
+    }},
+    "interactions.ProactivityConfig": {"file": "_gaos/types/interactions/proactivityconfig.py", "open": false, "fields": {
+      "proactive_audio": {"deprecated": false, "required": false, "type": {"kind": "bool"}},
+      "proactive_video": {"deprecated": false, "required": false, "type": {"kind": "bool"}}
     }},
     "interactions.ProcessingCallDelta": {"file": "_gaos/types/interactions/processingcalldelta.py", "open": false, "fields": {
       "signature": {"deprecated": false, "required": false, "type": {"kind": "str"}},
@@ -1071,6 +1168,9 @@
       "model_name": {"deprecated": false, "required": false, "type": {"kind": "str"}},
       "rank_service": {"deprecated": false, "required": false, "type": {"kind": "ref", "name": "interactions.RankService"}},
       "ranking_config": {"deprecated": false, "required": false, "type": {"kind": "literal", "open": false, "values": ["rank_service"]}}
+    }},
+    "interactions.ReconnectionRequiredEvent": {"file": "_gaos/types/interactions/reconnectionrequiredevent.py", "open": false, "fields": {
+      "event_type": {"deprecated": false, "required": false, "type": {"kind": "literal", "open": false, "values": ["interaction.requires_reconnection"]}}
     }},
     "interactions.RequestCacheControl": {"file": "_gaos/types/interactions/requestcachecontrol.py", "open": false, "fields": {
       "mode": {"deprecated": false, "required": true, "type": {"kind": "ref", "name": "interactions.RequestCacheControlMode"}}
@@ -1154,6 +1254,9 @@
       "content_layers": {"deprecated": false, "required": false, "type": {"item": {"kind": "ref", "name": "interactions.SpreadsheetProcessingOptionsContentLayer"}, "kind": "list"}},
       "sheet_index": {"deprecated": false, "required": false, "type": {"kind": "int"}},
       "visible_cells": {"deprecated": false, "required": false, "type": {"kind": "str"}}
+    }},
+    "interactions.StandbyConfig": {"file": "_gaos/types/interactions/standbyconfig.py", "open": false, "fields": {
+      "idle_timeout_seconds": {"deprecated": false, "required": false, "type": {"kind": "int"}}
     }},
     "interactions.StaticMediaProcessing": {"file": "_gaos/types/interactions/staticmediaprocessing.py", "open": false, "fields": {
       "content_layers": {"deprecated": false, "required": false, "type": {"item": {"kind": "ref", "name": "interactions.StaticMediaProcessingContentLayer"}, "kind": "list"}},
@@ -1262,6 +1365,22 @@
       "signature": {"deprecated": false, "required": false, "type": {"kind": "bytes"}},
       "type": {"deprecated": false, "required": false, "type": {"kind": "literal", "open": false, "values": ["tool_search_result"]}}
     }},
+    "interactions.TranscriptEventDelta": {"file": "_gaos/types/interactions/transcripteventdelta.py", "open": false, "fields": {
+      "event_type": {"deprecated": false, "required": false, "type": {"kind": "literal", "open": false, "values": ["output.transcript.delta"]}},
+      "text": {"deprecated": false, "required": false, "type": {"kind": "str"}},
+      "transcript_id": {"deprecated": false, "required": false, "type": {"kind": "str"}},
+      "transcription_type": {"deprecated": false, "required": false, "type": {"kind": "ref", "name": "interactions.TranscriptionType"}}
+    }},
+    "interactions.TranscriptEventStart": {"file": "_gaos/types/interactions/transcripteventstart.py", "open": false, "fields": {
+      "event_type": {"deprecated": false, "required": false, "type": {"kind": "literal", "open": false, "values": ["output.transcript.start"]}},
+      "source": {"deprecated": false, "required": false, "type": {"kind": "ref", "name": "interactions.TranscriptSource"}},
+      "stream_id": {"deprecated": false, "required": false, "type": {"kind": "str"}},
+      "transcript_id": {"deprecated": false, "required": false, "type": {"kind": "str"}}
+    }},
+    "interactions.TranscriptEventStop": {"file": "_gaos/types/interactions/transcripteventstop.py", "open": false, "fields": {
+      "event_type": {"deprecated": false, "required": false, "type": {"kind": "literal", "open": false, "values": ["output.transcript.stop"]}},
+      "transcript_id": {"deprecated": false, "required": false, "type": {"kind": "str"}}
+    }},
     "interactions.TranscriptionConfig": {"file": "_gaos/types/interactions/transcriptionconfig.py", "open": false, "fields": {
       "adaptation_phrases": {"deprecated": true, "required": false, "type": {"item": {"kind": "str"}, "kind": "list"}},
       "custom_vocabulary": {"deprecated": false, "required": false, "type": {"item": {"kind": "str"}, "kind": "list"}},
@@ -1320,9 +1439,12 @@
       "input_tokens_by_modality": {"deprecated": false, "required": false, "type": {"item": {"kind": "ref", "name": "interactions.ModalityTokens"}, "kind": "list"}},
       "output_tokens_by_modality": {"deprecated": false, "required": false, "type": {"item": {"kind": "ref", "name": "interactions.ModalityTokens"}, "kind": "list"}},
       "tool_use_tokens_by_modality": {"deprecated": false, "required": false, "type": {"item": {"kind": "ref", "name": "interactions.ModalityTokens"}, "kind": "list"}},
+      "total_audio_seconds": {"deprecated": false, "required": false, "type": {"kind": "int"}},
+      "total_audio_video_seconds": {"deprecated": false, "required": false, "type": {"kind": "int"}},
       "total_cached_tokens": {"deprecated": false, "required": false, "type": {"kind": "int"}},
       "total_input_tokens": {"deprecated": false, "required": false, "type": {"kind": "int"}},
       "total_output_tokens": {"deprecated": false, "required": false, "type": {"kind": "int"}},
+      "total_standby_seconds": {"deprecated": false, "required": false, "type": {"kind": "int"}},
       "total_thought_tokens": {"deprecated": false, "required": false, "type": {"kind": "int"}},
       "total_tokens": {"deprecated": false, "required": false, "type": {"kind": "int"}},
       "total_tool_use_tokens": {"deprecated": false, "required": false, "type": {"kind": "int"}}
@@ -1371,6 +1493,12 @@
       "gcs_uri": {"deprecated": false, "required": false, "type": {"kind": "str"}},
       "resolution": {"deprecated": false, "required": false, "type": {"kind": "ref", "name": "interactions.Resolution"}},
       "type": {"deprecated": false, "required": false, "type": {"kind": "literal", "open": false, "values": ["video"]}}
+    }},
+    "interactions.VideoStreamAppend": {"file": "_gaos/types/interactions/videostreamappend.py", "open": false, "fields": {
+      "data": {"deprecated": false, "required": false, "type": {"kind": "str"}},
+      "event_type": {"deprecated": false, "required": false, "type": {"kind": "literal", "open": false, "values": ["input.video.append"]}},
+      "mime_type": {"deprecated": false, "required": false, "type": {"kind": "str"}},
+      "stream_id": {"deprecated": false, "required": false, "type": {"kind": "str"}}
     }},
     "interactions.WebhookConfig": {"file": "_gaos/types/interactions/webhookconfig.py", "open": false, "fields": {
       "uris": {"deprecated": false, "required": false, "type": {"item": {"kind": "str"}, "kind": "list"}},
