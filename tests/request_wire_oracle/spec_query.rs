@@ -71,13 +71,15 @@ pub const SPEC_HEADERS: &[(&str, &str)] = &[];
 /// bindings', each with its reason, as `VERSION METHOD /path?key: kind`.
 pub const SPEC_QUERY: &[(&str, &str)] = &[
     (
-        "v1beta GET /{}/agents?parent: required",
+        "v1beta GET /{}/agents?parent: spec only",
         "Not sent: optional in the bindings, and not modeled, since the spec's `parent` \
          (`projects/{project}/locations/{location}`, required) is ignored, so a listing with \
          any value or none lists every agent (live 2026-11-09, docs/INTERACTIONS_API_GAP.md \
          \"Spec-only query parameters\"). `ListAgents::with_parent`, which sent it, was \
-         removed (#551); the bindings' side is `NOT_SENT` in tests/request_wire_oracle.rs.",
+         removed (#551). The 3.9.0 bindings dropped `parent` for `template`, \
+         which is `NOT_SENT` in tests/request_wire_oracle.rs until modeled.",
     ),
+    ("v1beta GET /{}/agents?parent: required", PARENT_IGNORED),
     ("v1beta POST /{}/agents?parent: spec only", PARENT_IGNORED),
     ("v1beta POST /{}/agents?parent: required", PARENT_IGNORED),
     (
@@ -99,6 +101,21 @@ pub const SPEC_QUERY: &[(&str, &str)] = &[
     (
         "v1 GET /{}/interactions/{}?include_input: bindings only",
         INCLUDE_INPUT,
+    ),
+    (
+        "v1 POST /{}/webhooks?webhook_id: spec only",
+        "Not modeled, as on v1beta: the endpoint takes it and ignores it, so a \
+         created webhook gets an ID the server generates whatever the value \
+         (live 2026-11-09, docs/INTERACTIONS_API_GAP.md \"Spec-only query \
+         parameters\"). The v1 spec copy gained webhooks in the 2026-12-13 \
+         fetch.",
+    ),
+    (
+        "v1 PATCH /{}/webhooks/{}?update_mask: bindings only",
+        "As on v1beta: `WebhookUpdate::with_update_mask` sends it, as the \
+         bindings define it; the spec puts the mask in a wrapped update body \
+         instead, and the endpoint takes the query parameter and ignores it \
+         (live 2026-07, docs/ENUM_WIRE_FORMATS.md \"Webhooks\").",
     ),
     (
         "v1beta PATCH /{}/webhooks/{}?update_mask: bindings only",

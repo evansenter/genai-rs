@@ -25,10 +25,12 @@ mod content;
 #[cfg(not(genai_strict_unknown))]
 mod enum_values;
 mod fills;
+mod not_sent;
 
 #[cfg(not(genai_strict_unknown))]
 pub(super) use enum_values::NOT_SENT_VALUES;
 pub(super) use fills::TRUSTED;
+pub(super) use not_sent::NOT_SENT;
 
 use std::collections::BTreeSet;
 
@@ -67,45 +69,6 @@ pub(super) const ALLOWED: &[Allowed] = &[
         "google-genai's `import_file` takes `file_name` as its own argument and \
          sends it in the body beside the config's fields; the API requires it \
          there (live 2026-11-05).",
-    ),
-];
-
-/// Request fields the crate never sends.
-pub(super) const NOT_SENT: &[Allowed] = &[
-    // Deprecated in the bindings, and either superseded or rejected live.
-    (
-        "interactions.CreateModelInteraction.response_mime_type",
-        "Deprecated; superseded by response_format, and removed from the crate.",
-    ),
-    (
-        "interactions.CreateAgentInteraction.response_mime_type",
-        "Deprecated; superseded by response_format, and removed from the crate.",
-    ),
-    (
-        "interactions.CreateModelInteraction.cached_content",
-        "Deprecated; rejected live with 400 Unknown parameter (2026-09-24, \
-         the 2.25.0 sweep in docs/INTERACTIONS_API_GAP.md; D-005).",
-    ),
-    (
-        "interactions.TranscriptionConfig.language_hints",
-        "Deprecated; rejected live with 400 Unknown parameter (2026-09-24, \
-         the 2.25.0 sweep in docs/INTERACTIONS_API_GAP.md; D-005).",
-    ),
-    (
-        "interactions.SpeakerConfig.speakers",
-        "The crate sends speech_config as the list arm, accepted on every TTS model \
-         (live 2026-09-24); the {speakers} object arm is read, never sent.",
-    ),
-    (
-        "legacy.UploadFileConfig.mimeType",
-        "Sent as the upload session's X-Goog-Upload-Header-Content-Type header, \
-         which the API stores as the file's mimeType, rather than in the start \
-         request's `file` object beside the name and display name.",
-    ),
-    (
-        "voices.VoiceInput.sample_audio",
-        "Output only: a sample sent on create is ignored, and the response carries \
-         one the API generated (live 2026-11-05). Read on `Voice::sample_audio`.",
     ),
 ];
 

@@ -33,6 +33,7 @@ use super::api_surface::{
     Finding, Surface, SynthOptions, Ty, debug_extra_keys, debug_unknown_values, key_paths,
     remove_path, string_values,
 };
+use super::response_gaps::GAPS;
 use super::response_targets::{Probe, Target, probe, probe_stream_event, targets};
 use super::{Allowed, assert_clean, spec_class};
 
@@ -81,13 +82,10 @@ pub(super) const ALLOWED: &[Allowed] = &[
     ("interactions.Interaction.output_audio", OUTPUT_CONVENIENCE),
     ("interactions.Interaction.output_image", OUTPUT_CONVENIENCE),
     ("interactions.Interaction.output_video", OUTPUT_CONVENIENCE),
-    (
-        "interactions.SpeakerConfig.speakers",
-        "`speech_config` reads both arms of its union, the list and the \
-         `{speakers: [...]}` object a stored read serves (live 2026-11-05), \
-         into one list, and serializes it back as the list, which every TTS \
-         model accepts (live 2026-09-24): the object arm's key is not kept.",
-    ),
+    // `interactions.SpeakerConfig.speakers` was allowed here (the object
+    // arm's key is not kept when `speech_config` serializes back as a
+    // list); the 3.9.0 `text_normalization` gap on the same class masks
+    // that finding, so the entry returns when that field is modeled.
     (
         "interactions.TranscriptionConfig.language_hints",
         "Deprecated, and rejected on create with 400 Unknown parameter (live \
@@ -134,10 +132,6 @@ const TRIGGER_OUTPUT_ONLY: &str = "readOnly on the params schema the spec shares
      2026-11-04: store, object, input, agent). One that did would land in \
      `InteractionRequest::extra` and be sent back when the interaction is \
      reused (before #500 it was dropped).";
-
-/// Fields and values the crate does not model yet: the next modeling
-/// pass's work list, empty when the crate has caught up with the snapshot.
-pub(super) const GAPS: &[Allowed] = &[];
 
 /// Values for sites whose snapshot type is looser than what the API sends,
 /// so a synthesized value would test the synthesizer rather than the crate.
@@ -284,21 +278,33 @@ pub(super) fn analyze(
     let extras = debug_extra_keys(&debug);
     for key in extras.iter().collect::<BTreeSet<_>>() {
         let before = count(&extras, key);
-        let candidates: Vec<&String> = paths
+        let mut candidates: Vec<&String> = paths
             .iter()
             .filter(|p| p.ends_with(&format!(".{key}")))
             .collect();
+        candidates.sort_by_key(|p| p.len());
         if candidates
             .iter()
             .all(|p| traced.contains(&format!("extra {}", site_of(&sites, p))))
         {
             continue;
         }
+        // One candidate per site: a body that lists every tool repeats a
+        // site dozens of times, and tracing each copy re-probes the whole
+        // body for the same finding.
+        let mut done_sites = BTreeSet::new();
+        let mut attempts: BTreeMap<String, usize> = BTreeMap::new();
         for path in candidates {
+            let site = site_of(&sites, path);
+            if done_sites.contains(&site) || *attempts.entry(site.clone()).or_default() >= 4 {
+                continue;
+            }
+            *attempts.get_mut(&site).unwrap() += 1;
             let fewer = without(path)
                 .and_then(|v| probe(v).ok())
                 .is_some_and(|(d, _)| count(&debug_extra_keys(&d), key) < before);
             if fewer {
+                done_sites.insert(site_of(&sites, path));
                 traced.insert(format!("extra {}", site_of(&sites, path)));
                 out.push(finding(
                     path,
@@ -323,13 +329,21 @@ pub(super) fn analyze(
         {
             continue;
         }
+        let mut done_sites = BTreeSet::new();
+        let mut attempts: BTreeMap<String, usize> = BTreeMap::new();
         for path in &candidates {
+            let site = site_of(&sites, path);
+            if done_sites.contains(&site) || *attempts.entry(site.clone()).or_default() >= 4 {
+                continue;
+            }
+            *attempts.get_mut(&site).unwrap() += 1;
             let fewer = without(path).is_none_or(|v| {
                 probe(v).map_or(true, |(d, _)| {
                     count(&debug_unknown_values(&d), value) < before
                 })
             });
             if fewer {
+                done_sites.insert(site_of(&sites, path));
                 traced.insert(format!("unknown {}={value}", site_of(&sites, path)));
                 out.push(finding(
                     path,
@@ -409,6 +423,49 @@ const FREE_FORM: &[&str] = &[
     "interactions.MCPServerToolResultStepResult",
 ];
 
+/// Classes a step or delta reaches only through a variant the crate does
+/// not model yet (the 3.9.0 system-input and tool-search steps and
+/// deltas, the image-annotation delta, and the tool and media-processing
+/// configs inside them): the whole variant reads as `Unknown`, so a new
+/// field there is kept verbatim in that variant, not reported per class.
+/// Each entry goes when its variant is modeled.
+const UNMODELED_VARIANT: &[&str] = &[
+    "interactions.AllowedTools",
+    "interactions.AudioStaticMediaProcessing",
+    "interactions.CodeExecution",
+    "interactions.ComputerUse",
+    "interactions.DocumentStaticMediaProcessing",
+    "interactions.ExaAISearchConfig",
+    "interactions.FileSearch",
+    "interactions.Filter",
+    "interactions.Function",
+    "interactions.GoogleMaps",
+    "interactions.GoogleSearch",
+    "interactions.HybridSearch",
+    "interactions.ImageAnnotationDelta",
+    "interactions.ImageMetadata",
+    "interactions.ImageURLCitation",
+    "interactions.MCPServer",
+    "interactions.PageProcessingOptions",
+    "interactions.ParallelAISearchConfig",
+    "interactions.RagResource",
+    "interactions.RagRetrievalConfig",
+    "interactions.RagStoreConfig",
+    "interactions.RankService",
+    "interactions.Ranking",
+    "interactions.Retrieval",
+    "interactions.SpreadsheetProcessingOptions",
+    "interactions.SystemInputStep",
+    "interactions.ToolSearch",
+    "interactions.ToolSearchCallDelta",
+    "interactions.ToolSearchCallStep",
+    "interactions.ToolSearchCallStepArguments",
+    "interactions.ToolSearchResultDelta",
+    "interactions.ToolSearchResultStep",
+    "interactions.URLContext",
+    "interactions.VertexAISearchConfig",
+];
+
 /// A field the snapshot adds to any class a `Step` or `StepDelta` reaches is
 /// reported, and as landing in `extra`: since #491 every known variant of
 /// `Step`, `StepDelta`, `Content` and `Annotation` keeps such a key in its
@@ -455,8 +512,9 @@ fn a_new_field_on_a_known_variant_is_reported() {
     let mut wrong = Vec::new();
     for class in &classes {
         let site = format!("{class}.brand_new_field");
-        let expected =
-            (!FREE_FORM.contains(&class.as_str())).then_some("lands in `extra`: not modeled");
+        let expected = (!FREE_FORM.contains(&class.as_str())
+            && !UNMODELED_VARIANT.contains(&class.as_str()))
+        .then_some("lands in `extra`: not modeled");
         let got = reported.get(&site).map(String::as_str);
         if got != expected {
             wrong.push(format!("{site}: expected {expected:?}, got {got:?}"));
@@ -588,8 +646,9 @@ fn spec_fields_deserialize_without_extra() {
 
 /// The v1 spec pass is not vacuous: it runs the interaction targets, and
 /// their bodies carry every enum value a class they reach defines in v1 and
-/// not in v1beta (`requires_continuation` on a stream event's interaction,
-/// `video/jpeg2000`, the `models/`-prefixed model ids), so
+/// not in v1beta (`requires_continuation` on a stream event's interaction
+/// and `video/jpeg2000`; the `models/`-prefixed model ids v1 alone listed
+/// at the 2026-11-14 fetch are in both since the 2026-12-13 fetch), so
 /// `spec_fields_deserialize_without_extra` and
 /// `sparse_spec_bodies_deserialize` check each one.
 #[test]
@@ -617,7 +676,17 @@ fn v1_only_values_are_checked() {
             }
         }
     }
-    assert_eq!(ran, ["InteractionResponse", "StreamEvent"], "v1 targets");
+    assert_eq!(
+        ran,
+        [
+            "InteractionResponse",
+            "StreamEvent",
+            "Webhook",
+            "WebhookListResponse",
+            "RotateSigningSecretResponse"
+        ],
+        "v1 targets"
+    );
 
     let literal = |surface: &Surface, ty: &Ty| -> BTreeSet<String> {
         match surface.resolve(ty) {
@@ -654,12 +723,6 @@ fn v1_only_values_are_checked() {
             "{site}={value} is no longer v1-only: {only_v1:?}"
         );
     }
-    assert!(
-        only_v1
-            .iter()
-            .any(|(site, value)| site == "Interaction.model" && value.starts_with("models/")),
-        "v1's `models/`-prefixed model ids are no longer v1-only: {only_v1:?}"
-    );
     let missing: Vec<_> = only_v1.difference(&carried).collect();
     assert!(
         missing.is_empty(),

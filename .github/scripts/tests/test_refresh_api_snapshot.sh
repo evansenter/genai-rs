@@ -128,8 +128,8 @@ fi
 unchanged "bad spec"
 
 # Success: the snapshot is written, then the baseline bumped. A supplied
-# spec records "manual" as its source unless --spec-source says otherwise,
-# never the dead ai.google.dev URL.
+# spec records the source its committed snapshot records ("old" here)
+# unless its own --spec-*-source flag says otherwise.
 new_repo
 if ! run --version 2.0.0 --spec-v1beta "$work/spec.json" --spec-fetched 2026-11-04; then
     fail "a good refresh exited non-zero: $(cat "$work/out.log")"
@@ -138,13 +138,32 @@ fi
 [ "$(snapshot bindings.json)" = '{"sdk_version": "new"}' ] || fail "bindings.json not written"
 source=$("$real_python" -c 'import json, sys; d = json.load(open(sys.argv[1])); print(d["source"], d["fetched"])' \
     "$work/repo/tests/fixtures/api_surface/openapi-v1beta.json")
-[ "$source" = "manual 2026-11-04" ] || fail "spec source/fetched recorded as: $source"
+[ "$source" = "old 2026-11-04" ] || fail "spec source/fetched recorded as: $source"
 
 new_repo
-run --version 2.0.0 --spec-v1beta "$work/spec.json" --spec-source https://example.com/spec.json ||
-    fail "a refresh with --spec-source exited non-zero: $(cat "$work/out.log")"
+run --version 2.0.0 --spec-v1beta "$work/spec.json" --spec-v1beta-source https://example.com/spec.json ||
+    fail "a refresh with --spec-v1beta-source exited non-zero: $(cat "$work/out.log")"
 grep -q '"source": "https://example.com/spec.json"' "$work/repo/tests/fixtures/api_surface/openapi-v1beta.json" ||
-    fail "--spec-source was not recorded"
+    fail "--spec-v1beta-source was not recorded"
+
+# Both specs in one run keep their own sources (#559): explicit flags, and
+# the committed snapshots' sources when no flag is given.
+new_repo
+echo '{"source": "https://example.com/v1.json"}' >"$work/repo/tests/fixtures/api_surface/openapi-v1.json"
+run --version 2.0.0 --spec-v1beta "$work/spec.json" --spec-v1 "$work/spec.json" ||
+    fail "refreshing both specs exited non-zero: $(cat "$work/out.log")"
+grep -q '"source": "old"' "$work/repo/tests/fixtures/api_surface/openapi-v1beta.json" ||
+    fail "v1beta did not keep its committed source"
+grep -q '"source": "https://example.com/v1.json"' "$work/repo/tests/fixtures/api_surface/openapi-v1.json" ||
+    fail "v1 did not keep its committed source"
+new_repo
+run --version 2.0.0 --spec-v1beta "$work/spec.json" --spec-v1 "$work/spec.json" \
+    --spec-v1beta-source https://example.com/beta.json --spec-v1-source https://example.com/v1.json ||
+    fail "refreshing both specs with sources exited non-zero: $(cat "$work/out.log")"
+grep -q '"source": "https://example.com/beta.json"' "$work/repo/tests/fixtures/api_surface/openapi-v1beta.json" ||
+    fail "--spec-v1beta-source was not recorded for v1beta"
+grep -q '"source": "https://example.com/v1.json"' "$work/repo/tests/fixtures/api_surface/openapi-v1.json" ||
+    fail "--spec-v1-source was not recorded for v1"
 
 # --out leaves the baseline alone.
 new_repo
