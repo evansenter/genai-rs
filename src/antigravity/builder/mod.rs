@@ -107,9 +107,6 @@ pub struct AgentBuilder {
     /// Whether to confine file tools to the workspaces. `None` means the
     /// default (on); see [`Self::with_workspace_containment`].
     workspace_containment: Option<bool>,
-    /// Whether `spawn()` may start subagents alongside gates they bypass;
-    /// see [`Self::with_ungated_subagents`].
-    ungated_subagents: bool,
     /// Model, subagent and harness options (`options.rs`).
     options: HarnessOptions,
 }
@@ -147,7 +144,6 @@ impl std::fmt::Debug for AgentBuilder {
             workspace_announcement: _,
             agent_behavior: _,
             workspace_containment: _,
-            ungated_subagents,
             options,
         } = self;
         f.debug_struct("AgentBuilder")
@@ -162,7 +158,6 @@ impl std::fmt::Debug for AgentBuilder {
             .field("capabilities", capabilities)
             .field("triggers", &(triggers.len() + custom_triggers.len()))
             .field("subagents", &subagents.len())
-            .field("ungated_subagents", ungated_subagents)
             .field("lifecycle", lifecycle)
             .field("options", options)
             .finish_non_exhaustive()
@@ -278,9 +273,7 @@ impl AgentBuilder {
     /// `get_weather`. When no rule matches, the call is allowed (default
     /// open), subject to the pre-tool hook.
     ///
-    /// Policies judge the agent's own calls, not a subagent's (harness
-    /// 0.1.23), so with subagents enabled `spawn()` refuses any policy but
-    /// an allow without [`Self::with_ungated_subagents`].
+    /// Policies judge a subagent's calls too (since harness 0.1.24).
     ///
     /// [`policy`]: super::policy
     #[must_use]
@@ -474,9 +467,10 @@ impl AgentBuilder {
     /// pre-tool hook). Nesting, the allow-list and `define_subagent` are set
     /// with [`Self::with_max_subagent_depth`],
     /// [`Self::with_allowed_subagents`] and
-    /// [`Self::with_define_subagent_tool`]. A subagent's own tool calls
-    /// bypass this agent's gates, so with any gate set `spawn()` needs
-    /// [`Self::with_ungated_subagents`].
+    /// [`Self::with_define_subagent_tool`]. This agent's policies, pre-tool
+    /// hook, workspace containment and `run_command` sandbox hold for a
+    /// subagent's calls too (since harness 0.1.24; earlier ones skipped all
+    /// but the sandbox).
     ///
     /// Custom tools listed on the subagent (by name) must also be
     /// registered on this builder (`add_tool` / `add_tool_service`);
@@ -485,50 +479,6 @@ impl AgentBuilder {
     #[must_use]
     pub fn add_subagent(mut self, subagent: Subagent) -> Self {
         self.subagents.push(subagent);
-        self
-    }
-
-    /// Lets `spawn()` start an agent whose subagents bypass its gates.
-    /// **Off by default.**
-    ///
-    /// On harness 0.1.23 a subagent's own tool calls reach neither the
-    /// pre-tool hook and this client's policies nor the harness's policy
-    /// evaluator (probed with a deny rule), and workspace containment does
-    /// not confine them. [`policy::auto`](super::policy::auto) runs in that
-    /// evaluator, so it is treated as bypassed too, though it was not
-    /// probed on its own. The agent's `run_command` sandbox is its own: a
-    /// subagent's commands are sent with the subagent's capabilities. Only
-    /// the subagent's [capabilities](Subagent::with_capabilities) limit
-    /// it. That holds for the harness's built-in `research` subagent too,
-    /// which `invoke_subagent` offers whether or not you add a subagent.
-    ///
-    /// So while any of those gates is set (the sandbox only with
-    /// `run_command` enabled), `spawn()` refuses an agent that
-    /// enables [`BuiltinTool::InvokeSubagent`](super::BuiltinTool::InvokeSubagent)
-    /// or [`Self::with_define_subagent_tool`], with an
-    /// [`AntigravityError::Config`] naming the gates, unless this is
-    /// `true`. A policy set that only allows (such as
-    /// [`policy::allow_all`](super::policy::allow_all)) is not a gate: it
-    /// refuses nothing. Opt in once every subagent has only the builtins
-    /// it may use unchecked:
-    ///
-    /// ```rust,no_run
-    /// use genai_rs::antigravity::{AntigravityAgent, BuiltinTool, Capabilities, Subagent, policy};
-    ///
-    /// let builder = AntigravityAgent::builder()
-    ///     .add_workspace("/repo")                         // containment: a gate
-    ///     .add_policy(policy::deny("run_command"))        // a gate
-    ///     .with_capabilities(Capabilities::read_only().enable(BuiltinTool::InvokeSubagent))
-    ///     .add_subagent(Subagent::new("reader").with_description("Reads files."))
-    ///     // The subagents may read files outside /repo; accept that.
-    ///     .with_ungated_subagents(true)
-    ///     // ...
-    ///     ;
-    /// # let _ = builder;
-    /// ```
-    #[must_use]
-    pub fn with_ungated_subagents(mut self, allow: bool) -> Self {
-        self.ungated_subagents = allow;
         self
     }
 
@@ -541,10 +491,9 @@ impl AgentBuilder {
     /// - [`AntigravityError::Config`] when the configuration cannot work or
     ///   would be unsafe, before anything starts: write-capable built-ins
     ///   or MCP servers enabled without any policy or pre-tool hook (safety
-    ///   parity with the reference SDK), subagents enabled alongside a gate
-    ///   they bypass without [`Self::with_ungated_subagents`], a model or a
-    ///   Gemini base URL configured without a non-blank API key, and the
-    ///   other checks the setters name.
+    ///   parity with the reference SDK), a model or a Gemini base URL
+    ///   configured without a non-blank API key, and the other checks the
+    ///   setters name.
     /// - [`AntigravityError::HarnessNotFound`] when discovery fails, or
     ///   when the path [`Self::with_harness_path`] or
     ///   `ANTIGRAVITY_HARNESS_PATH` names is not a file.

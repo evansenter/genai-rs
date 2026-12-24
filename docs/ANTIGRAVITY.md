@@ -27,7 +27,7 @@ genai-rs = { version = "0.16", features = ["antigravity"] }
 Install the harness binary (it ships inside the platform-specific wheel):
 
 ```bash
-pip install google-antigravity==0.1.23
+pip install google-antigravity==0.1.24
 ```
 
 ### Version pinning
@@ -35,10 +35,12 @@ pip install google-antigravity==0.1.23
 The harness wire protocol is internal to Google's SDK and changes across
 0.1.x releases. Each genai-rs release is verified against exactly one wheel
 version, exposed as `antigravity::SUPPORTED_HARNESS_VERSION` (currently
-`0.1.23`) — pin that version. **This build drives 0.1.23 only**: it writes
-0.1.23's `runWorkflow` toggle, which 0.1.18 rejects at init (`unknown field
-"runWorkflow"`, surfaced as `InitFailed`), and older harnesses fail as in
-the second worked example below.
+`0.1.24`) — pin that version. 0.1.23 takes everything this build sends but
+**does not hold a subagent's tool calls to your policies, hooks and
+workspace containment** (see [Subagents](#subagents)). 0.1.18 rejects the `runWorkflow` toggle this
+build writes at init (`unknown field "runWorkflow"`, surfaced as
+`InitFailed`), and older harnesses fail as in the second worked example
+below.
 
 **Unknown-value preservation is not the same as forward compatibility.**
 Unrecognized events, fields, and enum values are preserved in `Unknown`
@@ -67,7 +69,7 @@ the plain-string `userInput` arm and renamed the multi-part
 stderr (`failed to unmarshal InputEvent`) and nowhere else — so every turn
 failed to start and ran to its timeout. An outbound shape cannot be
 aliased: the harness accepts exactly one, which is why a build drives a
-single revision (0.1.23 today). The drift guard now checks field *types* as well as names,
+single revision (0.1.24 today). The drift guard now checks field *types* as well as names,
 since `userInput` kept its name while changing shape.
 
 **The version is checked at spawn.** The binary carries no version of its
@@ -267,8 +269,7 @@ agent. The harness enforces containment only when the client sends a policy
 config; before `with_workspace_containment` (on by default), this crate
 didn't, and an agent could read any file the process could. Turn it off
 only to reach outside the workspaces, behind a pre-tool hook or policy.
-Containment does not reach a subagent's tool calls on 0.1.23 (see
-[Subagents](#subagents)).
+It confines a subagent's tool calls too (see [Subagents](#subagents)).
 
 The harness's own prompt lists the workspaces ("Active Workspaces",
 verified on 0.1.23 for agents and subagents). [Custom
@@ -364,8 +365,8 @@ needs `Interactive`.
 Policies are declarative allow/deny/ask rules over tool names, with
 optional conditions on the arguments. They are evaluated **in Rust**, in the
 harness's pre-tool callback, which gates the agent's tool calls — builtin,
-custom, MCP, `invoke_subagent` — before they run (D-022). A subagent's own
-calls bypass it on 0.1.23 (see [Subagents](#subagents)):
+custom, MCP, `invoke_subagent` — and its subagents' before they run (D-022;
+see [Subagents](#subagents)):
 
 ```rust,no_run
 use genai_rs::antigravity::{AntigravityAgent, policy};
@@ -466,10 +467,10 @@ ignores it.
 
 ### What a hook is handed
 
-Since harness 0.1.18 every tool call the agent itself makes — builtin,
+Since harness 0.1.18 every tool call the agent makes — builtin,
 custom, MCP, `invoke_subagent` — is gated by the harness's **pre-tool hook
 callback**; no observed flow pauses for a tool confirmation any more. (A
-subagent's own calls are not gated; see [Subagents](#subagents).) `ToolInvocation.args` on that path is
+subagent's calls are gated the same way since 0.1.24.) `ToolInvocation.args` on that path is
 what the *model* passed, under the harness's own tool-schema names, which
 are **not** the `ToolAction::args()` spellings (those are the step's action
 record, `filePath`, `commandLine`, ...):
@@ -567,7 +568,7 @@ up for a question to reach you:
    (autonomous) prompt tells the model nobody will answer, so it asks in
    prose instead of calling the tool; `spawn()` warns about this
    combination.
-3. **Policy allows `ask_question`.** On the pinned harness (0.1.23, as on
+3. **Policy allows `ask_question`.** On the pinned harness (0.1.24, as on
    0.1.18) the call goes through the policies and the pre-tool hook like
    any other tool *before* the question is posed, so `deny_all()` alone
    blocks every question. (On 0.1.10 question requests bypassed the policy
@@ -784,41 +785,16 @@ let builder = AntigravityAgent::builder()
 
 Rules (matching the reference SDK):
 
-- **A subagent's own tool calls are not gated.** On harness 0.1.23 they
-  reach neither the pre-tool callback (so no policy or `on_pre_tool` hook
-  sees them) nor the harness's own policy evaluator, and workspace
-  containment does not confine them: a read-only subagent can read any
-  file the process can (pinned by a scripted test; the probe is recorded in
-  `docs/ANTIGRAVITY_BRIDGE_DESIGN.md`). The agent's `run_command` sandbox
-  is its own; a subagent's commands are sent with the subagent's
-  capabilities. Only the subagent's capabilities limit it, so give a
-  subagent only the builtins it may use unchecked. Enabling `invoke_subagent` also offers the
-  harness's built-in `research` subagent, even with no subagent added.
-- **`spawn()` refuses subagents beside a gate they bypass** (#520), unless
-  you opt in with `with_ungated_subagents(true)`. The gates are a pre-tool
-  hook, a deny, confirm or `ask_user` policy, `policy::auto()`, workspace
-  containment (on by default with a workspace) and the `run_command`
-  sandbox while `run_command` is enabled; the refusal is an
-  `AntigravityError::Config` naming the ones set. It applies when
-  `invoke_subagent` or `with_define_subagent_tool(true)` is on. Policies
-  that only allow, like `allow_all()` above, refuse nothing and are not a
-  gate:
-
-  ```rust,no_run
-  use genai_rs::antigravity::{AntigravityAgent, BuiltinTool, Capabilities, Subagent, policy};
-
-  let builder = AntigravityAgent::builder()
-      .add_workspace("/repo")                             // containment: a gate
-      .add_policy(policy::deny_all())                     // a gate
-      .add_policy(policy::allow("view_file"))
-      .add_policy(policy::allow("invoke_subagent"))
-      .with_capabilities(Capabilities::read_only().enable(BuiltinTool::InvokeSubagent))
-      .add_subagent(Subagent::new("reader").with_description("Reads files."))
-      .with_ungated_subagents(true) // the subagents may read outside /repo
-      // ...
-      ;
-  # let _ = builder;
-  ```
+- **The agent's gates hold for its subagents' tool calls**: your policies,
+  the `on_pre_tool` hook, `policy::auto()`, workspace containment, and the
+  agent's `run_command` sandbox (set in a subagent's own capabilities,
+  `with_sandbox` does nothing). So a deny-by-default policy set must also
+  allow the tools your subagents use. Scripted tests pin each gate; the
+  probes are recorded in `docs/ANTIGRAVITY_BRIDGE_DESIGN.md`. **Harnesses
+  before 0.1.24 skipped all but the sandbox**, and `spawn()` only warns
+  about a version mismatch, so run the pinned version. Enabling
+  `invoke_subagent` also offers the harness's built-in `research` subagent,
+  even with no subagent added.
 - **Custom tools are referenced by name** and must also be registered on the
   parent agent (`add_tool` / `add_tool_service`) — subagent custom-tool
   calls dispatch through the parent's registry. `spawn()` validates the
@@ -844,7 +820,7 @@ Rules (matching the reference SDK):
   to keep a subagent from ever being mistaken for the turn's own
   trajectory). `ToolAction::subagent_name()` exposes the invoked subagent's
   name **if the harness reports it** — harnesses 0.1.5 through the pinned
-  0.1.23 emit an empty `invokeSubagent` action (verified via `LOUD_WIRE`
+  0.1.24 emit an empty `invokeSubagent` action (verified via `LOUD_WIRE`
   and the live `test_antigravity_subagent_is_actually_invoked`), so it is
   `None`; the name is visible only in the pre-tool hook's arguments
   (`Subagents[].TypeName`).
@@ -852,7 +828,7 @@ Rules (matching the reference SDK):
   `manage_subagents` and `send_message`. The harness would also offer
   `define_subagent`, with which the model writes subagents of its own at
   runtime; it is **off** unless you call `with_define_subagent_tool(true)`
-  (D-023). Harness 0.1.23 offers it only beside `invoke_subagent`: the
+  (D-023). The harness offers it only beside `invoke_subagent`: the
   setter alone adds no tool.
 
 ## Streaming
@@ -931,7 +907,7 @@ cancel.cancel().await?;   // the in-flight turn ends early, keeping partial outp
 ```
 
 **What a cancelled turn returns**: every harness from 0.1.10 through the
-pinned 0.1.23 answers a halt by taking the trajectory to `STATE_FULLY_IDLE`
+pinned 0.1.24 answers a halt by taking the trajectory to `STATE_FULLY_IDLE`
 — the same terminal state as a natural completion, not `STATE_CANCELLED`. The turn therefore resolves *normally*
 with whatever partial output it had produced, rather than failing with
 `AntigravityError::Turn`. Treat `cancel()` as "stop early and keep what you
@@ -1128,8 +1104,9 @@ let builder = AntigravityAgent::builder()
   runs.
 - **Compaction** costs a model call that writes the summary
   (`on_compaction` sees it). The threshold must leave room for the
-  harness's own prompt and tools (about 2,700 tokens on 0.1.23 with the
-  read-only tools), or the turn fails.
+  harness's own prompt and tools (about 5,700 tokens with the read-only
+  tools), or the turn after the compaction fails. The harness compares it
+  with the prompt tokens the model reports.
 - **Inline skills** and `add_skills_path` cannot be combined: the harness
   takes skills from one source or the other.
 - **`run_command`**: `RunCommandOptions::with_timeout` kills a command
@@ -1522,15 +1499,9 @@ The ones a user is likeliest to look for:
   single-worker runtime**: the turn deadline abandons a blocked synchronous
   tool only on a multi-thread runtime with two or more workers (see the turn
   deadline under [Streaming](#streaming)).
-- **Subagents are not gated**: on 0.1.23 a subagent's own tool calls skip
-  policies, the pre-tool hook and workspace containment, so `spawn()`
-  refuses subagents beside those gates without `with_ungated_subagents(true)`
-  (see [Subagents](#subagents)).
-- **Only the bespoke `localharness` protocol**: the harness's
-  Interactions-mode transport (`use_interactions_api`) is not used. On
-  0.1.23 it rejects every `interaction.create` that carries an agent config,
-  the Python SDK's own included (see the #494 decision in
-  `docs/ANTIGRAVITY_BRIDGE_DESIGN.md`).
+- **Only the bespoke `localharness` protocol**: 0.1.24 removed the
+  harness's Interactions-mode transport, which never ran a turn (see the
+  #494 decision in `docs/ANTIGRAVITY_BRIDGE_DESIGN.md`).
 - **Trigger turns are surfaced on request**: `next_trigger_turn` drives
   them; nothing reads them in the background, so call it between user
   turns, and a trigger turn nobody consumes is halted by the next `chat`.

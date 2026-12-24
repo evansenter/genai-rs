@@ -113,7 +113,7 @@ pub(super) enum SessionEnd {
 ///
 /// # What a cancelled turn returns
 ///
-/// Every harness from 0.1.10 through the pinned 0.1.23 answers a halt by
+/// Every harness from 0.1.10 through the pinned 0.1.24 answers a halt by
 /// taking the trajectory to
 /// `STATE_FULLY_IDLE` — the same terminal state as a natural completion,
 /// not `STATE_CANCELLED`. So the in-flight `chat`/stream **resolves

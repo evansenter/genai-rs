@@ -187,7 +187,10 @@ from here rather than repeated.
   `"xhigh"` (`400 Thinking level XHIGH is not supported for this model.`)
   and `gemini-4-hydrogen` took it, while the Python harness SDK's own
   spelling, `"extra_high"` (`ThinkingLevel.EXTRA_HIGH`), is a different
-  level there: both models took it, `DEFAULT_MODEL` included. An unknown
+  level there: both models took it, `DEFAULT_MODEL` included. On 2026-12-24
+  `gemini-3.8-flash` still took `"extra_high"` and refused `"xhigh"` and
+  `"XHIGH"`, which harness 0.1.24 rewrites `"extra_high"` to;
+  `gemini-helium` took all three. An unknown
   level is `400 Invalid value at
   'generation_config.thinking_config.thinking_level'`.
 - **New model ids in google-genai 3.3.0** (`gemini-4-carbon`,

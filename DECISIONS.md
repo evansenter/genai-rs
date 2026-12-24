@@ -4339,3 +4339,25 @@ moves the last key into the gap. A map is
 dependency of `serde_json`; it was already in the tree.
 `schemas_keep_the_callers_key_order` and
 `test_parameters_keep_signature_order` fail if the feature goes.
+
+## D-078 — `spawn()` no longer refuses subagents beside a gate (2026-12-24)
+
+**Context.** #593, closing D-042. That decision refused subagents beside any
+gate because harness 0.1.23 held none of a subagent's calls to them, and
+said the refusal and `with_ungated_subagents` could go once a release did.
+0.1.24 does. Probed one gate at a time (the table is in
+`docs/ANTIGRAVITY_BRIDGE_DESIGN.md`): policies, the pre-tool hook, the auto
+policy and workspace containment now hold for a subagent, and the agent's
+`run_command` sandbox always did.
+
+**Decision.** The refusal and the setter are removed. The one scripted test
+that set every gate together is now one check per gate, each with a control
+that the ungated call goes through: with several set, one that holds hides
+one that does not.
+
+**Consequences.** Breaking (D-007): `with_ungated_subagents` is gone. On a
+0.1.23 harness, which `spawn()` warns about but starts, subagents run
+ungated with no refusal, so the CHANGELOG and the version-pinning section
+say to upgrade the wheel. If one of the gate tests in
+`tests/antigravity_scripted/subagents.rs` fails on a later release, the
+refusal comes back for that gate.
