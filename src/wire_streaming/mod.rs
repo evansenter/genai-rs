@@ -491,7 +491,7 @@ impl<'de> Deserialize<'de> for InteractionStreamEvent {
             object: &mut serde_json::Map<String, serde_json::Value>,
             key: &str,
         ) -> Result<Option<T>, E> {
-            match object.remove(key) {
+            match object.shift_remove(key) {
                 None | Some(serde_json::Value::Null) => Ok(None),
                 Some(value) => serde_json::from_value(value).map(Some).map_err(E::custom),
             }
@@ -627,6 +627,18 @@ mod tests {
             "AutoFunctionStreamEvent is {} bytes",
             size_of::<crate::AutoFunctionStreamEvent>()
         );
+    }
+
+    /// Taking the modeled keys out leaves the others in the order they came
+    /// (D-076): `Map::remove` would move the last key into each gap.
+    #[test]
+    fn an_events_extra_keeps_the_wire_order() {
+        let event: InteractionStreamEvent = serde_json::from_str(
+            r#"{"event_type":"step.stop","zeta":1,"index":0,"alpha":2,"mid":3,"beta":4}"#,
+        )
+        .unwrap();
+        let keys: Vec<_> = event.extra.keys().collect();
+        assert_eq!(keys, ["zeta", "alpha", "mid", "beta"]);
     }
 
     #[test]
