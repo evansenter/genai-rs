@@ -86,7 +86,8 @@ bytes = "1.11"
 syn = { version = "2.0", features = ["full", "parsing"] }
 quote = "1.0"
 proc-macro2 = "1.0"
-chrono = { version = "0.4", features = ["serde"] }
+# Instants only: no feature that bundles or reads time zone data.
+jiff = { version = "1.1", default-features = false, features = ["std", "serde"] }
 
 [package]
 name = "genai-rs"
@@ -156,7 +157,7 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 inventory = { workspace = true }
 bytes = { workspace = true }
-chrono = { workspace = true }
+jiff = { workspace = true }
 base64 = "0.22"
 tokio-util = { version = "0.7", features = ["io"] }
 colored = { version = "3", optional = true }
@@ -179,7 +180,7 @@ tempfile = "3.15"
 bytes = { workspace = true }
 futures-util = { workspace = true }
 proptest = "1.11"
-chrono = { workspace = true }
+jiff = { workspace = true }
 regex = "1"
 backon = "1.6"
 # tests/credentials_tests.rs compares SHA-256 digests of credential values.

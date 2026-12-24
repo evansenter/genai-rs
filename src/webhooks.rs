@@ -30,7 +30,7 @@ use crate::errors::GenaiError;
 use crate::paging;
 use crate::redact;
 use crate::wire_enum::wire_enum;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 wire_enum! {
@@ -92,7 +92,7 @@ pub struct SigningSecret {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "crate::serde_util::deserialize_lenient_timestamp::<_, crate::serde_util::ForSigningSecret>"
     )]
-    pub expire_time: Option<DateTime<Utc>>,
+    pub expire_time: Option<Timestamp>,
     /// Fields the crate does not model yet, kept so a round trip preserves
     /// them. `Debug` prints only their keys: this is a secret-bearing type,
     /// so an unmodeled field here is the likeliest to be sensitive, and
@@ -168,7 +168,7 @@ pub struct Webhook {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "crate::serde_util::deserialize_lenient_timestamp::<_, crate::serde_util::ForWebhook>"
     )]
-    pub create_time: Option<DateTime<Utc>>,
+    pub create_time: Option<Timestamp>,
     /// Output only. When the webhook was last updated. A malformed timestamp
     /// degrades to `None` rather than dropping the webhook from a listed
     /// page (see `serde_util::deserialize_lenient_timestamp`).
@@ -177,7 +177,7 @@ pub struct Webhook {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "crate::serde_util::deserialize_lenient_timestamp::<_, crate::serde_util::ForWebhook>"
     )]
-    pub update_time: Option<DateTime<Utc>>,
+    pub update_time: Option<Timestamp>,
     /// Fields the API returned that this struct does not model, preserved
     /// for roundtrip (Evergreen).
     ///

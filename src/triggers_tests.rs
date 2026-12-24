@@ -450,7 +450,7 @@ fn live_trigger_body_round_trips_in_wire_form() {
         trigger.interaction.as_ref().unwrap().extra["object"],
         "interaction"
     );
-    // Timestamps re-serialize via chrono, which trims nothing but may
+    // Timestamps re-serialize via jiff, which trims nothing but may
     // differ in fractional-second rendering; compare them parsed.
     for key in [
         "create_time",
@@ -463,7 +463,7 @@ fn live_trigger_body_round_trips_in_wire_form() {
         let parse = |v: &serde_json::Value| {
             v.as_str()
                 .unwrap()
-                .parse::<DateTime<Utc>>()
+                .parse::<Timestamp>()
                 .unwrap_or_else(|e| panic!("{key}: {e}"))
         };
         assert_eq!(parse(&wire[key]), parse(&back[key]), "{key}");

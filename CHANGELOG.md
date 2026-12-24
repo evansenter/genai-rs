@@ -20,6 +20,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking: timestamps are `jiff::Timestamp`**, no longer
+  `chrono::DateTime<Utc>`, in every response and resource that has one
+  (`InteractionResponse::created`, `FileMetadata::expiration_time`, ...).
+  `chrono` is unmaintained (RUSTSEC-2026-0543). Migration: depend on
+  `jiff = "1"` in place of `chrono`, and replace `t.to_rfc3339()` with
+  `t.to_string()`, `t.timestamp()` with `t.as_second()`, `Utc::now()` with
+  `Timestamp::now()` and `(a - b).num_seconds()` with
+  `a.duration_since(b).as_secs()`. To keep `chrono` in your own code,
+  convert with `chrono::DateTime::from_timestamp(t.as_second(),
+  t.subsec_nanosecond() as u32)`, for times since 1970. A timestamp
+  serializes with the shortest fraction: `10.5Z`, where it was `10.500Z`
+  (#594, D-079).
 - **`CONTINUATION_MODEL` is `gemini-4-carbon`**, no longer
   `gemini-4-argon`. The API now reports `gemini-4-carbon` as the model of a
   `gemini-4-argon` response and refuses to continue the decode under that

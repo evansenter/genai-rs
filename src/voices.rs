@@ -32,7 +32,7 @@ use crate::redact;
 use crate::response::UsageMetadata;
 use crate::serde_util::{ResourceName, deserialize_lenient_timestamp};
 use crate::wire_enum::wire_enum;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 mod create;
@@ -213,7 +213,7 @@ pub struct Voice {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "deserialize_lenient_timestamp::<_, ForVoice>"
     )]
-    pub expire_time: Option<DateTime<Utc>>,
+    pub expire_time: Option<Timestamp>,
     /// Sample audio for the voice.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sample_audio: Option<VoiceAudio>,

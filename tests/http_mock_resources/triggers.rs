@@ -297,7 +297,7 @@ async fn trigger_run_returns_the_ended_runs_execution() {
         Some("c71d9ecbbfd200336ff8a61f411cae6b")
     );
     let (start, end) = (completed.start_time.unwrap(), completed.end_time.unwrap());
-    assert_eq!((end - start).num_milliseconds(), 12_854);
+    assert_eq!(end.duration_since(start).as_millis(), 12_854);
     assert!(completed.scheduled_time.is_none() && completed.error.is_none());
     assert!(completed.extra.is_empty(), "{:?}", completed.extra);
 

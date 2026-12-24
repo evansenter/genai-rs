@@ -141,18 +141,12 @@ fn parse_retry_after(value: &str) -> Option<std::time::Duration> {
         return Some(std::time::Duration::from_secs(seconds));
     }
 
-    // RFC 2822 requires a numeric offset, so convert "GMT" → "+0000".
-    let normalized = value.replace(" GMT", " +0000");
-    if let Ok(date) = chrono::DateTime::parse_from_rfc2822(&normalized) {
-        let now = chrono::Utc::now();
-        let target = date.with_timezone(&chrono::Utc);
-        if target > now {
-            return (target - now).to_std().ok();
-        }
-        return Some(std::time::Duration::ZERO);
-    }
-
-    None
+    let date = jiff::fmt::rfc2822::DateTimeParser::new()
+        .parse_timestamp(value)
+        .ok()?;
+    let remaining = date.duration_since(jiff::Timestamp::now());
+    // A negative duration, a date already past, does not convert.
+    Some(remaining.try_into().unwrap_or(std::time::Duration::ZERO))
 }
 
 /// Formats a JSON parse error with a preview of the raw JSON.
