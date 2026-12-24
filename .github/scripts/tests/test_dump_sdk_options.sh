@@ -74,7 +74,7 @@ check_passed "base: dumps cleanly"
 check "base: a field key" "AgentConfig.option" "$out"
 check "base: a method key" "Conversation.method" "$out"
 check "base: an enum key" "ThinkingLevel.MEMBER" "$out"
-check "base: a bare class key" "InteractionsAgentConfig" "$out"
+check "base: a bare class key" "SubagentNoneSkillsConfig" "$out"
 check "base: a module function key" "types.function" "$out"
 check "base: a hook decorator key" "hooks.on_event" "$out"
 

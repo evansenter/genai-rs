@@ -20,6 +20,9 @@ use super::http_stub::{Recorded, Reply, Stub};
 pub enum ModelTurn {
     /// The model answers with text.
     Text(String),
+    /// The model answers with text, and reports a prompt of this many tokens
+    /// (the other turns report 1).
+    TextAfterPrompt { text: String, prompt_tokens: u32 },
     /// The model calls a function (a builtin like `view_file`, or a custom
     /// or MCP tool) with these arguments.
     Call { name: String, args: Value },
@@ -32,6 +35,13 @@ pub enum ModelTurn {
 impl ModelTurn {
     pub fn text(text: impl Into<String>) -> Self {
         Self::Text(text.into())
+    }
+
+    pub fn text_after_prompt(text: impl Into<String>, prompt_tokens: u32) -> Self {
+        Self::TextAfterPrompt {
+            text: text.into(),
+            prompt_tokens,
+        }
     }
 
     pub fn call(name: impl Into<String>, args: Value) -> Self {
@@ -54,9 +64,13 @@ impl ModelTurn {
 
     fn reply(&self) -> Reply {
         match self {
-            Self::Text(text) => sse_reply(json!([{"text": text}])),
+            Self::Text(text) => sse_reply(json!([{"text": text}]), 1),
+            Self::TextAfterPrompt {
+                text,
+                prompt_tokens,
+            } => sse_reply(json!([{"text": text}]), *prompt_tokens),
             Self::Call { name, args } => {
-                sse_reply(json!([{"functionCall": {"name": name, "args": args}}]))
+                sse_reply(json!([{"functionCall": {"name": name, "args": args}}]), 1)
             }
             Self::Error { status, message } => Reply::json(
                 *status,
@@ -67,15 +81,20 @@ impl ModelTurn {
     }
 }
 
-/// One `streamGenerateContent` SSE event carrying `parts`, then EOF.
-fn sse_reply(parts: Value) -> Reply {
+/// One `streamGenerateContent` SSE event carrying `parts` and a usage of
+/// `prompt_tokens`, then EOF.
+fn sse_reply(parts: Value, prompt_tokens: u32) -> Reply {
     let chunk = json!({
         "candidates": [{
             "content": {"role": "model", "parts": parts},
             "finishReason": "STOP",
             "index": 0
         }],
-        "usageMetadata": {"promptTokenCount": 1, "candidatesTokenCount": 1, "totalTokenCount": 2},
+        "usageMetadata": {
+            "promptTokenCount": prompt_tokens,
+            "candidatesTokenCount": 1,
+            "totalTokenCount": prompt_tokens + 1
+        },
         "modelVersion": "scripted"
     });
     Reply {

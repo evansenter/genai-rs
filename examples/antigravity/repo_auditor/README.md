@@ -38,19 +38,13 @@ The pre-tool hook fires *after* the policy allow — defense in depth: the
 agent is told to inventory dotfiles, tries to open `fixture/.env`, and gets
 denied by Rust code.
 
-These layers gate the **parent agent's** calls. On harness 0.1.23 a
-subagent's own tool calls reach neither the policies nor the hook, and
-workspace containment does not confine them: in the run below the
-`file_auditor` subagent read `fixture/.env` right after the parent was
-denied it. The subagent's read-only capabilities are its only bound, which
-is why the agent opts in with `with_ungated_subagents(true)`: without it,
-`spawn()` refuses subagents beside these gates (see Subagents in
-`docs/ANTIGRAVITY.md`).
+These layers, and workspace containment, gate the `file_auditor` subagent's
+calls as well as the parent's (see Subagents in `docs/ANTIGRAVITY.md`).
 
 ## Running
 
 ```bash
-pip install google-antigravity==0.1.23   # ships the localharness binary
+pip install google-antigravity==0.1.24   # ships the localharness binary
 # ...or point at an existing binary:
 export ANTIGRAVITY_HARNESS_PATH=/path/to/localharness
 
@@ -66,7 +60,7 @@ LOUD_WIRE=1 cargo run --example repo_auditor --features antigravity
 
 ## Sample output
 
-Trimmed from a real run against harness 0.1.23 (paths and the report's
+Trimmed from a real run against harness 0.1.24 (paths and the report's
 longer lines are cut):
 
 ```text
@@ -86,13 +80,15 @@ Harness up. conversation_id=Some("...")
 [list_directory] file:///.../fixture/app
 [tool] list_directory -> {...}
 [invoke_subagent] delegated (subagent runs its own trajectory)
-[tool] invoke_subagent -> Delegate review to file_auditor
-[list_directory] file:///.../fixture
-[find_file] query="*"
-[view_file] file:///.../fixture/.env
-[view_file] file:///.../fixture/README.md
+[tool] invoke_subagent -> Invoke file auditor
+[find_file] query=""
+[tool] find_file -> {"directory_path":"file:///.../fixture","query":"","output":"..."}
 [view_file] file:///.../fixture/app/database.py
+[tool] view_file -> View database.py
 [view_file] file:///.../fixture/app/backup.py
+[tool] view_file -> View backup.py
+[view_file] file:///.../fixture/README.md
+[tool] view_file -> View README.md
 [tool] classify_severity -> {"category":"sql_injection","severity":"critical"}
 [custom tool dispatched] classify_severity
 [tool] classify_severity -> {"category":"hardcoded_credentials","severity":"high"}
@@ -105,18 +101,20 @@ Harness up. conversation_id=Some("...")
 Repo summary: The notes-app repository is a lightweight Python application providing
 note storage and user lookup backed by SQLite, along with backup and restore utilities ...
 
-Findings (3):
+Findings (4):
   1. [CRITICAL] app/database.py — SQL Injection in User Lookup Query
      category: sql_injection | fix: Use parameterized queries ...
   2. [HIGH] app/database.py — Hardcoded Database Password in Source Code
      category: hardcoded_credentials | fix: Remove hardcoded credentials from source code ...
   3. [CRITICAL] app/backup.py — Command Injection in Backup and Restore Functions
      category: command_injection | fix: Avoid invoking shell commands with concatenated ...
+  4. [HIGH] .env — Committed Secret Environment File
+     category: hardcoded_credentials | fix: Remove the .env file from version control ...
 
 Overall risk: CRITICAL
 Severity cross-check: all findings match the classifier table.
 
-Usage: prompt=Some(125240) total=Some(134775)
+Usage: prompt=Some(228166) total=Some(254763)
 ```
 
 Notes from real runs:
@@ -136,7 +134,7 @@ Notes from real runs:
   sees the reason.
 - It is expensive: on 0.1.18 a run costs a few hundred thousand prompt
   tokens (the subagent re-reads the fixture and polls subagent status),
-  against roughly ten thousand on 0.1.10; the 0.1.23 run above used 125K.
+  against roughly ten thousand on 0.1.10; the 0.1.24 run above used 228K.
 
 ## Files
 
@@ -155,5 +153,5 @@ Notes from real runs:
   can be verified mechanically
 - Bound turns with `with_turn_timeout`; use `with_save_dir` +
   `conversation_id()` to resume long audits
-- Pin the harness wheel (`google-antigravity==0.1.23`, see
+- Pin the harness wheel (`google-antigravity==0.1.24`, see
   `antigravity::SUPPORTED_HARNESS_VERSION`)

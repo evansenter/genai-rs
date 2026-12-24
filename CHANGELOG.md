@@ -24,6 +24,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking: the Antigravity harness is 0.1.24**
+  (`google-antigravity==0.1.24`, `SUPPORTED_HARNESS_VERSION`), and it holds
+  a subagent's tool calls to the agent's gates: your policies, the
+  `on_pre_tool` hook, `policy::auto()` and workspace containment, all of
+  which 0.1.23 skipped. So `spawn()` no longer refuses subagents beside
+  those gates, and `with_ungated_subagents` is gone. Migration: install
+  `google-antigravity==0.1.24` (on an older wheel `spawn()` still refuses
+  subagents beside those gates, with no opt-out), drop
+  `.with_ungated_subagents(..)`, and in a deny-by-default policy set allow
+  the tools your subagents use (#593, D-078).
+- `with_compaction_threshold` is compared with the prompt tokens the model
+  reports, no longer with the harness's own estimate (#593).
 - **Breaking: `DEFAULT_MODEL` is `gemini-helium`** (was
   `gemini-3.8-flash`). It takes every `ThinkingLevel`, `Minimal` and
   `XHigh` included, and supports decoding continuation. Migration: to keep
@@ -37,6 +49,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Documentation
 
+- `RunCommandOptions::with_sandbox` holds for an agent's subagents too, and
+  does nothing when set in a subagent's own capabilities; the docs said the
+  reverse (#593).
+- `with_compaction_threshold` needs more than about 5,700 tokens with the
+  read-only tools, not 2,700: a lower one fails the turn after the
+  compaction (#593).
 - The API now refuses an environment source under `/etc` and running a
   paused trigger, both with a 400; the examples and rustdoc no longer show
   either. It leaves a safety setting's `method` out of a stored

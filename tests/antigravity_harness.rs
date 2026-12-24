@@ -1,7 +1,7 @@
 //! Integration tests against a real `localharness` binary.
 //!
 //! These tests need the binary from the `google-antigravity` wheel
-//! (`pip install google-antigravity==0.1.23`) discoverable via the standard
+//! (`pip install google-antigravity==0.1.24`) discoverable via the standard
 //! order (`ANTIGRAVITY_HARNESS_PATH`, python3 site-packages, `PATH`).
 //!
 //! The tests in the first section need no Gemini API key: the harness

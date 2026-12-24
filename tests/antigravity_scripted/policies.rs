@@ -222,6 +222,18 @@ async fn auto_policy_model(command: String, cwd: String) -> FakeGemini {
             }
             return ModelTurn::text("assessed");
         }
+        // With subagents, the root agent delegates the command.
+        if declared.contains(&"invoke_subagent") {
+            if body.contains("functionResponse") {
+                return ModelTurn::text("auto-done");
+            }
+            return ModelTurn::call(
+                "invoke_subagent",
+                json!({"Subagents": [{
+                    "TypeName": "cleaner", "Prompt": "clean", "Role": "Cleaner"
+                }]}),
+            );
+        }
         if declared.contains(&"run_command") {
             if body.contains("functionResponse") {
                 return ModelTurn::text("auto-done");
@@ -282,6 +294,33 @@ async fn test_scripted_auto_policy_asks_the_handler_about_a_flagged_call() {
             .any(|(name, _, decision)| name == "run_command" && decision.is_denied()),
         "{actions:?}"
     );
+    agent.shutdown().await.expect("shutdown");
+
+    // Refused for a subagent too (since harness 0.1.24): the parent's
+    // handler is asked about the command its subagent ran.
+    let fake = auto_policy_model(command.clone(), ws.to_string_lossy().into_owned()).await;
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&asked);
+    let mut agent = scripted_agent(&fake)
+        .with_capabilities(Capabilities::read_only().enable(BuiltinTool::InvokeSubagent))
+        .add_subagent(
+            genai_rs::antigravity::Subagent::new("cleaner")
+                .with_description("Cleans.")
+                .with_capabilities(Capabilities::read_only().enable(BuiltinTool::RunCommand)),
+        )
+        .add_policy(policy::allow_all())
+        .add_policy(policy::auto().with_handler(move |call, _| {
+            if call.name == "run_command" {
+                count.fetch_add(1, Ordering::SeqCst);
+            }
+            false
+        }))
+        .spawn()
+        .await
+        .expect("spawn");
+    agent.chat("clean up").await.expect("turn");
+    assert_eq!(asked.load(Ordering::SeqCst), 1, "the subagent's call");
+    assert!(doomed.exists(), "a subagent's refused command must not run");
     agent.shutdown().await.expect("shutdown");
 
     // Approved: the same command runs.

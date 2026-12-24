@@ -1335,9 +1335,9 @@ the macros' templates for `#[non_exhaustive]` and an `Unknown` variant.
 
 `genai_rs::antigravity::protocol` speaks the localharness proto-JSON
 protocol (see [ANTIGRAVITY.md](ANTIGRAVITY.md)). It was verified against the
-descriptor set and a live harness from the `google-antigravity` 0.1.23 wheel
-(the full harness suite, plus a descriptor diff against 0.1.18), and earlier
-against 0.1.18, 0.1.10 and 0.1.5.
+descriptor set and a live harness from the `google-antigravity` 0.1.24 wheel
+(the full harness suite, plus a descriptor diff against 0.1.23), and earlier
+against 0.1.23, 0.1.18, 0.1.10 and 0.1.5.
 
 - Field names are **camelCase**; enums are **SCREAMING_SNAKE_CASE** strings.
 - 64-bit integers (`seqNum`, token counts) arrive as JSON strings; both
@@ -1383,4 +1383,4 @@ one build that *reads* either revision. Preserving the old spelling as
 `Unknown` instead is what broke 0.1.5 → 0.1.10: only `Idle` ends a turn, so
 every turn ran to its timeout. (Outbound shapes can't be aliased: 0.1.18
 changed `userInput`, and 0.1.23 rejects nothing this build sends but 0.1.18
-rejects its `runWorkflow` toggle, so this build *drives* 0.1.23 only.)
+rejects its `runWorkflow` toggle, so this build *drives* 0.1.23 and later.)

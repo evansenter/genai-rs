@@ -106,7 +106,6 @@ async fn test_spawn_write_tools_allowed_with_policy() {
 #[tokio::test]
 async fn test_spawn_write_tools_allowed_with_pre_tool_hook() {
     let (_dir, path) = unexecutable_harness();
-    // Without subagents: a hook beside them needs with_ungated_subagents.
     let err = AntigravityAgent::builder()
         .with_harness_path(&path)
         .with_capabilities(Capabilities::all().disable(BuiltinTool::InvokeSubagent))
@@ -609,11 +608,72 @@ fn test_overlapping_mcp_server_names_are_found() {
 }
 
 // =============================================================================
-// Subagents beside the gates they bypass (#520, D-042)
+// Subagents beside the agent's gates (D-078)
 // =============================================================================
 
-/// An agent offering subagents, past the write-tool safety gate with a
-/// policy that refuses nothing.
+#[tokio::test]
+async fn test_spawn_allows_subagents_beside_every_gate() {
+    let (_dir, path) = unexecutable_harness();
+    let err = AntigravityAgent::builder()
+        .with_harness_path(&path)
+        .with_capabilities(
+            Capabilities::read_only()
+                .enable(BuiltinTool::InvokeSubagent)
+                .enable(BuiltinTool::RunCommand)
+                .with_run_command(crate::antigravity::RunCommandOptions::new().with_sandbox(true)),
+        )
+        .with_define_subagent_tool(true)
+        .add_workspace("/repo")
+        .add_policy(policy::deny("run_command"))
+        .add_policy(policy::auto())
+        .on_pre_tool(|_| PreToolDecision::Allow)
+        .spawn()
+        .await
+        .unwrap_err();
+    // Past validation: the spawn fails only at process launch.
+    assert!(
+        matches!(err, AntigravityError::HandshakeFailed { .. }),
+        "{err:?}"
+    );
+}
+
+/// [`harness_with_a_dead_port`] laid out as the `google-antigravity`
+/// `version` wheel installs it, so `spawn()` can tell its version.
+#[cfg(unix)]
+fn wheel_with_a_dead_port(version: &str) -> (tempfile::TempDir, PathBuf) {
+    let (dir, script) = harness_with_a_dead_port();
+    let bin = dir.path().join("google/antigravity/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let path = bin.join("localharness");
+    std::fs::rename(script, &path).unwrap();
+    let info = dir
+        .path()
+        .join(format!("google_antigravity-{version}.dist-info"));
+    std::fs::create_dir(&info).unwrap();
+    std::fs::write(
+        info.join("METADATA"),
+        format!("Name: google-antigravity\nVersion: {version}\n"),
+    )
+    .unwrap();
+    (dir, path)
+}
+
+/// Each gate 0.1.23 lets a subagent past, as the words the refusal names it
+/// by and a function that sets it.
+type Gate = (&'static str, fn(AgentBuilder) -> AgentBuilder);
+
+const GATES: [Gate; 4] = [
+    ("pre-tool hook", |b| {
+        b.on_pre_tool(|_| PreToolDecision::Allow)
+    }),
+    ("deny or confirm policy", |b| {
+        b.add_policy(policy::deny("run_command"))
+    }),
+    ("auto policy", |b| b.add_policy(policy::auto())),
+    ("workspace containment", |b| b.add_workspace("/repo")),
+];
+
+/// An agent offering subagents, with a policy that refuses nothing.
 fn subagent_agent(harness: &std::path::Path) -> AgentBuilder {
     AntigravityAgent::builder()
         .with_harness_path(harness)
@@ -621,162 +681,114 @@ fn subagent_agent(harness: &std::path::Path) -> AgentBuilder {
         .add_policy(policy::allow_all())
 }
 
-/// `run_command` options asking for the OS sandbox.
-fn sandbox() -> crate::antigravity::RunCommandOptions {
-    crate::antigravity::RunCommandOptions::new().with_sandbox(true)
-}
-
-/// A gate a subagent's own calls bypass, as the words the refusal names it
-/// by and a function that sets it on a builder.
-type Gate = (&'static str, fn(AgentBuilder) -> AgentBuilder);
-
-/// Each gate a subagent's own calls bypass.
-fn each_gate() -> Vec<Gate> {
-    vec![
-        ("pre-tool hook", |b| {
-            b.on_pre_tool(|_| PreToolDecision::Allow)
-        }),
-        ("deny or confirm policy", |b| {
-            b.add_policy(policy::deny("run_command"))
-        }),
-        ("deny or confirm policy", |b| {
-            b.add_policy(policy::confirm("run_command"))
-        }),
-        ("deny or confirm policy", |b| {
-            b.add_policy(policy::ask_user("run_command", |_, _| true))
-        }),
-        ("auto policy", |b| b.add_policy(policy::auto())),
-        ("workspace containment", |b| b.add_workspace("/repo")),
-        // Added to the builder's capabilities, so the subagent builtin
-        // stays as it was.
-        ("run_command sandbox", |b| {
-            let capabilities = b
-                .capabilities
-                .clone()
-                .enable(BuiltinTool::RunCommand)
-                .with_run_command(sandbox());
-            b.with_capabilities(capabilities)
-        }),
-    ]
-}
-
+#[cfg(unix)]
 #[tokio::test]
-async fn test_spawn_refuses_subagents_beside_each_gate_without_the_opt_in() {
-    let (_dir, path) = unexecutable_harness();
-    for (gate, apply) in each_gate() {
-        let err = apply(subagent_agent(&path)).spawn().await.unwrap_err();
-        let AntigravityError::Config(message) = &err else {
-            panic!("{gate}: expected a Config error, got {err:?}");
-        };
-        assert!(message.contains(gate), "{gate}: {message}");
-        assert!(message.contains("invoke_subagent"), "{gate}: {message}");
-        assert!(
-            message.contains("with_ungated_subagents(true)"),
-            "{gate}: {message}"
-        );
-    }
-}
-
-#[tokio::test]
-async fn test_spawn_allows_subagents_beside_each_gate_with_the_opt_in() {
-    let (_dir, path) = unexecutable_harness();
-    for (gate, apply) in each_gate() {
-        let err = apply(subagent_agent(&path))
-            .with_ungated_subagents(true)
-            .spawn()
-            .await
-            .unwrap_err();
-        // Past validation: the spawn fails only at process launch.
-        assert!(
-            matches!(err, AntigravityError::HandshakeFailed { .. }),
-            "{gate}: {err:?}"
-        );
-    }
-}
-
-#[tokio::test]
-async fn test_spawn_names_every_gate_subagents_would_bypass() {
-    let (_dir, path) = unexecutable_harness();
-    let err = each_gate()
-        .into_iter()
-        .fold(subagent_agent(&path), |builder, (_, apply)| apply(builder))
-        .with_define_subagent_tool(true)
-        .spawn()
-        .await
-        .unwrap_err();
-    let AntigravityError::Config(message) = &err else {
-        panic!("expected a Config error, got {err:?}");
+async fn test_spawn_refuses_subagents_beside_a_gate_on_a_harness_before_0_1_24() {
+    let (_dir, old) = wheel_with_a_dead_port("0.1.23");
+    let define_only: fn(&std::path::Path) -> AgentBuilder = |path| {
+        AntigravityAgent::builder()
+            .with_harness_path(path)
+            .with_define_subagent_tool(true)
     };
-    for (gate, _) in each_gate() {
-        assert!(message.contains(gate), "{gate}: {message}");
+    for agent in [subagent_agent, define_only] {
+        for (gate, apply) in GATES {
+            let err = apply(agent(&old)).spawn().await.unwrap_err();
+            let AntigravityError::Config(message) = &err else {
+                panic!("{gate}: expected a Config error, got {err:?}");
+            };
+            assert!(
+                message.contains(gate) && message.contains("0.1.23"),
+                "{gate}: {message}"
+            );
+        }
     }
-    assert!(
-        message.contains("invoke_subagent") && message.contains("define_subagent"),
-        "{message}"
-    );
 }
 
+#[cfg(unix)]
 #[tokio::test]
-async fn test_spawn_allows_subagents_without_a_gate() {
-    let (_dir, path) = unexecutable_harness();
-    // Policies that only allow refuse nothing, containment is off (no
-    // workspace, or opted out), and a sandbox on a run_command the agent
-    // does not have confines nothing: there is nothing for a subagent to
-    // bypass.
-    let ungated = [
-        subagent_agent(&path),
-        subagent_agent(&path).add_policy(policy::allow("view_file")),
-        subagent_agent(&path)
-            .add_workspace("/repo")
-            .with_workspace_containment(false),
-        subagent_agent(&path).with_capabilities(
-            Capabilities::read_only()
-                .enable(BuiltinTool::InvokeSubagent)
-                .with_run_command(sandbox()),
+async fn test_spawn_refuses_an_old_harness_only_for_subagents_beside_a_gate() {
+    let (_old_dir, old) = wheel_with_a_dead_port("0.1.23");
+    let (_new_dir, new) = wheel_with_a_dead_port("0.1.24");
+    let (_bare_dir, unknown) = harness_with_a_dead_port();
+    let every_gate = |builder| GATES.into_iter().fold(builder, |b, (_, apply)| apply(b));
+    let allowed = [
+        ("no gate", subagent_agent(&old)),
+        (
+            "no subagents",
+            every_gate(AntigravityAgent::builder().with_harness_path(&old)),
         ),
+        ("a harness that gates", every_gate(subagent_agent(&new))),
+        ("an unknown version", every_gate(subagent_agent(&unknown))),
     ];
-    for builder in ungated {
+    for (case, builder) in allowed {
+        // Past the check: the spawn fails only at the dead port.
         let err = builder.spawn().await.unwrap_err();
         assert!(
-            matches!(err, AntigravityError::HandshakeFailed { .. }),
-            "{err:?}"
+            matches!(err, AntigravityError::InitFailed { .. }),
+            "{case}: {err:?}"
         );
     }
 }
 
-#[tokio::test]
-async fn test_spawn_refuses_define_subagent_beside_a_gate() {
-    let (_dir, path) = unexecutable_harness();
-    // define_subagent counts on its own, even with invoke_subagent off.
-    let err = AntigravityAgent::builder()
-        .with_harness_path(&path)
-        .with_define_subagent_tool(true)
-        .on_pre_tool(|_| PreToolDecision::Allow)
-        .spawn()
-        .await
-        .unwrap_err();
-    let AntigravityError::Config(message) = &err else {
-        panic!("expected a Config error, got {err:?}");
+#[test]
+fn test_an_old_harness_is_refused_by_the_gates_it_skips() {
+    let refusal = |builder: AgentBuilder, version| {
+        builder
+            .refuse_subagents_an_old_harness_lets_loose(version)
+            .err()
+            .map(|e| e.to_string())
     };
-    assert!(message.contains("define_subagent"), "{message}");
-    assert!(!message.contains("invoke_subagent"), "{message}");
+    let path = std::path::Path::new("localharness");
+    let every_gate = || {
+        GATES
+            .into_iter()
+            .fold(subagent_agent(path), |b, (_, apply)| apply(b))
+    };
+    let message = refusal(every_gate(), Some("0.1.23")).expect("refused");
+    for (gate, _) in GATES {
+        assert!(message.contains(gate), "{gate}: {message}");
+    }
+    assert!(
+        message.contains(&format!(
+            "google-antigravity=={}",
+            crate::antigravity::SUPPORTED_HARNESS_VERSION
+        )),
+        "{message}"
+    );
+    assert_eq!(refusal(every_gate(), Some("0.1.24")), None);
+    assert_eq!(refusal(every_gate(), None), None);
+
+    // Neither is a gate 0.1.23 skips: an allow rule refuses nothing, and the
+    // agent's sandbox held for its subagents there too.
+    let allowed = subagent_agent(path)
+        .add_policy(policy::allow("view_file"))
+        .with_capabilities(
+            Capabilities::read_only()
+                .enable(BuiltinTool::InvokeSubagent)
+                .enable(BuiltinTool::RunCommand)
+                .with_run_command(crate::antigravity::RunCommandOptions::new().with_sandbox(true)),
+        );
+    assert!(allowed.sandboxes_commands());
+    assert_eq!(refusal(allowed, Some("0.1.23")), None);
 }
 
-#[tokio::test]
-async fn test_spawn_allows_gates_without_subagents() {
-    let (_dir, path) = unexecutable_harness();
-    // Every gate, no subagent tools: nothing is refused, opt-in or not.
-    let builder = each_gate().into_iter().fold(
-        AntigravityAgent::builder()
-            .with_harness_path(&path)
-            .with_capabilities(Capabilities::read_only()),
-        |b, (_, apply)| apply(b),
-    );
-    assert!(builder.sandboxes_commands() && builder.contains_workspaces());
-    assert!(!builder.capabilities.is_enabled(BuiltinTool::InvokeSubagent));
-    let err = builder.spawn().await.unwrap_err();
-    assert!(
-        matches!(err, AntigravityError::HandshakeFailed { .. }),
-        "{err:?}"
-    );
+#[test]
+fn test_only_a_release_known_to_be_older_lets_subagents_loose() {
+    use super::validate::lets_subagents_loose;
+    for old in ["0.1.23", "0.1.9", "0.0.99", "0.1.23.post1", "0.1.23rc1"] {
+        assert!(lets_subagents_loose(old), "{old}");
+    }
+    // A 0.1.24 pre-release counts as 0.1.24.
+    for other in [
+        "0.1.24",
+        "0.1.24rc1",
+        "0.1.100",
+        "0.2.0",
+        "1.0.0",
+        "0.1",
+        "0.1.x",
+        "",
+    ] {
+        assert!(!lets_subagents_loose(other), "{other}");
+    }
 }
