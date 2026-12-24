@@ -4315,6 +4315,31 @@ new string, with a secret in the tag redacted.
 kinds of tag, and a tag holding a secret, and the fuzz invariants
 (`src/fuzzing.rs`, `fuzz/README.md`) name both markers.
 
+## D-076 — `serde_json`'s `preserve_order` is on, so a schema keeps its key order (2026-12-24)
+
+**Context.** `serde_json` sorts an object's keys unless `preserve_order` is
+on, so every JSON Schema went out alphabetically, whatever the caller
+wrote. The order affects the model: with an optional property sorted ahead
+of a required one, it returned too few array items in a share of requests,
+with no error (`docs/INTERACTIONS_API_GAP.md`, "Models").
+
+**Decision.** The workspace's `serde_json` dependency turns
+`preserve_order` on, for `genai-rs` and `genai-rs-macros` both. An ordered
+schema type of our own would have left the feature off, but callers hand us
+a `serde_json::Value`, which has lost the order by then. An opt-in genai-rs
+feature would have left the wrong answers as the default.
+
+**Consequences.** Cargo unifies features, so a consumer's own
+`serde_json::Map`s keep insertion order too; the changelog says so. `extra`
+maps and `Unknown` data are written back in the order they were read:
+library code takes a key out with `Map::shift_remove`, since `Map::remove`
+moves the last key into the gap. A map is
+72 bytes rather than 24, so a `StreamEvent` is 424 bytes, and
+`stream_event_size_is_bounded` allows 448. `indexmap` becomes a direct
+dependency of `serde_json`; it was already in the tree.
+`schemas_keep_the_callers_key_order` and
+`test_parameters_keep_signature_order` fail if the feature goes.
+
 ## D-077 — The coverage oracle's lists of unmodeled surface have their own files (2026-12-24)
 
 **Decision.** The google-genai 3.9.0 baseline added enough entries to put

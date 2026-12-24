@@ -67,7 +67,9 @@ undocumented_unsafe_blocks = "warn"
 
 [workspace.dependencies]
 serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
+# `preserve_order`: a JSON Schema goes out with its keys as the caller wrote
+# them. Sorted, a schema makes the model answer worse (D-076).
+serde_json = { version = "1.0", features = ["preserve_order"] }
 # No default features either: reqwest's optional defaults (`http2`,
 # `system-proxy`, `charset`) are genai-rs features a consumer can turn off,
 # rather than forced on (#501). TLS stays rustls with the OS trust store.

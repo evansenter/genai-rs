@@ -594,7 +594,7 @@ impl<'de> Deserialize<'de> for RemoteEnvironment {
         let mut raw = Raw::deserialize(deserializer)?;
         // The `type` discriminant is re-emitted by `Serialize`; keeping it in
         // `extra` would duplicate the key on roundtrip.
-        raw.extra.remove("type");
+        raw.extra.shift_remove("type");
         let mut env = BTreeMap::new();
         if let Some(value) = raw.env {
             match env_from_wire(&value) {

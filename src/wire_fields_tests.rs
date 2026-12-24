@@ -134,7 +134,7 @@ fn untagged_extras_never_override_modeled_fields_but_keep_type() {
     };
     assert_eq!(
         serde_json::to_string(&unset).unwrap(),
-        r#"{"future":true,"type":"data"}"#
+        r#"{"type":"data","future":true}"#
     );
     let set = PlainProbe {
         url: Some("real".into()),
@@ -142,7 +142,7 @@ fn untagged_extras_never_override_modeled_fields_but_keep_type() {
     };
     assert_eq!(
         serde_json::to_string(&set).unwrap(),
-        r#"{"url":"real","future":true,"type":"data"}"#
+        r#"{"url":"real","type":"data","future":true}"#
     );
 }
 

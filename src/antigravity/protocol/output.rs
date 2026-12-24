@@ -189,7 +189,7 @@ impl<'de> Deserialize<'de> for OutputEvent {
         let mut map = Map::deserialize(deserializer)?;
 
         fn take_i64<E: Error>(map: &mut Map<String, Value>, key: &str) -> Result<Option<i64>, E> {
-            match map.remove(key) {
+            match map.shift_remove(key) {
                 None | Some(Value::Null) => Ok(None),
                 Some(Value::Number(n)) => n
                     .as_i64()
@@ -226,10 +226,10 @@ impl<'de> Deserialize<'de> for OutputEvent {
         // as it came (D-001). It goes back into the map only after the
         // payload is chosen, so the leftover-key arm cannot claim it.
         let mut malformed_update = None;
-        let (update_total, usage_update) = match map.remove("usageUpdate") {
+        let (update_total, usage_update) = match map.shift_remove("usageUpdate") {
             None | Some(Value::Null) => (None, None),
             Some(Value::Object(mut update)) => {
-                let total = match update.remove("total") {
+                let total = match update.shift_remove("total") {
                     None | Some(Value::Null) => None,
                     Some(total) => Some(
                         serde_json::from_value::<UsageMetadata>(total).map_err(D::Error::custom)?,
@@ -247,14 +247,14 @@ impl<'de> Deserialize<'de> for OutputEvent {
                 (None, None)
             }
         };
-        let usage_metadata = match map.remove("usageMetadata") {
+        let usage_metadata = match map.shift_remove("usageMetadata") {
             Some(Value::Null) | None => update_total,
             Some(v) => Some(serde_json::from_value(v).map_err(D::Error::custom)?),
         };
 
         let mut payload = None;
         for key in OUTPUT_PAYLOAD_KEYS {
-            if let Some(value) = map.remove(*key) {
+            if let Some(value) = map.shift_remove(*key) {
                 payload = Some(match *key {
                     "stepUpdate" => OutputPayload::StepUpdate(Box::new(
                         serde_json::from_value(value).map_err(D::Error::custom)?,
@@ -300,7 +300,7 @@ impl<'de> Deserialize<'de> for OutputEvent {
         // oneof variant: preserve it as the payload.
         if payload.is_none()
             && let Some(event_type) = map.keys().next().cloned()
-            && let Some(data) = map.remove(&event_type)
+            && let Some(data) = map.shift_remove(&event_type)
         {
             tracing::warn!(
                 "Unknown OutputEvent variant: '{}'. Preserving in Unknown variant.",
