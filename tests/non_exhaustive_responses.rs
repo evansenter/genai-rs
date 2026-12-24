@@ -348,11 +348,11 @@ const VARIANTS_WITHOUT_EXTRA: &[(&str, &str)] = &[
         "the bare string `\"auto\"`, which has no fields",
     ),
     (
-        "src/environments/spec.rs:NetworkConfig::Disabled",
+        "src/environments/network.rs:NetworkConfig::Disabled",
         "the bare string `\"disabled\"`, which has no fields",
     ),
     (
-        "src/environments/spec.rs:NetworkConfig::AllowlistDisabled",
+        "src/environments/network.rs:NetworkConfig::AllowlistDisabled",
         "read only when `allowlist` is the object's one key: with another key \
          beside it, the object is kept whole as `NetworkConfig::Unknown`",
     ),

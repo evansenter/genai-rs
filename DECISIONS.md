@@ -4394,3 +4394,13 @@ will be a breaking release here. Parsing differs from `chrono` only at the
 edges: more than nine fractional digits are refused, as is an instant past
 9999-12-30T22:00Z, a leap second reads as `:59`, and a missing `:SS` or a
 `[UTC]` suffix is accepted. Serializing writes the shortest fraction.
+
+## D-080 — `NetworkConfig` has its own file (2026-12-24)
+
+**Decision.** Hand-writing its `Debug` (#588) put
+`src/environments/spec.rs` over D-014's 800 lines, so the type moved out.
+Its public path is unchanged. Per D-011:
+
+| Was in | Now in |
+|--------|--------|
+| `NetworkConfig`, `src/environments/spec.rs` | `src/environments/network.rs` |
