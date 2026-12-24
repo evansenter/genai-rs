@@ -74,7 +74,7 @@ use crate::serde_util::{
     ForEnvironment, deserialize_lenient_timestamp, deserialize_string_i64, serialize_string_i64,
 };
 use crate::wire_enum::wire_enum;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 wire_enum! {
@@ -116,21 +116,21 @@ pub struct Environment {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "deserialize_lenient_timestamp::<_, ForEnvironment>"
     )]
-    pub created: Option<DateTime<Utc>>,
+    pub created: Option<Timestamp>,
     /// Output only. When the environment was last updated.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         deserialize_with = "deserialize_lenient_timestamp::<_, ForEnvironment>"
     )]
-    pub updated: Option<DateTime<Utc>>,
+    pub updated: Option<Timestamp>,
     /// Output only. When the environment was last accessed.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         deserialize_with = "deserialize_lenient_timestamp::<_, ForEnvironment>"
     )]
-    pub last_accessed: Option<DateTime<Utc>>,
+    pub last_accessed: Option<Timestamp>,
     /// Output only. The number of files in the environment.
     #[serde(
         default,
@@ -465,13 +465,13 @@ mod tests {
         let back = serde_json::to_value(&env).unwrap();
         assert_eq!(back["file_count"], serde_json::json!("2"));
         assert_eq!(back["size_bytes"], serde_json::json!("19"));
-        // Timestamps are deliberately NOT byte-faithful: chrono re-emits
-        // the same instant in its own RFC 3339 spelling (Z suffix, padded
+        // Timestamps are deliberately NOT byte-faithful: jiff re-emits
+        // the same instant in its own RFC 3339 spelling (Z suffix, shortest
         // fraction) rather than the captured `+00:00` form — see the
         // serde_util module doc for the scoped fidelity claim.
         assert_eq!(
             back["created"],
-            serde_json::json!("2026-08-08T13:24:10.647980Z")
+            serde_json::json!("2026-08-08T13:24:10.64798Z")
         );
     }
 
