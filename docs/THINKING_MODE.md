@@ -15,19 +15,19 @@ revision, that reasoning appears in `response.steps` as
 
 | Level | Wire value | On `DEFAULT_MODEL` |
 |-------|-----------|--------------------|
-| `Minimal` | `"minimal"` | **Rejected** with a 400. Some older models accept it; pass one to `with_model()` |
-| `Low` | `"low"` | Accepted; the cheapest level this model allows |
+| `Minimal` | `"minimal"` | Accepted; the cheapest level, and it can spend no thought tokens at all. Many models reject it with a 400 |
+| `Low` | `"low"` | Accepted |
 | `Medium` | `"medium"` | Accepted |
 | `High` | `"high"` | Accepted |
-| `XHigh` | `"xhigh"` | **Rejected** with a 400. The endpoint knows the value, but few models take it; which ones is under [Models](INTERACTIONS_API_GAP.md#models) in the gap tracker |
+| `XHigh` | `"xhigh"` | Accepted. Few other models take it (the rest answer 400); which ones is under [Models](INTERACTIONS_API_GAP.md#models) in the gap tracker |
 
 **Omitting `with_thinking_level()` does not turn thinking off.** It sends no
-level, and the model's default applies. `DEFAULT_MODEL` (`gemini-3.8-flash`)
-still thinks, and with no level it has spent more thought tokens than
-`low` and nearly as many as `high`; a measured example is under Models in the
+level, and the model's default applies. `DEFAULT_MODEL` (`gemini-helium`)
+still thinks, and with no level it has spent about as many thought tokens as
+`medium`; a measured example is under Models in the
 [gap tracker](INTERACTIONS_API_GAP.md#models). Counts vary run to run and
 with the prompt. To keep reasoning cost down, set
-`ThinkingLevel::Low` explicitly, and read the actual cost from
+`ThinkingLevel::Minimal` or `Low` explicitly, and read the actual cost from
 `response.thought_tokens()`.
 
 ## Basic usage
