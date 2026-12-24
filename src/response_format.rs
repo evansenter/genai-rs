@@ -706,7 +706,7 @@ mod tests {
         };
         assert_eq!(
             unknown(json!({"type": "stale", "a": 1})),
-            r#"{"a":1,"type":"stale"}"#
+            r#"{"type":"stale","a":1}"#
         );
         assert_eq!(unknown(json!({"a": 1})), r#"{"a":1}"#);
         assert_eq!(unknown(json!({})), "{}");

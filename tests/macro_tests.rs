@@ -205,3 +205,22 @@ fn test_param_docs_not_allowed() {
     let params_json = serde_json::to_string(&decl.parameters()).unwrap();
     assert!(params_json.contains("This is the correct way to add param descriptions"));
 }
+
+/// Parameters are declared in the signature's order, not sorted (D-076).
+#[test]
+fn test_parameters_keep_signature_order() {
+    #[tool]
+    fn ship_parcel(zip: String, address: String, notes: Option<String>) -> String {
+        format!("{zip} {address} {notes:?}")
+    }
+
+    let declaration = ShipParcelCallable.declaration();
+    let names: Vec<_> = declaration
+        .parameters()
+        .properties()
+        .as_object()
+        .unwrap()
+        .keys()
+        .collect();
+    assert_eq!(names, ["zip", "address", "notes"]);
+}

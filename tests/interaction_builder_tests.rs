@@ -1397,3 +1397,36 @@ mod new_request_options {
         }
     }
 }
+
+/// A schema's keys go out in the order the caller wrote them, at every depth:
+/// a model answers worse when they are sorted (D-076). The keys here are out
+/// of alphabetical order, so a sorted map fails this.
+#[test]
+fn schemas_keep_the_callers_key_order() {
+    let schema = r#"{"type":"object","properties":{"zip":{"type":"string"},"address":{"type":"object","properties":{"street":{"type":"string"},"city":{"type":"string"}},"required":["street"]}},"required":["zip","address"]}"#;
+    let schema_value: serde_json::Value = serde_json::from_str(schema).unwrap();
+    let client = genai_rs::Client::new("test-api-key".to_string());
+
+    let request = client
+        .interaction()
+        .with_model("test-model")
+        .with_text("Hi")
+        .with_response_format(schema_value.clone())
+        .add_function(
+            genai_rs::FunctionDeclaration::builder("lookup")
+                .add_parameter("zip", serde_json::json!({"type": "string"}))
+                .add_parameter("address", schema_value)
+                .build(),
+        )
+        .build()
+        .unwrap();
+    let body = serde_json::to_string(&request).unwrap();
+
+    assert!(body.contains(&format!(r#""schema":{schema}"#)), "{body}");
+    assert!(
+        body.contains(&format!(
+            r#""properties":{{"zip":{{"type":"string"}},"address":{schema}}}"#
+        )),
+        "{body}"
+    );
+}

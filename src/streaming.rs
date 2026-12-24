@@ -84,6 +84,10 @@ mod serde_impls;
 /// and replay of streaming events.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "`Delta` is the chunk a stream sends most; boxing it would allocate per event"
+)]
 pub enum AutoFunctionStreamChunk {
     /// Incremental step payload from the model (text fragments,
     /// `arguments_delta` function-argument fragments, thought summaries and

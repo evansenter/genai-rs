@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **A JSON Schema is sent with its keys in the order you wrote them**, no
+  longer sorted, in `with_response_format()`, function parameters and
+  `#[tool]` declarations. A sorted schema could put an optional property
+  before a required one, and the model then sometimes returned incomplete
+  structured output. genai-rs now turns on `serde_json`'s `preserve_order`
+  feature, and Cargo turns a feature on for the whole build: every
+  `serde_json::Map` in your program keeps insertion order too, so JSON you
+  relied on being sorted no longer is (D-076).
+
 ### Changed
 
 - **`CONTINUATION_MODEL` is `gemini-4-carbon`**, no longer
