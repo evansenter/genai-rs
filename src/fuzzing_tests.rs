@@ -508,6 +508,15 @@ fn regression_harness_event_round_trips() {
     }
 }
 
+/// `harness_output_event`, 2026-12-24: of two unknown keys the first is the
+/// payload, and `Map::remove` moved the last key first once maps kept their
+/// order (D-076), so the event read back with the other one.
+#[cfg(feature = "antigravity")]
+#[test]
+fn an_unknown_payload_is_the_first_key_on_the_wire() {
+    harness_output_event(br#"{"seqNum":1,"sum":1,"onse":"yes"}"#);
+}
+
 /// `harness_output_event`, 2026-11-13 (its first run): a `toolResponse`
 /// with no `id` was written back with `"id": ""`. The same message in
 /// proto3, which has no presence for a scalar at its default, so the

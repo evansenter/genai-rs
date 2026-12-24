@@ -4331,9 +4331,9 @@ feature would have left the wrong answers as the default.
 
 **Consequences.** Cargo unifies features, so a consumer's own
 `serde_json::Map`s keep insertion order too; the changelog says so. `extra`
-maps and `Unknown` data are written back in the order they were read,
-except that a removal (`Map::remove`) can move the last key into the gap,
-which reaches event and usage envelopes, never a schema's inside. A map is
+maps and `Unknown` data are written back in the order they were read:
+library code takes a key out with `Map::shift_remove`, since `Map::remove`
+moves the last key into the gap. A map is
 72 bytes rather than 24, so a `StreamEvent` is 424 bytes, and
 `stream_event_size_is_bounded` allows 448. `indexmap` becomes a direct
 dependency of `serde_json`; it was already in the tree.
