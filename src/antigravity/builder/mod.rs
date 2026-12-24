@@ -543,6 +543,10 @@ impl AgentBuilder {
         let scrub_key_env = self.gemini_base_url.is_some();
         let (mut harness, output_config) =
             HarnessProcess::spawn(&binary, &input_config, scrub_key_env, &wire).await?;
+        if let Err(e) = self.refuse_subagents_an_old_harness_lets_loose(harness.version()) {
+            harness.kill().await;
+            return Err(e);
+        }
 
         // WebSocket connect (retry with backoff).
         let session = match Session::connect(output_config.port, &output_config.api_key, wire).await

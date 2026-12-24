@@ -6,7 +6,8 @@ use super::AgentBuilder;
 use crate::antigravity::process::API_KEY_ENV_VARS;
 use crate::antigravity::tools::ToolDispatcher;
 use crate::antigravity::{
-    AgentBehavior, AntigravityError, Budget, BuiltinTool, McpServer, SessionContinuation,
+    AgentBehavior, AntigravityError, Budget, BuiltinTool, McpServer, Policy, PolicyDecision,
+    SessionContinuation,
 };
 
 /// A configuration error.
@@ -14,7 +15,69 @@ fn config(message: impl Into<String>) -> AntigravityError {
     AntigravityError::Config(message.into())
 }
 
+/// The first harness that holds a subagent's own tool calls to the agent's
+/// gates (D-078).
+const SUBAGENTS_GATED_SINCE: [u64; 3] = [0, 1, 24];
+
+/// Whether `version` is a release before [`SUBAGENTS_GATED_SINCE`]. False
+/// for a version that is not three dotted numbers, which says nothing
+/// either way.
+fn lets_subagents_loose(version: &str) -> bool {
+    let parts: Option<Vec<u64>> = version.split('.').map(|part| part.parse().ok()).collect();
+    parts.is_some_and(|parts| parts.len() == 3 && parts[..] < SUBAGENTS_GATED_SINCE[..])
+}
+
 impl AgentBuilder {
+    /// Refuses an agent that offers subagents beside a gate when the
+    /// harness is known to be too old to hold them to it: they would run
+    /// past it, with nothing but a version warning to say so. An unknown
+    /// version is let through, as everywhere else.
+    pub(super) fn refuse_subagents_an_old_harness_lets_loose(
+        &self,
+        harness_version: Option<&str>,
+    ) -> Result<(), AntigravityError> {
+        let Some(version) = harness_version.filter(|v| lets_subagents_loose(v)) else {
+            return Ok(());
+        };
+        if !self.capabilities.is_enabled(BuiltinTool::InvokeSubagent)
+            && !self.options.define_subagent_tool
+        {
+            return Ok(());
+        }
+        // A policy set that only allows refuses nothing, so there is
+        // nothing for a subagent to get around.
+        let refusing_policy = self
+            .policies
+            .iter()
+            .any(|p| !p.is_auto() && p.decision() != PolicyDecision::Allow);
+        let gates: Vec<&str> = [
+            (self.pre_tool.is_some(), "a pre-tool hook (on_pre_tool)"),
+            (refusing_policy, "a deny or confirm policy (add_policy)"),
+            (
+                self.policies.iter().any(Policy::is_auto),
+                "the auto policy (policy::auto)",
+            ),
+            (
+                self.contains_workspaces(),
+                "workspace containment (on by default with a workspace)",
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(set, gate)| set.then_some(gate))
+        .collect();
+        if gates.is_empty() {
+            return Ok(());
+        }
+        let [major, minor, patch] = SUBAGENTS_GATED_SINCE;
+        Err(config(format!(
+            "the harness is google-antigravity {version}, where subagents bypass this agent's \
+             gates: {}. Harness {major}.{minor}.{patch} holds them to all of these: install it \
+             with `pip install google-antigravity=={}`, or remove the gates or the subagent tools",
+            gates.join(", "),
+            crate::antigravity::SUPPORTED_HARNESS_VERSION
+        )))
+    }
+
     /// Everything `spawn()` checks before it starts a harness: errors for
     /// configurations that cannot work or would be unsafe, `warn!`s for the
     /// likeliest harmless misconfigurations.
@@ -283,4 +346,27 @@ pub(super) fn overlapping_mcp_servers<'a>(
                 .map(move |long| (short, long))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::lets_subagents_loose;
+
+    #[test]
+    fn only_a_release_known_to_be_older_lets_subagents_loose() {
+        for old in ["0.1.23", "0.1.9", "0.0.99"] {
+            assert!(lets_subagents_loose(old), "{old}");
+        }
+        for other in [
+            "0.1.24",
+            "0.1.100",
+            "0.2.0",
+            "1.0.0",
+            "0.1.24rc1",
+            "0.1",
+            "",
+        ] {
+            assert!(!lets_subagents_loose(other), "{other}");
+        }
+    }
 }

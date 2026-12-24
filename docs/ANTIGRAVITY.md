@@ -37,7 +37,8 @@ The harness wire protocol is internal to Google's SDK and changes across
 version, exposed as `antigravity::SUPPORTED_HARNESS_VERSION` (currently
 `0.1.24`) — pin that version. 0.1.23 takes everything this build sends but
 **does not hold a subagent's tool calls to your policies, hooks and
-workspace containment** (see [Subagents](#subagents)). 0.1.18 rejects the `runWorkflow` toggle this
+workspace containment**, so there `spawn()` refuses an agent that has both
+subagents and one of those (see [Subagents](#subagents)). 0.1.18 rejects the `runWorkflow` toggle this
 build writes at init (`unknown field "runWorkflow"`, surfaced as
 `InitFailed`), and older harnesses fail as in the second worked example
 below.
@@ -791,8 +792,10 @@ Rules (matching the reference SDK):
   `with_sandbox` does nothing). So a deny-by-default policy set must also
   allow the tools your subagents use. Scripted tests pin each gate; the
   probes are recorded in `docs/ANTIGRAVITY_BRIDGE_DESIGN.md`. **Harnesses
-  before 0.1.24 skipped all but the sandbox**, and `spawn()` only warns
-  about a version mismatch, so run the pinned version. Enabling
+  before 0.1.24 skipped all but the sandbox**, so
+  there `spawn()` refuses subagents beside any of the others. It can tell
+  only for a harness installed as a wheel: a copy placed by hand gets no
+  such check. Enabling
   `invoke_subagent` also offers the harness's built-in `research` subagent,
   even with no subagent added.
 - **Custom tools are referenced by name** and must also be registered on the

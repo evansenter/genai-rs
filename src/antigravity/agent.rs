@@ -178,7 +178,8 @@ impl AntigravityAgent {
     /// the wheel install the binary sits in. `None` when the binary is not
     /// inside one (a hand-placed copy).
     ///
-    /// `spawn()` only warns when this differs from
+    /// `spawn()` only warns (but for subagents beside a gate, which it refuses
+    /// on a harness before 0.1.24) when this differs from
     /// [`SUPPORTED_HARNESS_VERSION`](super::SUPPORTED_HARNESS_VERSION). To
     /// refuse a mismatch, compare the two and shut the agent down:
     ///

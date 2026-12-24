@@ -29,7 +29,8 @@ use super::protocol;
 /// this build writes (disabled) and 0.1.18 rejects at init with `unknown
 /// field "runWorkflow"`. 0.1.23 still takes everything this build sends,
 /// but it does not hold a subagent's tool calls to your policies, hooks and
-/// workspace containment, as 0.1.24 does.
+/// workspace containment, as 0.1.24 does, so `spawn()` refuses the two
+/// together there.
 ///
 /// "Degrades gracefully" is doing real work in the sentence above, too: a
 /// renamed value an `Unknown` variant absorbs is invisible until behavior

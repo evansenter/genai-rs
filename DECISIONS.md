@@ -4355,9 +4355,10 @@ that set every gate together is now one check per gate, each with a control
 that the ungated call goes through: with several set, one that holds hides
 one that does not.
 
-**Consequences.** Breaking (D-007): `with_ungated_subagents` is gone. On a
-0.1.23 harness, which `spawn()` warns about but starts, subagents run
-ungated with no refusal, so the CHANGELOG and the version-pinning section
-say to upgrade the wheel. If one of the gate tests in
-`tests/antigravity_scripted/subagents.rs` fails on a later release, the
-refusal comes back for that gate.
+**Consequences.** Breaking (D-007): `with_ungated_subagents` is gone. A
+harness known to be older than 0.1.24 still starts, but `spawn()` refuses
+subagents beside a gate there, once the harness has told its version: a
+version warning alone would let a gate the caller set stop holding. An
+unknown version (a binary outside a wheel install) is let through. If one
+of the gate tests in `tests/antigravity_scripted/subagents.rs` fails on a
+later release, the refusal covers that release for that gate too.

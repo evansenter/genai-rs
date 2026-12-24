@@ -26,8 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `on_pre_tool` hook, `policy::auto()` and workspace containment, all of
   which 0.1.23 skipped. So `spawn()` no longer refuses subagents beside
   those gates, and `with_ungated_subagents` is gone. Migration: install
-  `google-antigravity==0.1.24` (on 0.1.23 `spawn()` only warns, and your
-  subagents run ungated), drop `.with_ungated_subagents(..)`, and in a
+  `google-antigravity==0.1.24` (on an older wheel `spawn()` still refuses
+  subagents beside those gates, with no opt-out), drop `.with_ungated_subagents(..)`, and in a
   deny-by-default policy set allow the tools your subagents use (#593,
   D-078).
 - `with_compaction_threshold` is compared with the prompt tokens the model

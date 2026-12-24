@@ -636,3 +636,99 @@ async fn test_spawn_allows_subagents_beside_every_gate() {
         "{err:?}"
     );
 }
+
+/// [`harness_with_a_dead_port`] laid out as the `google-antigravity`
+/// `version` wheel installs it, so `spawn()` can tell its version.
+#[cfg(unix)]
+fn wheel_with_a_dead_port(version: &str) -> (tempfile::TempDir, PathBuf) {
+    let (dir, script) = harness_with_a_dead_port();
+    let bin = dir.path().join("google/antigravity/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let path = bin.join("localharness");
+    std::fs::rename(script, &path).unwrap();
+    let info = dir
+        .path()
+        .join(format!("google_antigravity-{version}.dist-info"));
+    std::fs::create_dir(&info).unwrap();
+    std::fs::write(
+        info.join("METADATA"),
+        format!("Name: google-antigravity\nVersion: {version}\n"),
+    )
+    .unwrap();
+    (dir, path)
+}
+
+/// Each gate 0.1.23 lets a subagent past, as the words the refusal names it
+/// by and a function that sets it.
+#[cfg(unix)]
+type Gate = (&'static str, fn(AgentBuilder) -> AgentBuilder);
+
+#[cfg(unix)]
+const GATES: [Gate; 4] = [
+    ("pre-tool hook", |b| {
+        b.on_pre_tool(|_| PreToolDecision::Allow)
+    }),
+    ("deny or confirm policy", |b| {
+        b.add_policy(policy::deny("run_command"))
+    }),
+    ("auto policy", |b| b.add_policy(policy::auto())),
+    ("workspace containment", |b| b.add_workspace("/repo")),
+];
+
+/// An agent offering subagents, with a policy that refuses nothing.
+#[cfg(unix)]
+fn subagent_agent(harness: &std::path::Path) -> AgentBuilder {
+    AntigravityAgent::builder()
+        .with_harness_path(harness)
+        .with_capabilities(Capabilities::read_only().enable(BuiltinTool::InvokeSubagent))
+        .add_policy(policy::allow_all())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn test_spawn_refuses_subagents_beside_a_gate_on_a_harness_before_0_1_24() {
+    let (_dir, old) = wheel_with_a_dead_port("0.1.23");
+    let define_only: fn(&std::path::Path) -> AgentBuilder = |path| {
+        AntigravityAgent::builder()
+            .with_harness_path(path)
+            .with_define_subagent_tool(true)
+    };
+    for agent in [subagent_agent, define_only] {
+        for (gate, apply) in GATES {
+            let err = apply(agent(&old)).spawn().await.unwrap_err();
+            let AntigravityError::Config(message) = &err else {
+                panic!("{gate}: expected a Config error, got {err:?}");
+            };
+            assert!(
+                message.contains(gate) && message.contains("0.1.23"),
+                "{gate}: {message}"
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn test_spawn_refuses_an_old_harness_only_for_subagents_beside_a_gate() {
+    let (_old_dir, old) = wheel_with_a_dead_port("0.1.23");
+    let (_new_dir, new) = wheel_with_a_dead_port("0.1.24");
+    let (_bare_dir, unknown) = harness_with_a_dead_port();
+    let every_gate = |builder| GATES.into_iter().fold(builder, |b, (_, apply)| apply(b));
+    let allowed = [
+        ("no gate", subagent_agent(&old)),
+        (
+            "no subagents",
+            every_gate(AntigravityAgent::builder().with_harness_path(&old)),
+        ),
+        ("a harness that gates", every_gate(subagent_agent(&new))),
+        ("an unknown version", every_gate(subagent_agent(&unknown))),
+    ];
+    for (case, builder) in allowed {
+        // Past the check: the spawn fails only at the dead port.
+        let err = builder.spawn().await.unwrap_err();
+        assert!(
+            matches!(err, AntigravityError::InitFailed { .. }),
+            "{case}: {err:?}"
+        );
+    }
+}
