@@ -3,7 +3,9 @@
 //! invoke, its skills and its model.
 
 use super::*;
-use genai_rs::antigravity::{RetryConfig, RunCommandOptions, Subagent, SubagentSkills};
+#[cfg(unix)]
+use genai_rs::antigravity::RunCommandOptions;
+use genai_rs::antigravity::{RetryConfig, Subagent, SubagentSkills};
 
 /// The model the `helper` subagent runs on, so its requests are told apart
 /// from the root agent's.
