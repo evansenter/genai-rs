@@ -68,7 +68,7 @@ pub use crate::poll::PollOptions;
 use crate::poll::PollStep;
 use crate::serde_util::{ResourceName, deserialize_string_i64, serialize_string_i64};
 use crate::wire_enum::wire_enum;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
@@ -110,16 +110,16 @@ pub struct FileMetadata {
 
     /// Timestamp when the file was created (ISO 8601 UTC)
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub create_time: Option<DateTime<Utc>>,
+    pub create_time: Option<Timestamp>,
 
     /// Timestamp of the file's last change (ISO 8601 UTC): its upload, or the
     /// end of its processing.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub update_time: Option<DateTime<Utc>>,
+    pub update_time: Option<Timestamp>,
 
     /// Timestamp when the file will be automatically deleted (ISO 8601 UTC)
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub expiration_time: Option<DateTime<Utc>>,
+    pub expiration_time: Option<Timestamp>,
 
     /// SHA256 hash of the file contents
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -4374,6 +4374,27 @@ unknown version (a binary outside a wheel install) is let through. If one
 of the gate tests in `tests/antigravity_scripted/subagents.rs` fails on a
 later release, the refusal covers that release for that gate too.
 
+## D-079 — Timestamps are `jiff::Timestamp` (2026-12-24)
+
+**Context.** `chrono` is unmaintained in every version
+(RUSTSEC-2026-0543, #594), and its `DateTime<Utc>` was the type of every
+public timestamp. The advisory names `jiff` and `time` instead.
+
+**Decision.** Public timestamps are `jiff::Timestamp`: an instant in UTC,
+which is all the API sends, where `time`'s `OffsetDateTime` carries an
+offset we would always normalize away. `jiff` also reads the RFC 2822 date
+of a `Retry-After` header, `GMT` included. It is built without its default
+features, so no time zone data is bundled or read. A string, or a type of
+our own, would have kept the dependency out of the public API, but every
+caller would then parse or convert before comparing two times.
+
+**Consequences.** Breaking for a caller that names the type or calls a
+`chrono` method on it; the changelog maps the common ones. A `jiff` 2.0
+will be a breaking release here. Parsing differs from `chrono` only at the
+edges: more than nine fractional digits are refused, as is an instant past
+9999-12-30T22:00Z, a leap second reads as `:59`, and a missing `:SS` or a
+`[UTC]` suffix is accepted. Serializing writes the shortest fraction.
+
 ## D-080 — `NetworkConfig` has its own file (2026-12-24)
 
 **Decision.** Hand-writing its `Debug` (#588) put

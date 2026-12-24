@@ -6,7 +6,7 @@ use crate::serde_util::{
     ForFileSearchDocument, ResourceName, deserialize_string_i64, serialize_string_i64,
 };
 use crate::wire_enum::wire_enum;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 struct ForFileSearchStore;
@@ -38,11 +38,11 @@ pub struct FileSearchStore {
 
     /// Creation timestamp.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub create_time: Option<DateTime<Utc>>,
+    pub create_time: Option<Timestamp>,
 
     /// Last-update timestamp.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub update_time: Option<DateTime<Utc>>,
+    pub update_time: Option<Timestamp>,
 
     /// Embedding model used to index documents in this store, e.g.
     /// `models/gemini-embedding-001` (the default); set at creation with
@@ -172,11 +172,11 @@ pub struct FileSearchDocument {
 
     /// Creation timestamp.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub create_time: Option<DateTime<Utc>>,
+    pub create_time: Option<Timestamp>,
 
     /// Last-update timestamp.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub update_time: Option<DateTime<Utc>>,
+    pub update_time: Option<Timestamp>,
 
     /// The key-value pairs attached when the document was added
     /// ([`DocumentUpload::add_custom_metadata`](super::DocumentUpload::add_custom_metadata),

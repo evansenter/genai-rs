@@ -11,7 +11,7 @@ use crate::serde_util::{
     ResourceName, deserialize_lenient_timestamp, deserialize_string_i64, serialize_string_i64,
 };
 use crate::wire_enum::wire_enum;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 struct ForEnvironmentFile;
@@ -62,13 +62,13 @@ pub struct EnvironmentFile {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "deserialize_lenient_timestamp::<_, ForEnvironmentFile>"
     )]
-    pub created: Option<DateTime<Utc>>,
+    pub created: Option<Timestamp>,
     /// When the entry was last modified.
     #[serde(
         skip_serializing_if = "Option::is_none",
         deserialize_with = "deserialize_lenient_timestamp::<_, ForEnvironmentFile>"
     )]
-    pub modified: Option<DateTime<Utc>>,
+    pub modified: Option<Timestamp>,
     /// Unmodeled fields, preserved for roundtrip (Evergreen).
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,

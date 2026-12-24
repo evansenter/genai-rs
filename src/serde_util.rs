@@ -7,9 +7,9 @@
 //! where roundtrip fidelity to captured wire matters.
 //!
 //! The wire-form fidelity claim is scoped to the int64s: the lenient
-//! timestamps keep chrono's default `Serialize`, which emits valid
+//! timestamps keep jiff's default `Serialize`, which emits valid
 //! RFC 3339 but not necessarily the exact spelling captured from the live
-//! wire (offset form, fractional-second width). A parsed `DateTime` cannot
+//! wire (offset form, fractional-second width). A parsed `Timestamp` cannot
 //! remember the original formatting, and nothing in the crate re-sends a
 //! deserialized resource, so the asymmetry is deliberate.
 //!
@@ -223,7 +223,7 @@ where
 /// thing that caught it).
 pub(crate) fn deserialize_lenient_timestamp<'de, D, R>(
     deserializer: D,
-) -> Result<Option<chrono::DateTime<chrono::Utc>>, D::Error>
+) -> Result<Option<jiff::Timestamp>, D::Error>
 where
     D: Deserializer<'de>,
     R: ResourceName,
@@ -232,9 +232,7 @@ where
     match value {
         None | Some(serde_json::Value::Null) => Ok(None),
         Some(serde_json::Value::String(s)) => {
-            let parsed = chrono::DateTime::parse_from_rfc3339(&s)
-                .map(|dt| dt.with_timezone(&chrono::Utc))
-                .ok();
+            let parsed = s.parse::<jiff::Timestamp>().ok();
             if parsed.is_none() {
                 tracing::warn!(
                     "Unparseable RFC 3339 timestamp on {} from API, dropping: {s:?}",
@@ -411,20 +409,20 @@ mod tests {
             default,
             deserialize_with = "super::deserialize_lenient_timestamp::<_, super::ForTest>"
         )]
-        t: Option<chrono::DateTime<chrono::Utc>>,
+        t: Option<jiff::Timestamp>,
     }
 
-    fn ts_roundtrip(json: serde_json::Value) -> Option<chrono::DateTime<chrono::Utc>> {
+    fn ts_roundtrip(json: serde_json::Value) -> Option<jiff::Timestamp> {
         serde_json::from_value::<TsWrapper>(json).unwrap().t
     }
 
     #[test]
     fn lenient_timestamp_happy_paths() {
         let t = ts_roundtrip(serde_json::json!({"t": "2026-08-08T12:30:00Z"}));
-        assert_eq!(t.unwrap().to_rfc3339(), "2026-08-08T12:30:00+00:00");
+        assert_eq!(t.unwrap().to_string(), "2026-08-08T12:30:00Z");
         // Offset forms normalize to UTC.
         let t = ts_roundtrip(serde_json::json!({"t": "2026-08-08T05:30:00-07:00"}));
-        assert_eq!(t.unwrap().to_rfc3339(), "2026-08-08T12:30:00+00:00");
+        assert_eq!(t.unwrap().to_string(), "2026-08-08T12:30:00Z");
         assert_eq!(ts_roundtrip(serde_json::json!({"t": null})), None);
         assert_eq!(ts_roundtrip(serde_json::json!({})), None);
     }

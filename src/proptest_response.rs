@@ -583,10 +583,8 @@ fn random(n: usize) -> String {
 }
 
 #[cfg(not(genai_strict_unknown))]
-fn timestamp(text: &str) -> DateTime<Utc> {
-    DateTime::parse_from_rfc3339(text)
-        .unwrap()
-        .with_timezone(&Utc)
+fn timestamp(text: &str) -> Timestamp {
+    text.parse().unwrap()
 }
 
 /// Seed `9fdf85c7` (`interaction_response_roundtrip`): a cancelled agent

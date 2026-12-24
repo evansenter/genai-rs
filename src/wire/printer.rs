@@ -443,7 +443,9 @@ impl LoudWirePrinter {
 
     /// Format the current timestamp for log output (ISO 8601 UTC).
     fn timestamp() -> String {
-        chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string()
+        jiff::Timestamp::now()
+            .strftime("%Y-%m-%dT%H:%M:%SZ")
+            .to_string()
     }
 
     /// Log prefix with timestamp and request ID (for outgoing requests).

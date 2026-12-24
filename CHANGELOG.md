@@ -24,6 +24,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking: timestamps are `jiff::Timestamp`**, no longer
+  `chrono::DateTime<Utc>`, in every response and resource that has one
+  (`InteractionResponse::created`, `FileMetadata::expiration_time`, ...).
+  `chrono` is unmaintained (RUSTSEC-2026-0543). Migration: depend on
+  `jiff = "1"` in place of `chrono`, and replace `t.to_rfc3339()` with
+  `t.to_string()`, `t.timestamp()` with `t.as_second()`, `Utc::now()` with
+  `Timestamp::now()` and `(a - b).num_seconds()` with
+  `a.duration_since(b).as_secs()`. To keep `chrono` in your own code,
+  convert with `chrono::DateTime::from_timestamp(t.as_second(),
+  t.subsec_nanosecond() as u32)`, for times since 1970. A timestamp
+  serializes with the shortest fraction: `10.5Z`, where it was `10.500Z`
+  (#594, D-079).
 - **Breaking: the Antigravity harness is 0.1.24**
   (`google-antigravity==0.1.24`, `SUPPORTED_HARNESS_VERSION`), and it holds
   a subagent's tool calls to the agent's gates: your policies, the
