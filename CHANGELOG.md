@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A `NetworkConfig` the crate cannot read no longer prints its header
+  values**, which can hold a token, in `Debug` or in the warnings logged as
+  it is read. Every string in it prints as `[REDACTED]`; read the JSON whole
+  with `unknown_data()` (#588).
 - **A JSON Schema is sent with its keys in the order you wrote them**, no
   longer sorted, in `with_response_format()`, function parameters and
   `#[tool]` declarations. A sorted schema could put an optional property
