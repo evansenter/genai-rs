@@ -176,7 +176,7 @@ pub struct Environment {
 /// use genai_rs::{CreateEnvironmentRequest, EnvironmentSource};
 ///
 /// let request = CreateEnvironmentRequest::new()
-///     .add_source(EnvironmentSource::inline("/etc/motd", "hello"));
+///     .add_source(EnvironmentSource::inline("/workspace/motd", "hello"));
 /// ```
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct CreateEnvironmentRequest {
@@ -446,7 +446,7 @@ mod tests {
         let json = serde_json::json!({
             "id": "38aac1ae7f30fe9bd67afe42382ea041",
             "sources": [
-                {"type": "inline", "target": "/etc/motd", "content": "hello from genai-rs"}
+                {"type": "inline", "target": "/workspace/motd", "content": "hello from genai-rs"}
             ],
             "created": "2026-08-08T13:24:10.64798+00:00",
             "updated": "2026-08-08T13:24:10.64798+00:00",

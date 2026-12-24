@@ -23,6 +23,12 @@ use genai_rs::{Client, Content, FileMetadata, FileSource, FileUpload, GenaiError
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+/// A new upload can be missing from the list for a second or so (Files in
+/// `docs/INTERACTIONS_API_GAP.md`), so a listing test looks this many times,
+/// this far apart, before it fails.
+const LIST_ATTEMPTS: u32 = 10;
+const LIST_INTERVAL: Duration = Duration::from_secs(2);
+
 fn get_client() -> Client {
     common::get_client().expect("GEMINI_API_KEY must be set")
 }
@@ -211,14 +217,23 @@ async fn test_files_list_one_page() {
 
     // Every page: the list is newest first, but concurrent uploads from
     // this binary and other runs on the key can push this one off page 1.
-    let found = common::listed(client.files().list().with_page_size(10).items(), |f| {
-        f.name == file.name
-    })
-    .await;
-    assert!(found, "Uploaded file should appear in file list");
+    let mut found = false;
+    for attempt in 0..LIST_ATTEMPTS {
+        if attempt > 0 {
+            tokio::time::sleep(LIST_INTERVAL).await;
+        }
+        found = common::listed(client.files().list().with_page_size(10).items(), |f| {
+            f.name == file.name
+        })
+        .await;
+        if found {
+            break;
+        }
+    }
 
-    // Clean up
+    // Clean up, before the assertion so a failure leaks nothing.
     client.files().delete(&file.name).await.unwrap();
+    assert!(found, "Uploaded file should appear in file list");
 }
 
 /// Tests deleting a file.
@@ -400,7 +415,8 @@ async fn test_list_items_follow_pages_until_both_uploads_appear() {
         uploaded.push(file);
     }
 
-    let listed = async {
+    let walk = async || {
+        urls.0.lock().unwrap().clear();
         let mut missing: Vec<&str> = uploaded.iter().map(|f| f.name.as_str()).collect();
         let mut seen = Vec::new();
         let mut items = client.files().list().with_page_size(1).items().take(50);
@@ -413,8 +429,16 @@ async fn test_list_items_follow_pages_until_both_uploads_appear() {
             seen.push(file.name);
         }
         Ok::<_, GenaiError>((seen, missing.len()))
+    };
+    // Each walk stands alone: the checks below read the last one's requests.
+    let mut listed = walk().await;
+    for _ in 1..LIST_ATTEMPTS {
+        if !matches!(listed, Ok((_, missing)) if missing > 0) {
+            break;
+        }
+        tokio::time::sleep(LIST_INTERVAL).await;
+        listed = walk().await;
     }
-    .await;
 
     for file in &uploaded {
         client.files().delete(&file.name).await.unwrap();

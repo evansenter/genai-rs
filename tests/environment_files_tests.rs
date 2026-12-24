@@ -66,7 +66,7 @@ async fn test_upload_list_and_fork() {
                 .environments()
                 .create(
                     &CreateEnvironmentRequest::new()
-                        .add_source(EnvironmentSource::inline("/etc/motd", &motd)),
+                        .add_source(EnvironmentSource::inline("/workspace/motd", &motd)),
                 )
                 .await
                 .expect("environments.create failed");
@@ -133,7 +133,7 @@ async fn test_upload_list_and_fork() {
             let listed_motd = root
                 .files
                 .iter()
-                .find(|f| f.path.as_deref() == Some("etc/motd"))
+                .find(|f| f.path.as_deref() == Some("workspace/motd"))
                 .unwrap_or_else(|| panic!("source file missing from {:?}", root.files));
             assert_eq!(listed_motd.size_bytes, Some(motd.len() as i64));
 

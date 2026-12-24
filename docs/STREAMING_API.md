@@ -371,7 +371,9 @@ Requirements:
    stored (on by default).
 2. You have the interaction id, from the create response.
 3. You have the last `event_id` you processed. Only some events carry one
-   (text deltas did, live), so resume from the last you saw. Otherwise
+   (thought and text deltas did, live), so resume from the last you saw.
+   A delta can hold the whole answer, so an interruption inside it
+   resumes from the event before and sends the text again. Otherwise
    follow from the start with `client.interactions().stream(id)`, or fetch
    the finished interaction with `client.interactions().get(id)`.
 

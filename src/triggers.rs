@@ -717,8 +717,9 @@ impl<'a> Triggers<'a> {
     /// run's execution once the run has ended.
     ///
     /// This posts to the `executions` sub-collection (not a `:run` colon
-    /// verb), the path in the google-genai generated bindings. It works on
-    /// a paused trigger too.
+    /// verb), the path in the google-genai generated bindings. A paused
+    /// trigger can't be run (`400 Cannot run a paused trigger.`): resume it
+    /// first, with [`update`](Self::update).
     ///
     /// **The call lasts as long as the run.** The API holds the request
     /// until the run ends, up to the trigger's
@@ -739,8 +740,8 @@ impl<'a> Triggers<'a> {
     ///
     /// # Errors
     ///
-    /// Returns an error on network failure, when the trigger doesn't exist,
-    /// or when a client timeout ends the call before the run does.
+    /// Returns an error on network failure, when the trigger doesn't exist or
+    /// is paused, or when a client timeout ends the call before the run does.
     pub async fn run(self, trigger_id: &str) -> Result<TriggerExecution, GenaiError> {
         crate::http::triggers::run_trigger(&self.client.http, trigger_id).await
     }

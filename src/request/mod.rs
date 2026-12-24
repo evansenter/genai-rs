@@ -538,9 +538,9 @@ pub struct InteractionRequest {
     /// different input on a continuation request`. `max_output_tokens` is
     /// cumulative across continuations, so raise it or leave it out (a
     /// continuation without one runs to completion), or the
-    /// API answers that the budget "has already been exhausted". Only
-    /// [`CONTINUATION_MODEL`](crate::CONTINUATION_MODEL) supports
-    /// continuation so far.
+    /// API answers that the budget "has already been exhausted". Only some
+    /// models support continuation; use
+    /// [`CONTINUATION_MODEL`](crate::CONTINUATION_MODEL).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub continuation_token: Option<String>,
 
