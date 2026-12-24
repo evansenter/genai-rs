@@ -24,6 +24,8 @@ mod request;
 #[cfg(not(genai_strict_unknown))]
 mod response;
 #[cfg(not(genai_strict_unknown))]
+mod response_gaps;
+#[cfg(not(genai_strict_unknown))]
 mod response_minimal;
 #[cfg(not(genai_strict_unknown))]
 mod response_targets;
@@ -124,16 +126,19 @@ const OPERATION: &str = "A store upload's or import's operation: the crate reads
 /// Agent templates and agent update, added by the 3.9.0 baseline bump: no
 /// verb calls them yet. Enumerated debt, to model after a probe (the
 /// absorption plan's agent-templates phase).
+#[cfg(not(genai_strict_unknown))]
 const TEMPLATE: &str = "Agent templates / agent update, new in the 3.9.0 baseline: \
      no verb calls it yet; enumerated debt until it is modeled.";
 
 /// Interaction auth tokens, added by the 3.9.0 baseline bump: the gateway to
 /// the live-interaction protocol, unprobed.
+#[cfg(not(genai_strict_unknown))]
 const AUTH_TOKEN: &str = "Interaction auth tokens, new in the 3.9.0 baseline: \
      no verb calls it yet; enumerated debt until it is modeled.";
 
 /// The live-interaction event protocol, added by the 3.9.0 baseline bump:
 /// a subsystem, modeled only if auth tokens probe as served.
+#[cfg(not(genai_strict_unknown))]
 const LIVE_EVENT: &str = "The streaming interaction event protocol, new in \
      the 3.9.0 baseline: no verb speaks it yet; enumerated debt until modeled.";
 
@@ -397,7 +402,7 @@ fn reasons() -> Vec<(&'static str, &'static str, &'static str)> {
         #[cfg(not(genai_strict_unknown))]
         ("response ALLOWED", response::ALLOWED),
         #[cfg(not(genai_strict_unknown))]
-        ("response GAPS", response::GAPS),
+        ("response GAPS", response_gaps::GAPS),
         #[cfg(not(genai_strict_unknown))]
         ("SPARSE", response_minimal::SPARSE),
     ];

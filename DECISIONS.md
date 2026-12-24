@@ -4314,3 +4314,14 @@ new string, with a secret in the tag redacted.
 `tests/unknown_variant_tests.rs`'s `type_tags` reads every union with both
 kinds of tag, and a tag holding a secret, and the fuzz invariants
 (`src/fuzzing.rs`, `fuzz/README.md`) name both markers.
+
+## D-077 — The coverage oracle's lists of unmodeled surface have their own files (2026-12-24)
+
+**Decision.** The google-genai 3.9.0 baseline added enough entries to put
+two oracle modules over D-014's 800 lines, so the lists moved out, as pure
+moves (no entry or check changed). Per D-011:
+
+| Was in | Now in |
+|--------|--------|
+| `NOT_SENT` and its reasons, `src/coverage_oracle/request/mod.rs` | `src/coverage_oracle/request/not_sent.rs` |
+| `GAPS` and its reasons, `src/coverage_oracle/response.rs` | `src/coverage_oracle/response_gaps.rs` |
