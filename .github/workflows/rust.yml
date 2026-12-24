@@ -103,7 +103,7 @@ jobs:
       - uses: ./.github/actions/setup-mold
       - name: Install pinned localharness wheel
         # Version must match SUPPORTED_HARNESS_VERSION in src/antigravity/.
-        run: pip install google-antigravity==0.1.23
+        run: pip install google-antigravity==0.1.24
       - name: Run unit tests with antigravity feature
         run: cargo nextest run --workspace --features antigravity
       # The real harness against a scripted local model
@@ -734,7 +734,7 @@ jobs:
       # The scripted harness suite below drives the real harness. Version
       # must match SUPPORTED_HARNESS_VERSION, as in test-antigravity.
       - name: Install pinned localharness wheel
-        run: pip install google-antigravity==0.1.23
+        run: pip install google-antigravity==0.1.24
       # nextest (process per test): several unit tests assume process
       # isolation and flake under plain `cargo test` threads (#418). The
       # antigravity feature is measured too (about a fifth of the source),

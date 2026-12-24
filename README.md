@@ -330,13 +330,11 @@ agent.shutdown().await?;
 # }
 ```
 
-Policies, hooks and workspace containment gate the agent's own tool calls.
-A subagent's calls bypass them on harness 0.1.23, so `spawn()` refuses
-subagents beside any of these gates unless you opt in with
-`with_ungated_subagents(true)`.
+Policies, hooks and workspace containment gate the agent's tool calls and
+its subagents'.
 
 The same `#[tool]` functions work in both modes, and `LOUD_WIRE=1` covers
-harness sessions too. Setup (`pip install google-antigravity==0.1.23`),
+harness sessions too. Setup (`pip install google-antigravity==0.1.24`),
 capabilities, policies/hooks, MCP servers, subagents, triggers, and session
 resume are covered in [docs/ANTIGRAVITY.md](docs/ANTIGRAVITY.md).
 
