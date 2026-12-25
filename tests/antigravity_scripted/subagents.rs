@@ -176,8 +176,8 @@ async fn test_scripted_allowed_subagents_limit_what_the_root_agent_is_offered() 
 #[tokio::test]
 #[ignore = "Requires localharness binary"]
 async fn test_scripted_subagent_depth_and_allowed_subagents_shape_a_subagents_tools() {
-    // (max depth, helper's allowed list) → whether helper can invoke, and
-    // whether it is offered `otheragent`.
+    // (max depth, helper's allowed list) → whether the agent spawns, and
+    // whether helper is offered `otheragent`.
     for (depth, allow_only_leaf) in [(None, false), (Some(2), false), (Some(2), true)] {
         let fake = delegating_model().await;
         let mut nesting_helper = helper()
@@ -196,32 +196,33 @@ async fn test_scripted_subagent_depth_and_allowed_subagents_shape_a_subagents_to
         if let Some(depth) = depth {
             builder = builder.with_max_subagent_depth(depth);
         }
-        let agent = builder.spawn().await.expect("spawn");
+        let spawned = builder.spawn().await;
+        if depth.is_none() {
+            // The harness's default is one level, and it would drop the
+            // helper's builtin in silence.
+            let error = spawned.map(|_| ()).unwrap_err();
+            assert!(
+                matches!(&error, AntigravityError::Config(message)
+                    if message.contains("with_max_subagent_depth(2)")),
+                "{error:?}"
+            );
+            continue;
+        }
+        let agent = spawned.expect("spawn");
         agent.chat("delegate").await.expect("turn");
         let n = helper_request(&fake).await;
         let tools = fake.tool_names(n);
         let request = fake.request_json(n).unwrap().to_string();
         let label = format!("depth {depth:?}, only leaf {allow_only_leaf}");
-        // The harness default is one level: a subagent cannot invoke.
-        let nests = depth.is_some();
-        assert_eq!(
-            tools.contains(&"invoke_subagent".to_string()),
-            nests,
-            "{label}: {tools:?}"
-        );
-        assert_eq!(
-            tools.contains(&"manage_subagents".to_string()),
-            nests,
-            "{label}: {tools:?}"
-        );
-        if nests {
-            assert!(request.contains("leafagent"), "{label}: {request}");
-            assert_eq!(
-                request.contains("otheragent"),
-                !allow_only_leaf,
-                "{label}: {request}"
-            );
+        for tool in ["invoke_subagent", "manage_subagents"] {
+            assert!(tools.contains(&tool.to_string()), "{label}: {tools:?}");
         }
+        assert!(request.contains("leafagent"), "{label}: {request}");
+        assert_eq!(
+            request.contains("otheragent"),
+            !allow_only_leaf,
+            "{label}: {request}"
+        );
         agent.shutdown().await.expect("shutdown");
     }
 }

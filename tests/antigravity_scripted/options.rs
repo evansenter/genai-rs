@@ -526,7 +526,12 @@ async fn test_scripted_harness_env_reaches_commands() {
     let workspace = scratch_dir("agy-scripted-env2");
     let ws = workspace.path().canonicalize().unwrap();
     let fake = FakeGemini::start(vec![
-        run_command("echo \"probe=[$AGY_SCRIPTED_PROBE]\"", &ws, 5000),
+        // Whether the keys are set, never their values.
+        run_command(
+            "echo \"probe=[$AGY_SCRIPTED_PROBE] gemini=[${GEMINI_API_KEY:+set}] google=[${GOOGLE_API_KEY:+set}]\"",
+            &ws,
+            5000,
+        ),
         ModelTurn::text("checked"),
     ])
     .await;
@@ -540,7 +545,10 @@ async fn test_scripted_harness_env_reaches_commands() {
         .expect("spawn");
     agent.chat("check").await.expect("turn");
     let told = function_response_text(&fake, 1);
-    assert!(told.contains("probe=[env-value-6630]"), "{told}");
+    assert!(
+        told.contains("probe=[env-value-6630] gemini=[] google=[]"),
+        "{told}"
+    );
     agent.shutdown().await.expect("shutdown");
 }
 

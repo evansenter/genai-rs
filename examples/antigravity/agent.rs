@@ -36,7 +36,6 @@
 )]
 
 use futures_util::StreamExt;
-use genai_rs::CallableFunction;
 use genai_rs::antigravity::{
     AgentBehavior, AgentEvent, AntigravityAgent, BuiltinTool, Capabilities, QuestionAnswer,
     QuestionReply, policy,
@@ -122,7 +121,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .collect(),
             )
         })
-        .add_tool(GetWeatherCallable.declaration())
+        .add_tool(GetWeatherCallable)
         .add_policy(policy::deny_all())
         .add_policy(policy::allow("get_weather"))
         // The question tool is policy-gated like any other call; without

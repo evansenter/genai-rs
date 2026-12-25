@@ -87,6 +87,11 @@ pub(super) struct StandIn {
 impl StandIn {
     /// Opens `builder`'s conversation against a stand-in.
     pub(super) async fn open(builder: &mut AgentBuilder) -> (Opening, Self) {
+        Self::open_with(builder, json!({"cascadeId": MAIN})).await
+    }
+
+    /// Opens it with `response` as the harness's answer.
+    pub(super) async fn open_with(builder: &mut AgentBuilder, response: Value) -> (Opening, Self) {
         let dir = tempfile::tempdir().unwrap();
         let listener = tokio::net::TcpListener::bind("localhost:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -94,7 +99,7 @@ impl StandIn {
             let (socket, _) = listener.accept().await.unwrap();
             let mut ws = tokio_tungstenite::accept_async(socket).await.unwrap();
             ws.next().await.unwrap().unwrap();
-            let answer = json!({"initializeConversationResponse": {"cascadeId": MAIN}});
+            let answer = json!({"initializeConversationResponse": response});
             ws.send(Message::Text(answer.to_string().into()))
                 .await
                 .unwrap();
@@ -233,6 +238,14 @@ impl StandIn {
         }}))
         .await;
         self.hang_up().await;
+    }
+
+    /// Reports the session's usage so far, and the main trajectory's.
+    pub(super) async fn report_usage(&mut self, total: Value, main: Value) {
+        self.send(json!({"usageUpdate": {
+            "total": total, "agents": [{"trajectoryId": MAIN, "usage": main}]
+        }}))
+        .await;
     }
 
     pub(super) async fn call_tool(&mut self, id: &str, name: &str) {

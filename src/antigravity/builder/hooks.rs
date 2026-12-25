@@ -69,15 +69,12 @@ impl AgentBuilder {
     /// [`on_pre_tool`](Self::on_pre_tool)), but every second it takes is
     /// spent from that budget.
     ///
-    /// The hook only fires if [`BuiltinTool::AskQuestion`] is enabled —
-    /// it is *not* in [`Capabilities::read_only()`] (the default), so on a
-    /// default builder this hook is a no-op: the agent never asks, and
-    /// `spawn()` emits a `warn!` for the hook-set-but-builtin-disabled
-    /// combination. Enable it with
+    /// The hook needs [`BuiltinTool::AskQuestion`], which is not in
+    /// [`Capabilities::read_only()`] (the default): `spawn()` fails when
+    /// neither the agent nor a subagent enables it. Enable it with
     /// `Capabilities::read_only().enable(BuiltinTool::AskQuestion)`, which
     /// as a write-capable capability also needs a policy or
-    /// [`on_pre_tool`](Self::on_pre_tool) hook to pass the spawn-time
-    /// gate — and set
+    /// [`on_pre_tool`](Self::on_pre_tool) hook, and set
     /// [`with_agent_behavior(AgentBehavior::Interactive)`](Self::with_agent_behavior),
     /// without which the model is told nobody will answer.
     ///
@@ -136,11 +133,15 @@ impl AgentBuilder {
     /// of kind [`TurnFailure::Denied`](crate::antigravity::TurnFailure::Denied),
     /// the reason as its message, and the agent stays usable.
     ///
-    /// Not consulted on trigger turns (harness 0.1.23): a turn a
-    /// [trigger](Self::add_trigger) starts runs without asking it, though
-    /// its stop and post-turn hooks run. A gate meant for those turns
-    /// belongs in the trigger, which decides whether to send; `spawn()`
-    /// logs a warning when this hook and a trigger are both set.
+    /// It sees only the turns `chat` and `start_turn` start. The harness
+    /// does not ask it about a turn the agent starts itself, on a
+    /// [trigger](Self::add_trigger), a timer it set
+    /// ([`BuiltinTool::Schedule`](crate::antigravity::BuiltinTool::Schedule))
+    /// or a background command that ended, though the turn's tool, stop and
+    /// post-turn hooks run. Gate a trigger in the trigger, which decides
+    /// whether to send, and the rest with the tool that starts them;
+    /// `spawn()` logs a warning when this hook is set beside a trigger or
+    /// `schedule`.
     #[must_use]
     pub fn on_pre_turn(
         mut self,
@@ -159,7 +160,9 @@ impl AgentBuilder {
 
     /// Consulted when a tool call fails (a builtin, MCP or custom tool).
     /// Returning `Some(text)` replaces the error the model sees with
-    /// `text`, to steer it toward a fix; `None` keeps the harness's.
+    /// `text`, to steer it toward a fix; `None` keeps the harness's. A
+    /// custom tool fails when its call returns `Err` or panics; a result
+    /// that describes a problem is still a result.
     #[must_use]
     pub fn on_tool_error(
         mut self,

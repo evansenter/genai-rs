@@ -20,7 +20,7 @@ use super::{AgentBehavior, BuiltinTool, Capabilities, SubagentSkills, SystemInst
 /// # fn severity_classifier(category: String) -> String { category }
 ///
 /// let builder = AntigravityAgent::builder()
-///     .add_tool(severity_classifier_declaration())   // parent registration
+///     .add_tool(SeverityClassifierCallable)          // parent registration
 ///     .add_subagent(
 ///         Subagent::new("auditor")
 ///             .with_description("Audits one file for security issues.")
@@ -39,7 +39,7 @@ use super::{AgentBehavior, BuiltinTool, Capabilities, SubagentSkills, SystemInst
 /// dispatches a subagent's custom tool calls through the parent's tool
 /// registry. `spawn()` validates this and fails with
 /// [`AntigravityError::Config`](super::AntigravityError::Config) on a
-/// dangling reference.
+/// dangling reference, or when the builtin is not enabled.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Subagent {
     name: String,
@@ -103,11 +103,10 @@ impl Subagent {
     }
 
     /// Configures which built-in harness tools the subagent may use
-    /// (default: the read-only set). [`BuiltinTool::InvokeSubagent`] takes
-    /// effect only when the agent allows nesting
-    /// ([`AgentBuilder::with_max_subagent_depth`](super::AgentBuilder::with_max_subagent_depth)
-    /// of 2 or more); otherwise it is turned off, since the harness default
-    /// is one level.
+    /// (default: the read-only set). [`BuiltinTool::InvokeSubagent`] needs
+    /// an agent that allows nesting, with
+    /// [`AgentBuilder::with_max_subagent_depth`](super::AgentBuilder::with_max_subagent_depth)
+    /// of 2 or more; `spawn()` fails otherwise.
     #[must_use]
     pub fn with_capabilities(mut self, capabilities: Capabilities) -> Self {
         self.capabilities = capabilities;
@@ -164,6 +163,11 @@ impl Subagent {
         &self.name
     }
 
+    /// The built-in tools this subagent may use.
+    pub(super) fn capabilities(&self) -> &Capabilities {
+        &self.capabilities
+    }
+
     /// The custom tool names this subagent references.
     #[must_use]
     pub fn tool_names(&self) -> &[String] {
@@ -185,13 +189,6 @@ impl Subagent {
         context: SubagentWireContext<'_>,
     ) -> protocol::CustomAgent {
         let invokes = self.capabilities.is_enabled(BuiltinTool::InvokeSubagent);
-        if invokes && !context.nesting {
-            tracing::warn!(
-                "Subagent '{}' enables invoke_subagent, but the agent allows one level of \
-                 subagents (set with_max_subagent_depth(2) or more to nest); disabling it.",
-                self.name
-            );
-        }
         let mut harness_side_tools = self.capabilities.to_harness_side_tools();
         harness_side_tools.subagents = Some(protocol::SubagentsConfig {
             enabled: invokes && context.nesting,

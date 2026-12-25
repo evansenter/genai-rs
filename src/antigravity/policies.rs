@@ -37,6 +37,7 @@ pub struct Policy {
     handler: Option<AskUserHandler>,
     reason: Option<String>,
     name: Option<String>,
+    unlisted: bool,
 }
 
 impl std::fmt::Debug for Policy {
@@ -49,6 +50,7 @@ impl std::fmt::Debug for Policy {
             .field("handler", &self.handler.is_some())
             .field("reason", &self.reason)
             .field("name", &self.name)
+            .field("unlisted", &self.unlisted)
             .finish()
     }
 }
@@ -71,6 +73,7 @@ impl Policy {
             handler: None,
             reason: None,
             name: None,
+            unlisted: false,
         }
     }
 
@@ -102,17 +105,17 @@ impl Policy {
     /// `when=`); other calls fall through to the next rule. A condition that
     /// panics denies the call (fail closed).
     ///
-    /// The condition reads the call's arguments in the tool's own schema
-    /// (`CommandLine`, `AbsolutePath`), and should treat a missing argument
-    /// as a match for a deny rule, or a renamed argument waves calls
-    /// through.
+    /// The condition reads the call's arguments with
+    /// [`command_line`](ToolInvocation::command_line) and
+    /// [`path`](ToolInvocation::path), or by their names in the tool's own
+    /// schema. It should treat a missing argument as a match for a deny
+    /// rule, or a renamed argument waves calls through.
     ///
     /// ```
     /// use genai_rs::antigravity::{ToolInvocation, policy};
     ///
-    /// let no_rm = policy::deny("run_command").when(|call| {
-    ///     call.args["CommandLine"].as_str().is_none_or(|cmd| cmd.contains("rm "))
-    /// });
+    /// let no_rm = policy::deny("run_command")
+    ///     .when(|call| call.command_line().is_none_or(|cmd| cmd.contains("rm ")));
     /// # let _ = no_rm;
     /// ```
     #[must_use]
@@ -137,6 +140,29 @@ impl Policy {
     pub fn with_name(mut self, name: impl Into<String>) -> Self {
         self.name = Some(name.into());
         self
+    }
+
+    /// Accepts a target `spawn()` does not know. It otherwise refuses one
+    /// that is no builtin, no tool added to the agent and no tool of its
+    /// MCP servers, since a rule for a misspelled name never matches. Use it
+    /// for a tool a newer harness offers.
+    ///
+    /// ```
+    /// use genai_rs::antigravity::policy;
+    ///
+    /// let rule = policy::deny("tool_of_a_newer_harness").unlisted();
+    /// # let _ = rule;
+    /// ```
+    #[must_use]
+    pub fn unlisted(mut self) -> Self {
+        self.unlisted = true;
+        self
+    }
+
+    /// Whether `spawn()` takes a target it does not know (see
+    /// [`unlisted`](Self::unlisted)).
+    pub(super) fn is_unlisted(&self) -> bool {
+        self.unlisted
     }
 
     /// Sets the handler that answers an ask rule (or the auto policy's
@@ -165,7 +191,7 @@ impl Policy {
 
     /// For a server-wide target, the servers it covers: `Some(Some(server))`
     /// for `mcp_<server>_*`, `Some(None)` for `mcp_*` (every server).
-    fn server_scope(&self) -> Option<Option<&str>> {
+    pub(super) fn server_scope(&self) -> Option<Option<&str>> {
         let rest = self.target.strip_prefix("mcp_")?.strip_suffix('*')?;
         if rest.is_empty() {
             return Some(None);
@@ -272,7 +298,8 @@ const WILDCARD: &str = "*";
 ///   names: `run_command`, `edit_file`, `create_file`, `view_file`,
 ///   `list_directory`, `search_directory`, `find_file`, `search_web`,
 ///   `read_url_content`, `generate_image`, `invoke_subagent`,
-///   `ask_question`, `finish`). `start_subagent`, the subagent builtin's
+///   `ask_question`, `schedule`, `finish`), or the
+///   [`BuiltinTool`](super::BuiltinTool) itself. `start_subagent`, the subagent builtin's
 ///   name before harness 0.1.18, still targets `invoke_subagent`.
 /// - MCP tools are matched as `mcp_<server>_<tool>`, every tool of a
 ///   server as `mcp_<server>_*`, and every MCP tool as `mcp_*`. The
@@ -280,7 +307,11 @@ const WILDCARD: &str = "*";
 ///   `mcp_git_*` covers server `git`, not server `git_admin`. (A full
 ///   name can still be read two ways when one server's name followed by
 ///   `_` starts another's; `spawn()` warns about such pairs.)
-/// - `"*"` matches everything.
+/// - `"*"` matches everything. A `*` anywhere else is not a pattern.
+///
+/// `spawn()` refuses a target that names no tool the agent could have, with
+/// the closest names in the error: a misspelled rule would never match.
+/// [`Policy::unlisted`] lets one through.
 ///
 /// `ask_question` is policy-gated like the rest on harness 0.1.18 and later:
 /// the call passes through the pre-tool hook before the question is posed,

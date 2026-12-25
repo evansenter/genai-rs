@@ -173,7 +173,7 @@ async fn assert_next_turns_survive(blocker: Blocker, abandon: Abandon) {
     let (release, blocked) = std::sync::mpsc::channel::<()>();
     let builder = scripted_agent(&fake).add_workspace(workspace.path().to_string_lossy());
     let builder = match blocker {
-        Blocker::HangingTool => builder.add_tool_service(Arc::new(HangingService(started.clone()))),
+        Blocker::HangingTool => builder.add_tool_service(HangingService(started.clone())),
         Blocker::PendingHook => {
             let blocked = Mutex::new(blocked);
             let hook_started = started.clone();
@@ -276,7 +276,7 @@ async fn test_scripted_a_trigger_after_an_abandoned_chat_gets_its_own_turn() {
     let fake = FakeGemini::routed(move |request, _| reply_to(&request.json(), &hanging_call)).await;
     let (fire, fired) = tokio::sync::oneshot::channel::<()>();
     let agent = scripted_agent(&fake)
-        .add_tool_service(Arc::new(HangingService(started.clone())))
+        .add_tool_service(HangingService(started.clone()))
         .add_custom_trigger(|ctx| async move {
             let _ = fired.await;
             ctx.send(SECOND).await
@@ -356,7 +356,7 @@ async fn test_scripted_a_turn_timeout_halts_its_turn_once() {
     // Room for one model round trip on a slow runner, so the turn after
     // the timeout completes under the same budget.
     let agent = scripted_agent(&fake)
-        .add_tool_service(Arc::new(HangingService(started)))
+        .add_tool_service(HangingService(started))
         .with_turn_timeout(Duration::from_secs(5))
         .spawn()
         .await

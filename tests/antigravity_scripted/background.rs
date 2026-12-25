@@ -231,7 +231,7 @@ async fn test_scripted_an_unwatched_turn_runs_its_tools_and_hooks() {
     let outcomes: Arc<Mutex<Vec<ToolOutcome>>> = Arc::default();
     let seen = Arc::clone(&outcomes);
     let agent = scripted_agent(&fake)
-        .add_tool(ScriptedLookupCallable.declaration())
+        .add_tool(ScriptedLookupCallable)
         .add_custom_trigger(|ctx| async move { ctx.send("tick-7030").await })
         .on_post_tool(move |outcome| seen.lock().unwrap().push(outcome.clone()))
         .spawn()
@@ -341,7 +341,7 @@ async fn test_scripted_two_subagents_whose_tools_need_each_other_finish() {
     let agent = scripted_agent(&fake)
         .with_capabilities(Capabilities::all())
         .add_policy(policy::allow_all())
-        .add_tool_service(Arc::new(RendezvousService(Arc::clone(&meeting))))
+        .add_tool_service(RendezvousService(Arc::clone(&meeting)))
         .spawn()
         .await
         .expect("spawn");
@@ -489,7 +489,7 @@ async fn test_scripted_a_cancel_belongs_to_its_turn() {
     .await;
     let inspector = Arc::new(WireCapture::default());
     let agent = scripted_agent(&fake)
-        .add_tool_service(Arc::new(HangingService(started.clone())))
+        .add_tool_service(HangingService(started.clone()))
         .add_wire_inspector(inspector.clone())
         .spawn()
         .await
@@ -563,8 +563,8 @@ async fn test_scripted_panics_in_tools_and_hooks_leave_the_session_whole() {
     ])
     .await;
     let agent = scripted_agent(&fake)
-        .add_tool_service(Arc::new(Panics))
-        .add_tool(ScriptedLookupCallable.declaration())
+        .add_tool_service(Panics)
+        .add_tool(ScriptedLookupCallable)
         .on_pre_tool(|invocation| {
             assert!(invocation.name != "scripted_lookup", "gate-panic-7403");
             PreToolDecision::Allow

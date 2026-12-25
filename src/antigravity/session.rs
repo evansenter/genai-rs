@@ -12,7 +12,7 @@ use tokio_tungstenite::tungstenite;
 use tokio_tungstenite::tungstenite::client::ClientRequestBuilder;
 use tokio_tungstenite::tungstenite::error::ProtocolError;
 use tokio_tungstenite::tungstenite::http::Uri;
-use tokio_tungstenite::tungstenite::protocol::Message;
+use tokio_tungstenite::tungstenite::protocol::{Message, WebSocketConfig};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 use super::AntigravityError;
@@ -130,12 +130,18 @@ impl Session {
             source: Box::new(e),
         })?;
         let request = ClientRequestBuilder::new(uri).with_header("x-goog-api-key", api_key);
+        // No size limits, which guard against a peer that is not trusted:
+        // a resumed conversation arrives whole, in one frame, and the
+        // default limit of 16 MiB made a large one impossible to resume.
+        let config = WebSocketConfig::default()
+            .max_frame_size(None)
+            .max_message_size(None);
 
         let mut attempt = 0;
         loop {
             let connected = tokio::time::timeout(
                 CONNECT_ATTEMPT_TIMEOUT,
-                tokio_tungstenite::connect_async(request.clone()),
+                tokio_tungstenite::connect_async_with_config(request.clone(), Some(config), false),
             )
             .await
             .unwrap_or_else(|_| {

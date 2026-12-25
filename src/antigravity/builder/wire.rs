@@ -34,7 +34,7 @@ impl AgentBuilder {
             .then(|| workspace_announcement(&self.workspaces));
         let subagent_context = SubagentWireContext {
             workspace_note: workspace_note.as_deref(),
-            nesting: options.max_subagent_depth.is_some_and(|depth| depth >= 2),
+            nesting: self.nests_subagents(),
             disable_define_subagent_tool: !options.define_subagent_tool,
         };
         let custom_subagents = self

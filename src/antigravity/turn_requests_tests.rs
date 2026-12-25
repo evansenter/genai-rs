@@ -29,7 +29,7 @@ async fn test_a_hook_can_reach_the_callers_runtime() {
 /// The caller's code with nothing set.
 fn bare_client() -> ClientCode {
     ClientCode {
-        dispatcher: ToolDispatcher::new(vec![], &[]),
+        dispatcher: ToolDispatcher::new(&[], &[]),
         policy_engine: Arc::new(PolicyEngine::new(Vec::new())),
         pre_tool: None,
         questions: None,

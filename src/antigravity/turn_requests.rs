@@ -150,7 +150,7 @@ impl ClientCode {
         match request {
             Request::Tool(call) => tool_response(
                 call.id.clone().unwrap_or_default(),
-                &serde_json::json!({ "error": format!("Tool execution denied: {why}") }),
+                Err(format!("Tool execution denied: {why}")),
             ),
             Request::Hook(request) => {
                 let mut response = protocol::CallHookResponse {
@@ -258,8 +258,9 @@ impl ClientCode {
         questions_response(step, reply)
     }
 
-    /// Runs a custom (client-executed) tool through the crate's function
-    /// registry / tool services.
+    /// Runs a custom (client-executed) tool. One that fails is answered
+    /// with an error rather than a result, which is what makes the harness
+    /// call the tool-error hook for it.
     ///
     /// Policies and the pre-tool hook already judged the call: the harness
     /// asks the pre-tool callback before it dispatches a custom tool
@@ -279,12 +280,9 @@ impl ClientCode {
             Ok(args) => args,
             Err(error) => {
                 tracing::warn!("Not running custom tool '{name}': {error}");
-                let refusal = serde_json::json!({
-                    "error": format!(
-                        "Tool execution denied: the arguments could not be parsed ({error})"
-                    )
-                });
-                return (tool_response(id, &refusal), Note::None);
+                let refusal =
+                    format!("Tool execution denied: the arguments could not be parsed ({error})");
+                return (tool_response(id, Err(refusal)), Note::None);
             }
         };
 
@@ -292,19 +290,11 @@ impl ClientCode {
         let result = self.dispatcher.execute(&name, args).await;
         if let Some(post_tool) = self.post_tool.clone() {
             // Hand the hook the inner value, not the `{"result": ...}`
-            // wire envelope the harness expects (Item: unwrap
-            // ToolOutcome.result). The error branch keeps the
-            // envelope's error string.
-            let error = normalize_tool_error(
-                result
-                    .get("error")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
-            );
+            // wire envelope the harness expects.
             let outcome = ToolOutcome {
                 name: name.clone(),
-                result: error.is_none().then(|| unwrap_result_value(&result)),
-                error,
+                result: result.as_ref().ok().map(unwrap_result_value),
+                error: result.as_ref().err().cloned(),
                 trajectory_id: trajectory_id.clone(),
             };
             running.set(format!("the post-tool hook for '{name}'"));
@@ -315,7 +305,7 @@ impl ClientCode {
                 .insert(id.clone());
         }
         (
-            tool_response(id.clone(), &result),
+            tool_response(id.clone(), result),
             Note::Dispatched {
                 name,
                 id,
@@ -496,10 +486,16 @@ fn gate_failed(gate: &str, failure: &str) -> PreToolDecision {
     PreToolDecision::deny(format!("the {gate} failed: {failure} (failing closed)"))
 }
 
-fn tool_response(id: String, result: &Value) -> InputEvent {
+/// A tool call's answer: its result, or the error the model sees.
+fn tool_response(id: String, result: Result<Value, String>) -> InputEvent {
+    let (response_json, error_message) = match result {
+        Ok(result) => (Some(result.to_string()), None),
+        Err(error) => (None, Some(error)),
+    };
     InputEvent::ToolResponse(protocol::ToolResponse {
         id,
-        response_json: Some(result.to_string()),
+        response_json,
+        error_message,
         ..Default::default()
     })
 }

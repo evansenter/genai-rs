@@ -136,6 +136,8 @@ mod options;
 mod parity;
 #[path = "antigravity_scripted/policies.rs"]
 mod policies;
+#[path = "antigravity_scripted/schedule.rs"]
+mod schedule;
 #[path = "antigravity_scripted/skills.rs"]
 mod skills;
 #[path = "antigravity_scripted/subagents.rs"]
@@ -325,7 +327,7 @@ async fn test_scripted_custom_tool_runs_and_a_policy_can_deny_it() {
     let hook_outcomes = Arc::clone(&outcomes);
     let before = SCRIPTED_TOOL_CALLS.load(Ordering::SeqCst);
     let agent = scripted_agent(&fake)
-        .add_tool(ScriptedLookupCallable.declaration())
+        .add_tool(ScriptedLookupCallable)
         .on_post_tool(move |outcome| hook_outcomes.lock().unwrap().push(outcome.clone()))
         .spawn()
         .await
@@ -355,7 +357,7 @@ async fn test_scripted_custom_tool_runs_and_a_policy_can_deny_it() {
     ])
     .await;
     let agent = scripted_agent(&fake)
-        .add_tool(ScriptedLookupCallable.declaration())
+        .add_tool(ScriptedLookupCallable)
         .add_policy(policy::deny("scripted_lookup"))
         .spawn()
         .await
@@ -727,7 +729,7 @@ async fn test_scripted_turn_deadline_bounds_a_hung_custom_tool() {
         ])
         .await;
         let agent = scripted_agent(&fake)
-            .add_tool_service(Arc::new(HangingService(started.clone())))
+            .add_tool_service(HangingService(started.clone()))
             .with_turn_timeout(budget)
             .spawn()
             .await
@@ -800,7 +802,7 @@ async fn test_scripted_turn_deadline_bounds_a_blocking_sync_tool() {
         ])
         .await;
         let agent = scripted_agent(&fake)
-            .add_tool(BlockingScriptedToolCallable.declaration())
+            .add_tool(BlockingScriptedToolCallable)
             .with_turn_timeout(budget)
             .spawn()
             .await

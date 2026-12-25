@@ -343,7 +343,12 @@ impl ToolAction {
         }
     }
 
-    /// The action's arguments as JSON (for policy predicates and hooks).
+    /// The action's arguments as JSON, for display and logs: the harness's
+    /// record of the step, under its own names (`commandLine`, `filePath`).
+    /// They are not the names a policy condition or a pre-tool hook reads
+    /// in [`ToolInvocation::args`](super::ToolInvocation::args), which are
+    /// the model's (`CommandLine`, `AbsolutePath`). [`Self::Denied`] has no
+    /// record, and keeps the model's.
     #[must_use]
     pub fn args(&self) -> Value {
         let result = match self {

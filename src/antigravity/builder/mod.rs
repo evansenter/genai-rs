@@ -18,7 +18,7 @@ use super::{
     handshake, triggers,
 };
 use crate::wire::WireInspector;
-use crate::{FunctionDeclaration, ToolService};
+use crate::{CallableFunction, ToolService};
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -26,6 +26,7 @@ use std::time::Duration;
 
 mod hooks;
 mod options;
+mod policy_targets;
 mod validate;
 mod wire;
 mod workspaces;
@@ -81,7 +82,7 @@ pub struct AgentBuilder {
     model: Option<String>,
     system_instructions: Option<SystemInstructions>,
     workspaces: Vec<String>,
-    tools: Vec<FunctionDeclaration>,
+    tools: Vec<Arc<dyn CallableFunction>>,
     tool_services: Vec<Arc<dyn ToolService>>,
     mcp_servers: Vec<McpServer>,
     policies: Vec<Policy>,
@@ -179,6 +180,11 @@ impl AgentBuilder {
 
     /// Sets the Gemini API key used by the harness for model calls.
     ///
+    /// The harness is then started without `GEMINI_API_KEY` and
+    /// `GOOGLE_API_KEY` in its environment, so the commands it runs
+    /// (`run_command`) and its MCP servers do not see your key. Set the
+    /// variable with [`Self::add_harness_env`] to give them one.
+    ///
     /// A blank key (empty or whitespace) counts as no key: the harness
     /// would treat it as unset and fall back to its environment's
     /// `GEMINI_API_KEY`, so `spawn()` treats it the same way.
@@ -200,10 +206,7 @@ impl AgentBuilder {
     /// environment's `GEMINI_API_KEY` and sends *that* to the custom host
     /// (harness 0.1.23), which would hand a real key
     /// to whatever the URL names. Pass the key that host expects, or any
-    /// placeholder for a server that checks none. As a second guard, the
-    /// harness is started without `GEMINI_API_KEY` and `GOOGLE_API_KEY` in
-    /// its environment while a base URL is set, so commands it runs
-    /// (`run_command`) don't see them either.
+    /// placeholder for a server that checks none.
     #[must_use]
     pub fn with_gemini_base_url(mut self, base_url: impl Into<String>) -> Self {
         self.gemini_base_url = Some(base_url.into());
@@ -242,20 +245,34 @@ impl AgentBuilder {
         self
     }
 
-    /// Adds a custom tool by declaration. Execution resolves through the
-    /// crate's global function registry (`#[tool]` macro), exactly like the
-    /// Interactions-API auto-function path.
+    /// Adds a custom tool: the `<Name>Callable` the `#[tool]` macro
+    /// generates, or a [`CallableFunction`] of your own.
+    ///
+    /// ```rust,no_run
+    /// use genai_rs::antigravity::AntigravityAgent;
+    /// use genai_rs_macros::tool;
+    ///
+    /// /// Looks up an order's status.
+    /// #[tool(order_id(description = "The order's id"))]
+    /// fn order_status(order_id: String) -> String {
+    ///     format!("{order_id}: shipped")
+    /// }
+    ///
+    /// let builder = AntigravityAgent::builder().add_tool(OrderStatusCallable);
+    /// # let _ = builder;
+    /// ```
     #[must_use]
-    pub fn add_tool(mut self, declaration: FunctionDeclaration) -> Self {
-        self.tools.push(declaration);
+    pub fn add_tool(mut self, tool: impl CallableFunction + 'static) -> Self {
+        self.tools.push(Arc::new(tool));
         self
     }
 
-    /// Registers a [`ToolService`] providing stateful custom tools. Each
-    /// call adds a service; the tools of every one are declared.
+    /// Adds a [`ToolService`], whose tools share state. Pass a clone of an
+    /// `Arc` to share the service itself, with another agent or with the
+    /// Interactions API.
     #[must_use]
-    pub fn add_tool_service(mut self, service: Arc<dyn ToolService>) -> Self {
-        self.tool_services.push(service);
+    pub fn add_tool_service(mut self, service: impl ToolService + 'static) -> Self {
+        self.tool_services.push(Arc::new(service));
         self
     }
 
@@ -276,6 +293,10 @@ impl AgentBuilder {
     /// open), subject to the pre-tool hook.
     ///
     /// Policies judge a subagent's calls too (since harness 0.1.24).
+    ///
+    /// `spawn()` fails with [`AntigravityError::Config`] on a rule for a
+    /// tool the agent could not have, which is usually a misspelled name
+    /// (see [`Policy::unlisted`]).
     ///
     /// [`policy`]: super::policy
     #[must_use]
@@ -458,9 +479,9 @@ impl AgentBuilder {
     }
 
     /// Adds a static subagent the parent agent can delegate to via the
-    /// `invoke_subagent` builtin (enable it with [`Self::with_capabilities`];
-    /// it is write-capable, so the safety gate requires a policy or
-    /// pre-tool hook). Nesting, the allow-list and `define_subagent` are set
+    /// `invoke_subagent` builtin, which must be enabled with
+    /// [`Self::with_capabilities`] (it is write-capable, so the safety gate
+    /// requires a policy or pre-tool hook). Nesting, the allow-list and `define_subagent` are set
     /// with [`Self::with_max_subagent_depth`],
     /// [`Self::with_allowed_subagents`] and
     /// [`Self::with_define_subagent_tool`]. This agent's policies, pre-tool
@@ -471,7 +492,7 @@ impl AgentBuilder {
     /// Custom tools listed on the subagent (by name) must also be
     /// registered on this builder (`add_tool` / `add_tool_service`);
     /// `spawn()` fails with [`AntigravityError::Config`] on a dangling
-    /// reference or a duplicate subagent name.
+    /// reference, a duplicate subagent name, or without the builtin.
     #[must_use]
     pub fn add_subagent(mut self, subagent: Subagent) -> Self {
         self.subagents.push(subagent);
@@ -526,9 +547,9 @@ impl AgentBuilder {
 
     /// Starts the harness and opens the conversation.
     pub(super) async fn open(&mut self) -> Result<Opening, AntigravityError> {
-        let dispatcher = ToolDispatcher::new(self.tools.clone(), &self.tool_services);
+        let dispatcher = ToolDispatcher::new(&self.tools, &self.tool_services);
         self.validate(&dispatcher)?;
-        self.warn_trigger_turns_skip_pre_turn();
+        self.warn_turns_that_skip_pre_turn();
         let policy_engine = PolicyEngine::new(self.policies.clone());
 
         let binary = process::discover_harness(self.harness_path.as_deref()).await?;
@@ -551,11 +572,8 @@ impl AgentBuilder {
             }),
             env: self.options.harness_env.clone(),
         };
-        // With a custom host, the harness gets no key to fall back on: the
-        // configured one is the only key it can send there.
-        let scrub_key_env = self.gemini_base_url.is_some();
         let (mut harness, output_config) =
-            HarnessProcess::spawn(&binary, &input_config, scrub_key_env, &wire).await?;
+            HarnessProcess::spawn(&binary, &input_config, self.withholds_env_key(), &wire).await?;
         if let Err(e) = self.refuse_subagents_an_old_harness_lets_loose(harness.version()) {
             harness.kill().await;
             return Err(e);
@@ -623,17 +641,26 @@ impl AgentBuilder {
         }
     }
 
-    /// Warns when a pre-turn hook and a trigger are both set: harness
-    /// 0.1.23 never consults the hook on a trigger's turn. Not a refusal, as
-    /// a caller may want the hook for its own turns only.
-    fn warn_trigger_turns_skip_pre_turn(&self) {
-        if self.lifecycle.pre_turn.is_some()
-            && !(self.triggers.is_empty() && self.custom_triggers.is_empty())
-        {
+    /// Warns when a pre-turn hook is set beside something that starts turns
+    /// the harness does not ask it about: a trigger, or the agent's own
+    /// timers. Not a refusal, as a caller may want the hook for its own
+    /// turns only.
+    fn warn_turns_that_skip_pre_turn(&self) {
+        if self.lifecycle.pre_turn.is_none() {
+            return;
+        }
+        if !(self.triggers.is_empty() && self.custom_triggers.is_empty()) {
             tracing::warn!(
-                "on_pre_turn is set beside a trigger, and harness 0.1.23 does not consult the \
+                "on_pre_turn is set beside a trigger, and the harness does not consult the \
                  pre-turn hook on a turn a trigger starts: a trigger's turn runs without it. \
                  Decide in the trigger whether to send."
+            );
+        }
+        if self.capabilities.is_enabled(super::BuiltinTool::Schedule) {
+            tracing::warn!(
+                "on_pre_turn is set beside BuiltinTool::Schedule, and the harness does not \
+                 consult the pre-turn hook on a turn the agent's own timer starts. Gate the \
+                 schedule tool to decide which timers it may set."
             );
         }
     }
@@ -643,6 +670,20 @@ impl AgentBuilder {
     /// `GEMINI_API_KEY`, so a blank key must count as none here too.
     fn api_key(&self) -> Option<&str> {
         self.api_key.as_deref().filter(|key| !key.trim().is_empty())
+    }
+
+    /// Whether the harness starts without the environment's API key: when it
+    /// is given one of its own. (A base URL needs one, so the environment's
+    /// key can never go to a custom host.)
+    fn withholds_env_key(&self) -> bool {
+        self.api_key().is_some()
+    }
+
+    /// Whether a subagent may invoke subagents of its own.
+    fn nests_subagents(&self) -> bool {
+        self.options
+            .max_subagent_depth
+            .is_some_and(|depth| depth >= 2)
     }
 
     /// Whether the agent's own commands run in the OS sandbox: asked for,

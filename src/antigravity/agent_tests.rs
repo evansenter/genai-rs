@@ -13,7 +13,7 @@ use super::super::driver::SESSION_END_TIMEOUT;
 use super::super::stand_in::{GUARD, MAIN, STAND_IN_STDERR, StandIn, hold_the_sink, logged, logs};
 use super::*;
 use crate::antigravity::{AgentEvent, DEFAULT_TURN_TIMEOUT, Prompt, TurnFailure};
-use crate::function_calling::{CallableFunction, ToolService};
+use crate::function_calling::CallableFunction;
 use crate::{FunctionDeclaration, FunctionFuture, FunctionParameters};
 
 /// Fails the test when `call` outlasts [`GUARD`].
@@ -70,14 +70,6 @@ impl CallableFunction for Tool {
     }
 }
 
-struct Tools(Vec<Arc<dyn CallableFunction>>);
-
-impl ToolService for Tools {
-    fn tools(&self) -> Vec<Arc<dyn CallableFunction>> {
-        self.0.clone()
-    }
-}
-
 fn tool<F>(name: &'static str, body: impl Fn() -> F + Send + Sync + 'static) -> AgentBuilder
 where
     F: Future<Output = Value> + Send + 'static,
@@ -86,7 +78,7 @@ where
         let run = body();
         Box::pin(async move { Ok(run.await) })
     });
-    AntigravityAgent::builder().add_tool_service(Arc::new(Tools(vec![Arc::new(Tool(name, body))])))
+    AntigravityAgent::builder().add_tool(Tool(name, body))
 }
 
 #[test]
@@ -740,4 +732,101 @@ fn test_a_session_end_hook_that_overruns_ends_session_end_at_its_bound() {
 async fn test_the_main_trajectory_is_the_conversation() {
     let (agent, _harness) = StandIn::spawn(AntigravityAgent::builder()).await;
     assert_eq!(agent.conversation_id(), Some(MAIN));
+}
+
+// =============================================================================
+// What a session starts with, uses and is told
+// =============================================================================
+
+#[tokio::test]
+async fn test_a_saved_conversation_of_any_size_can_be_resumed() {
+    // Over tungstenite's default limits, of 16 MiB for a frame and 64 MiB
+    // for a message: the harness sends the history as one frame.
+    let long = "x".repeat(65 * 1024 * 1024);
+    let response = json!({"cascadeId": MAIN, "history": [{"text": long}]});
+    let mut builder = AntigravityAgent::builder();
+    let (opening, _harness) = StandIn::open_with(&mut builder, response).await;
+    let agent = builder.run(opening);
+    let restored = agent.initial_history()[0].text.as_deref().map(str::len);
+    assert_eq!(restored, Some(long.len()));
+}
+
+fn used(total: u64) -> Value {
+    json!({"totalTokenCount": total.to_string()})
+}
+
+fn total(usage: Option<super::super::protocol::UsageMetadata>) -> Option<u64> {
+    usage.and_then(|usage| usage.total_token_count)
+}
+
+#[tokio::test]
+async fn test_a_resumed_session_counts_from_its_saved_usage() {
+    let response = json!({
+        "cascadeId": MAIN, "cumulativeUsage": used(100),
+        "trajectoryUsage": [
+            {"trajectoryId": MAIN, "usage": used(90)},
+            {"trajectoryId": "earlier-subagent", "usage": used(10)}
+        ]
+    });
+    let mut builder = AntigravityAgent::builder();
+    let (opening, mut harness) = StandIn::open_with(&mut builder, response).await;
+    let agent = builder.run(opening);
+    assert_eq!(total(agent.total_usage()), Some(100));
+
+    let turn = agent.start_turn("one");
+    harness.expect("userInput").await;
+    harness.echo_user().await;
+    harness.report_usage(used(107), used(97)).await;
+    harness.finish("1").await;
+    let response = turn.response().await.expect("turn");
+    assert_eq!(total(response.usage().cloned()), Some(7));
+    assert_eq!(total(agent.total_usage()), Some(107));
+    let by_trajectory = agent.usage_by_trajectory();
+    assert_eq!(total(by_trajectory.get(MAIN).cloned()), Some(97));
+    assert_eq!(
+        total(by_trajectory.get("earlier-subagent").cloned()),
+        Some(10)
+    );
+}
+
+#[tokio::test]
+async fn test_a_failed_turns_usage_can_still_be_read() {
+    let (agent, mut harness) = StandIn::spawn(AntigravityAgent::builder()).await;
+    assert_eq!(agent.total_usage(), None);
+    assert!(agent.usage_by_trajectory().is_empty());
+    let turn = agent.start_turn("one");
+    harness.expect("userInput").await;
+    harness.echo_user().await;
+    harness.report_usage(used(31), used(31)).await;
+    harness.fail_backend(400).await;
+    turn.response().await.unwrap_err();
+    assert!(!agent.is_alive());
+    assert_eq!(total(agent.total_usage()), Some(31));
+}
+
+#[tokio::test]
+async fn test_a_failing_tool_is_answered_with_an_error_not_a_result() {
+    let body: Body = Box::new(|| {
+        Box::pin(async { Err(crate::FunctionError::ArgumentMismatch("no-4410".into())) })
+    });
+    let builder = AntigravityAgent::builder()
+        .add_tool(Tool("fails", body))
+        .add_tool(Tool(
+            "reports",
+            Box::new(|| Box::pin(async { Ok(json!({"error": "found-4411"})) })),
+        ));
+    let (agent, mut harness) = StandIn::spawn(builder).await;
+    let _turn = agent.start_turn("one");
+    harness.expect("userInput").await;
+    harness.echo_user().await;
+    harness.call_tool("c1", "fails").await;
+    let answer = harness.expect("toolResponse").await;
+    let error = answer["errorMessage"].as_str().expect("an error");
+    assert!(error.contains("no-4410"), "{error}");
+    assert!(answer.get("responseJson").is_none(), "{answer}");
+    // A result that speaks of an error is the tool's result.
+    harness.call_tool("c2", "reports").await;
+    let answer = harness.expect("toolResponse").await;
+    assert!(answer.get("errorMessage").is_none(), "{answer}");
+    assert_eq!(answer["responseJson"], r#"{"error":"found-4411"}"#);
 }

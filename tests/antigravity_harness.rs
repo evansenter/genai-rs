@@ -28,7 +28,6 @@
 )]
 
 use futures_util::StreamExt;
-use genai_rs::CallableFunction;
 use genai_rs::antigravity::{
     AgentBehavior, AgentEvent, AntigravityAgent, AntigravityError, BuiltinTool, Capabilities,
     policy,
@@ -62,7 +61,7 @@ async fn test_antigravity_spawn_handshake_init_roundtrip() {
         .with_model(genai_rs::DEFAULT_MODEL)
         .with_save_dir(dir.path().to_string_lossy())
         .with_system_instructions("test instructions")
-        .add_tool(AntigravityTestWeatherCallable.declaration())
+        .add_tool(AntigravityTestWeatherCallable)
         .spawn()
         .await
         .expect("spawn + handshake + init should succeed without a valid API key");
@@ -128,7 +127,7 @@ async fn test_antigravity_subagent_config_accepted_at_init() {
     let agent = AntigravityAgent::builder()
         .with_api_key("dummy-key-subagent-test")
         .with_model(genai_rs::DEFAULT_MODEL)
-        .add_tool(AntigravityTestWeatherCallable.declaration())
+        .add_tool(AntigravityTestWeatherCallable)
         .add_subagent(
             Subagent::new("weather-checker")
                 .with_description("Looks up the weather for one city.")
@@ -197,7 +196,7 @@ async fn test_antigravity_custom_tool_roundtrip() {
             "You must use the antigravity_test_weather tool to answer weather questions.",
         )
         .with_capabilities(Capabilities::none().enable(BuiltinTool::Finish))
-        .add_tool(AntigravityTestWeatherCallable.declaration())
+        .add_tool(AntigravityTestWeatherCallable)
         .add_policy(policy::deny_all())
         .add_policy(policy::allow("antigravity_test_weather"))
         .spawn()
@@ -252,7 +251,7 @@ async fn test_antigravity_policy_denies_custom_tool() {
             "Always try the antigravity_test_weather tool first for weather questions. \
              If a tool fails, say TOOL-DENIED and stop.",
         )
-        .add_tool(AntigravityTestWeatherCallable.declaration())
+        .add_tool(AntigravityTestWeatherCallable)
         .add_policy(policy::deny("antigravity_test_weather"))
         .add_policy(policy::allow_all())
         .spawn()

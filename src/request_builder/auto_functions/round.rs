@@ -209,7 +209,7 @@ fn auto_discover_tools(
 ) {
     let mut service_declarations: Vec<_> = service_functions
         .values()
-        .map(|f| f.declaration())
+        .map(CallableFunction::declaration)
         .collect();
     // HashMap order is arbitrary; keep the wire deterministic.
     service_declarations.sort_by(|a, b| a.name().cmp(b.name()));
