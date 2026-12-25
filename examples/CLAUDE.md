@@ -6,6 +6,8 @@ live against the API and exit 0 (`cargo run --example <name>` with
 `GEMINI_API_KEY` set; add `--features antigravity` for the harness examples) —
 run it before committing a change to it. A subset is smoke-run in CI
 (`example-smoke` and the antigravity smoke step in `.github/workflows/rust.yml`).
+`task_board` is too costly for that: the job `task-board` runs it weekly and on
+`workflow_dispatch`, and scripted tests cover it on every PR.
 
 - **One feature per example, shown for real.** No code printed as text, no
   canned output presented as a result, no simulated delays. Stub data in a

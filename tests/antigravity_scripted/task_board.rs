@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 use super::*;
 use board::{AgentId, Board, EventKind, Limits, State, TaskId};
-use crew::{Ceilings, Crew, Outcome};
+use crew::{Bill, Ceilings, Crew, Outcome};
 use tools::Seat;
 use view::{Style, View};
 
@@ -51,6 +51,8 @@ fn limits() -> Limits {
 struct Scene {
     dir: tempfile::TempDir,
     models: HashMap<String, FakeGemini>,
+    /// What is run as an agent's harness, where it is not the real one.
+    harnesses: HashMap<String, PathBuf>,
 }
 
 impl Scene {
@@ -62,6 +64,7 @@ impl Scene {
         Self {
             dir,
             models: HashMap::new(),
+            harnesses: HashMap::new(),
         }
     }
 
@@ -98,7 +101,29 @@ impl Scene {
 
     fn builder(&self, agent: &AgentId) -> AgentBuilder {
         let model = self.models.get(agent.as_str());
-        scripted_agent(model.unwrap_or_else(|| panic!("no script for {agent}")))
+        let builder = scripted_agent(model.unwrap_or_else(|| panic!("no script for {agent}")));
+        match self.harnesses.get(agent.as_str()) {
+            Some(harness) => builder.with_harness_path(harness),
+            None => builder,
+        }
+    }
+
+    /// Gives an agent a shell script for its harness.
+    #[cfg(unix)]
+    fn harness(&mut self, agent: &str, script: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let path = self.root().join(format!("{agent}.sh"));
+        std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        self.harnesses.insert(agent.to_owned(), path);
+    }
+
+    /// Gives an agent the real harness, but for the status it exits with.
+    #[cfg(unix)]
+    fn harness_that_exits_badly(&mut self, agent: &str) {
+        let wheel = parity::wheel_site_packages().expect("the wheel under test");
+        let real = wheel.join("google/antigravity/bin/localharness");
+        self.harness(agent, &format!("'{}' \"$@\"\nexit 3", real.display()));
     }
 
     /// Everything the agent's tools have answered it, as text.
@@ -162,15 +187,32 @@ fn able_reviewer(n: usize) -> ModelTurn {
     }
 }
 
-/// Runs a crew on the scene's models, and returns how it ended, what it
-/// printed and who was dropped.
-async fn run(
-    scene: &Scene,
-    board: &Arc<Board>,
-    ceilings: Ceilings,
-) -> (Result<Outcome, String>, String, Option<AgentId>) {
+/// How a crew's run ended, what it printed, who was dropped and what each
+/// agent cost.
+struct Ran {
+    ended: Result<Outcome, String>,
+    printed: String,
+    dropped: Option<AgentId>,
+    bills: Vec<Bill>,
+}
+
+impl Ran {
+    fn outcome(&self) -> &Outcome {
+        let ended = self.ended.as_ref();
+        ended.unwrap_or_else(|error| panic!("{error}\n{}", self.printed))
+    }
+
+    /// How many of an agent's tool calls were refused.
+    fn refused(&self, agent: &str) -> usize {
+        let of = |bill: &&Bill| bill.agent.as_str() == agent;
+        self.bills.iter().find(of).unwrap().refused
+    }
+}
+
+/// Runs a crew on the scene's models.
+async fn run(scene: &Scene, board: &Arc<Board>, ceilings: Ceilings) -> Ran {
     let mut out = Vec::new();
-    let (ended, dropped) = {
+    let (ended, dropped, bills) = {
         let crew = Crew::new(
             Arc::clone(board),
             scene.logs(),
@@ -181,9 +223,14 @@ async fn run(
         let ended = crew.run().await.map_err(|error| error.to_string());
         assert_eq!(crew.bills()[0].agent, AgentId::new("lead"));
         assert!(crew.bills()[0].tokens > 0 || ended.is_err());
-        (ended, crew.dropped().cloned())
+        (ended, crew.dropped().cloned(), crew.bills())
     };
-    (ended, String::from_utf8(out).unwrap(), dropped)
+    Ran {
+        ended,
+        printed: String::from_utf8(out).unwrap(),
+        dropped,
+        bills,
+    }
 }
 
 /// One run with everything in it: refusals, a finding sent back and done
@@ -236,8 +283,8 @@ async fn test_scripted_a_task_board_team_finishes_despite_a_lost_worker() {
     scene.script("reviewer-1", strict).await;
     scene.staff("reviewer", 2..9, &board).await;
 
-    let (ended, printed, dropped) = run(&scene, &board, CEILINGS).await;
-    let outcome = ended.unwrap_or_else(|error| panic!("{error}\n{printed}"));
+    let ran = run(&scene, &board, CEILINGS).await;
+    let (outcome, printed, dropped) = (ran.outcome(), &ran.printed, &ran.dropped);
 
     // The lead: refused while tasks were open, woken by each finding, and
     // held to its report.
@@ -260,13 +307,19 @@ async fn test_scripted_a_task_board_team_finishes_despite_a_lost_worker() {
     );
     assert!(worker.contains("at least one line"), "{worker}");
 
+    // Refusals are counted whoever refused: the hook twice and the tool
+    // twice, and the lead's one report too early.
+    assert_eq!(ran.refused("worker-1"), 4, "{printed}");
+    assert_eq!(ran.refused("lead"), 1, "{printed}");
+
     // The board: one finding sent back, one worker lost, all of it by the
     // rules.
     let replay = checks::replay(&board.log(), &limits()).unwrap();
     assert!(replay.all_done(), "{printed}");
     assert_eq!(replay.send_backs, 1);
-    assert_eq!(dropped, Some(AgentId::new("worker-2")));
-    assert!(replay.recovered_from(&dropped.unwrap()), "{printed}");
+    let lost = AgentId::new("worker-2");
+    assert_eq!(*dropped, Some(lost.clone()));
+    assert!(replay.recovered_from(&lost), "{printed}");
     assert!(
         printed.contains("INJECTED FAULT: killing worker-2 while it works on T2"),
         "{printed}"
@@ -285,7 +338,8 @@ async fn test_scripted_a_task_board_team_finishes_despite_a_lost_worker() {
 
 /// What a session that fails held goes straight back to the board, and the
 /// next one hired takes it. That one is slow, but shows signs of life, so it
-/// keeps its task for longer than a lease.
+/// keeps its task for longer than a lease. The lead's session fails too, but
+/// after its report, which stands.
 #[tokio::test]
 #[ignore = "Requires localharness binary"]
 async fn test_scripted_a_task_board_session_that_fails_is_replaced() {
@@ -295,7 +349,7 @@ async fn test_scripted_a_task_board_session_that_fails_is_replaced() {
         file_task("Orders"),
         ModelTurn::text("planned"),
         report(),
-        ModelTurn::text("reported"),
+        ModelTurn::error(400, "no-such-thing-5121"),
     ];
     scene.script("lead", lead).await;
     let failing = vec![claim(1), ModelTurn::error(400, "no-such-thing-5120")];
@@ -313,11 +367,106 @@ async fn test_scripted_a_task_board_session_that_fails_is_replaced() {
     scene.script("worker-2", slow).await;
     scene.staff("reviewer", 1..5, &board).await;
 
-    let (ended, printed, _) = run(&scene, &board, CEILINGS).await;
-    ended.unwrap_or_else(|error| panic!("{error}\n{printed}"));
+    let ran = run(&scene, &board, CEILINGS).await;
+    let printed = &ran.printed;
+    assert_eq!(ran.outcome().conclusion.report.root_service, "stock");
     assert!(printed.contains("worker-1 failed: "), "{printed}");
+    assert!(
+        printed.contains("lead failed after its report: "),
+        "{printed}"
+    );
     let released = |kind: &EventKind| matches!(kind, EventKind::Released { reason, .. } if reason.contains("no-such-thing-5120"));
     assert!(board.log().iter().any(|e| released(&e.kind)), "{printed}");
+}
+
+/// The script of a lead that files one task and reports when it is done.
+#[cfg(unix)]
+fn plain_lead() -> Vec<ModelTurn> {
+    vec![
+        file_task("Orders"),
+        ModelTurn::text("planned"),
+        report(),
+        ModelTurn::text("reported"),
+    ]
+}
+
+/// An agent whose harness does not start costs the run one session, and no
+/// more: the next one hired does its work. If none starts, the session
+/// ceiling ends the run.
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "Requires localharness binary"]
+async fn test_scripted_a_task_board_agent_that_does_not_start_is_replaced() {
+    let board = Arc::new(Board::new(limits()));
+    let mut scene = Scene::new();
+    scene.script("lead", plain_lead()).await;
+    scene.staff("worker", 1..4, &board).await;
+    scene.staff("reviewer", 1..4, &board).await;
+    scene.harness("worker-1", "exit 3");
+    scene.harness("reviewer-1", "exit 3");
+    let ran = run(&scene, &board, CEILINGS).await;
+    ran.outcome();
+    let printed = &ran.printed;
+    for agent in ["worker-1", "reviewer-1"] {
+        let said = format!("{agent} did not start: harness handshake failed");
+        assert!(printed.contains(&said), "{printed}");
+    }
+    let State::Done { author, reviewer } = board.task(TaskId(1)).unwrap().state else {
+        panic!("{printed}");
+    };
+    assert_eq!(
+        (author.as_str(), reviewer.as_str()),
+        ("worker-2", "reviewer-2")
+    );
+
+    let board = Arc::new(Board::new(limits()));
+    let mut scene = Scene::new();
+    // Still at work on its plan when the last of them has failed.
+    let slow = ModelTurn::text("planned").delayed(Duration::from_secs(30));
+    scene.script("lead", vec![file_task("Orders"), slow]).await;
+    scene.staff("worker", 1..4, &board).await;
+    for number in 1..4 {
+        scene.harness(&format!("worker-{number}"), "exit 3");
+    }
+    let ceilings = Ceilings {
+        sessions: 3,
+        ..CEILINGS
+    };
+    let ran = run(&scene, &board, ceilings).await;
+    let (error, printed) = (ran.ended.unwrap_err(), ran.printed);
+    assert!(error.contains("no report after 3 sessions"), "{error}");
+    assert_eq!(printed.matches("did not start").count(), 3, "{printed}");
+}
+
+/// A harness that exits badly once its agent is done takes nothing back:
+/// neither a worker's submission nor the lead's report.
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "Requires localharness binary"]
+async fn test_scripted_a_task_board_agent_that_exits_badly_keeps_what_it_did() {
+    let board = Arc::new(Board::new(limits()));
+    let mut scene = Scene::new();
+    scene.script("lead", plain_lead()).await;
+    scene.staff("worker", 1..4, &board).await;
+    // Late enough for the worker to be gone before the run is over.
+    let slow = vec![
+        able_reviewer(0).delayed(Duration::from_secs(3)),
+        able_reviewer(1),
+        able_reviewer(2),
+    ];
+    scene.script("reviewer-1", slow).await;
+    scene.harness_that_exits_badly("lead");
+    scene.harness_that_exits_badly("worker-1");
+    let ran = run(&scene, &board, CEILINGS).await;
+    assert_eq!(ran.outcome().conclusion.report.root_service, "stock");
+    let printed = &ran.printed;
+    for agent in ["worker-1", "lead"] {
+        let said = format!("{agent} exited badly: harness exited with code 3");
+        assert!(printed.contains(&said), "{printed}");
+    }
+    let done = board.task(TaskId(1)).unwrap();
+    assert_eq!(done.attempts, 1, "{printed}");
+    assert_eq!(done.submissions[0].by, AgentId::new("worker-1"));
 }
 
 #[tokio::test]
@@ -357,8 +506,8 @@ async fn test_scripted_a_task_board_run_stops_at_its_ceilings() {
             scene.script(&format!("worker-{number}"), vec![idle]).await;
         }
         let started = Instant::now();
-        let (ended, printed, _) = run(&scene, &board, ceilings).await;
-        let error = ended.expect_err(problem);
+        let ran = run(&scene, &board, ceilings).await;
+        let (error, printed) = (ran.ended.expect_err(problem), ran.printed);
         assert!(error.contains(problem), "{error}\n{printed}");
         assert!(started.elapsed() < Duration::from_secs(20), "{problem}");
     }

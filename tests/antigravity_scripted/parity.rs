@@ -93,7 +93,7 @@ fn row_problems(doc: &str) -> Vec<String> {
 /// The site-packages directory holding the wheel under test: beside
 /// `ANTIGRAVITY_HARNESS_PATH`, in python3's own site-packages, or beside a
 /// `localharness` on `PATH`.
-fn wheel_site_packages() -> Option<PathBuf> {
+pub(super) fn wheel_site_packages() -> Option<PathBuf> {
     // .../<site-packages>/google/antigravity/bin/localharness
     let from_binary = |binary: PathBuf| {
         let binary = binary.canonicalize().unwrap_or(binary);

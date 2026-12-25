@@ -50,8 +50,13 @@ The run exits with an error unless
 
 **The dropped worker is an injected fault**, once per run, printed as
 `INJECTED FAULT`. The supervisor drops the agent, which kills its process, and
-tells the board nothing. Sessions that fail for reasons of their own are
-handled by the same rules.
+tells the board nothing.
+
+A worker or reviewer that fails for a reason of its own, by not starting,
+during its turn or by exiting badly, is reported and replaced, and what it held
+goes back to the board at once. A task's three attempts and the run's 24
+sessions bound that. The lead is not replaced: if its session fails before it
+has reported, so does the run. A report it has filed stands.
 
 ## Running
 
@@ -62,10 +67,12 @@ cargo run --example task_board --features antigravity
 ```
 
 It takes about two minutes and 0.7M tokens. It stops as a failure at 8
-minutes, 3M tokens or 24 sessions.
+minutes, 3M tokens or 24 sessions, and on Ctrl-C or a SIGTERM. None of these
+leaves a process or a temporary file behind.
 
 The whole team also runs without a key, on scripted models:
-`tests/antigravity_scripted/task_board.rs`.
+`tests/antigravity_scripted/task_board.rs`. CI runs that on every pull
+request, and this example, live, once a week and on demand.
 
 ## Gotchas
 

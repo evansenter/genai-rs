@@ -18,7 +18,9 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
-use super::board::{AgentId, Board, Citation, Refusal, State, Submission, Task, TaskId, Ticket};
+use super::board::{
+    AgentId, Board, Citation, EventKind, Refusal, State, Submission, Task, TaskId, Ticket,
+};
 use super::checks::{IncidentReport, check_citation};
 
 /// What a tool returns: a result, or why not, for the model to read.
@@ -59,6 +61,11 @@ impl Seat {
     /// How many of its tool calls were refused.
     pub fn refused(&self) -> usize {
         self.refused.load(Ordering::Relaxed)
+    }
+
+    /// Counts a call that was refused, whether here or before it got here.
+    pub fn count_refusal(&self) {
+        self.refused.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Whether it has been given anything to do yet.
@@ -159,7 +166,7 @@ impl CallableFunction for Tool {
     fn call(&self, args: Value) -> FunctionFuture<'_> {
         Box::pin(async move {
             (self.run)(args).map_err(|error| {
-                self.seat.refused.fetch_add(1, Ordering::Relaxed);
+                self.seat.count_refusal();
                 FunctionError::ExecutionError(error)
             })
         })
@@ -312,11 +319,10 @@ impl ToolService for ReviewerTools {
                 seat,
                 seat,
                 "take_submission",
-                "Gives you the submission that has waited longest, to review.",
+                "Gives you the oldest submission that is waiting for a review.",
                 &[],
                 |seat: &Seat, Nothing {}| {
-                    let waiting = seat.board.tasks().into_iter().map(|task| task.id);
-                    let taken = waiting
+                    let taken = submitted(&seat.board)
                         .into_iter()
                         .find_map(|id| seat.board.begin_review(&seat.id, id).ok());
                     let ticket = taken.ok_or("no submission is waiting for you")?;
@@ -485,6 +491,19 @@ impl ToolService for LeadTools {
             ),
         ]
     }
+}
+
+/// Every task that was submitted, the one whose latest submission is oldest
+/// first. Some may be reviewed by now.
+fn submitted(board: &Board) -> Vec<TaskId> {
+    let mut order = Vec::new();
+    for event in board.log() {
+        if let EventKind::Submitted { .. } = event.kind {
+            order.retain(|&id| id != event.task);
+            order.push(event.task);
+        }
+    }
+    order
 }
 
 fn open(tasks: &[Task]) -> Vec<TaskId> {

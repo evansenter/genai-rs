@@ -1,6 +1,6 @@
 //! The task board example's own parts, tested without an agent or a key: the
-//! board's rules, the checker that replays its log, the view, and the claims
-//! the fixture makes. The files are the example's, loaded by path.
+//! board's rules, the checker that replays its log, the view, the tools where
+//! no harness is needed, and the claims the fixture makes. The files are the example's, loaded by path.
 
 #![allow(
     clippy::unwrap_used,
@@ -16,6 +16,12 @@
 mod board;
 #[path = "../examples/antigravity/task_board/checks.rs"]
 mod checks;
+#[allow(
+    dead_code,
+    reason = "`antigravity_scripted/task_board.rs` tests the rest"
+)]
+#[path = "../examples/antigravity/task_board/tools.rs"]
+mod tools;
 #[path = "../examples/antigravity/task_board/view.rs"]
 mod view;
 
@@ -27,6 +33,8 @@ mod fixture;
 mod properties;
 #[path = "task_board/rules.rs"]
 mod rules;
+#[path = "task_board/seats.rs"]
+mod seats;
 #[path = "task_board/views.rs"]
 mod views;
 

@@ -103,8 +103,9 @@ Located in [`examples/real_world/`](../examples/real_world/):
 
 Located in [`examples/antigravity/`](../examples/antigravity/), grouped the
 way `src/antigravity/` is. All eleven need the `antigravity` feature **and**
-the `localharness` binary (`pip install google-antigravity==0.1.24`), and
-all eleven are smoke-run in CI:
+the `localharness` binary (`pip install google-antigravity==0.1.24`). CI
+smoke-runs ten of them on each push, and `task_board`, a whole team and
+too costly for that, once a week and on demand:
 
 | Example | Description | Difficulty |
 |---------|-------------|------------|

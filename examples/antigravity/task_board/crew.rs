@@ -3,8 +3,9 @@
 //! too much or takes too long.
 //!
 //! It assigns nothing. It only sees to it that someone is there to take a
-//! ready task or a waiting submission. An agent whose session ends or fails
-//! is replaced the same way, by the next one hired.
+//! ready task or a waiting submission. An agent that does not start, or whose
+//! session ends or fails, is replaced the same way, by the next one hired. The
+//! lead is not: it alone knows the plan, so a run without it has failed.
 
 use std::error::Error;
 use std::io::Write;
@@ -15,7 +16,8 @@ use std::time::Duration;
 use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
 use genai_rs::antigravity::{
-    AgentBuilder, AgentEvent, AgentTurn, AntigravityAgent, ToolAction, ToolDecision, TurnOrigin,
+    AgentBuilder, AgentEvent, AgentTurn, AntigravityAgent, AntigravityError, ToolAction,
+    ToolDecision, TurnOrigin,
 };
 
 use super::board::{AgentId, Board, EventKind, State};
@@ -51,7 +53,7 @@ enum Job {
 pub struct Bill {
     pub agent: AgentId,
     pub tokens: u64,
-    /// Tool calls that were refused.
+    /// Tool calls that were refused, by a policy, a hook or the tool itself.
     pub refused: usize,
 }
 
@@ -192,13 +194,21 @@ impl<B: Fn(&AgentId) -> AgentBuilder, W: Write> Crew<B, W> {
         let mut reactions = 0;
         loop {
             while let Some(event) = turn.next().await {
-                self.bill(&seat, &agent)?;
-                if let AgentEvent::Finished(response) = event? {
-                    self.say(&format!("         lead: {}", response.text().trim()))?;
+                self.note(&seat, &agent, &event)?;
+                match event {
+                    Ok(AgentEvent::Finished(response)) => {
+                        self.say(&format!("         lead: {}", response.text().trim()))?;
+                    }
+                    Ok(_) => {}
+                    // A report that is filed stands, whatever happens next.
+                    Err(error) if tools.report().is_some() => {
+                        self.say(&format!("lead failed after its report: {}", chain(&error)))?;
+                    }
+                    Err(error) => return Err(error.into()),
                 }
             }
             if let Some(conclusion) = tools.report() {
-                agent.shutdown().await?;
+                self.dismiss(&seat, &agent).await?;
                 return Ok(Outcome {
                     conclusion,
                     reactions,
@@ -211,15 +221,22 @@ impl<B: Fn(&AgentId) -> AgentBuilder, W: Write> Crew<B, W> {
         }
     }
 
-    /// One worker or reviewer, from hiring to leaving. A session that fails
-    /// is only this agent's end: what it held goes back to the board.
+    /// One worker or reviewer, from hiring to leaving. A session that fails,
+    /// at its start, its end or in between, is only this agent's end: what it
+    /// held goes back to the board. An error here is the whole run's.
     async fn session(&self, job: Job, seat: Arc<Seat>) -> Result<AgentId, BoxError> {
         let base = (self.base)(seat.id());
         let (builder, message) = match job {
             Job::Worker => (roles::worker(base, &seat, &self.logs), roles::WORK),
             Job::Reviewer => (roles::reviewer(base, &seat, &self.logs), roles::REVIEW),
         };
-        let agent = builder.spawn().await?;
+        let agent = match builder.spawn().await {
+            Ok(agent) => agent,
+            Err(error) => {
+                self.say(&format!("{} did not start: {}", seat.id(), chain(&error)))?;
+                return Ok(seat.id().clone());
+            }
+        };
         let mut turn = agent.start_turn(message);
         let ended = self.attend(&seat, &agent, &mut turn).await?;
         if self.dropped.get() == Some(seat.id()) {
@@ -231,10 +248,20 @@ impl<B: Fn(&AgentId) -> AgentBuilder, W: Write> Crew<B, W> {
         if let Some(problem) = &ended {
             self.say(&format!("{} failed: {problem}", seat.id()))?;
         } else {
-            agent.shutdown().await?;
+            self.dismiss(&seat, &agent).await?;
         }
         seat.give_up(reason);
         Ok(seat.id().clone())
+    }
+
+    /// Ends the session of an agent that has stopped. What it did is on the
+    /// board or in its report by now, so a process that exits badly is said
+    /// and takes nothing back.
+    async fn dismiss(&self, seat: &Seat, agent: &AntigravityAgent) -> std::io::Result<()> {
+        match agent.shutdown().await {
+            Ok(()) => Ok(()),
+            Err(error) => self.say(&format!("{} exited badly: {}", seat.id(), chain(&error))),
+        }
     }
 
     /// Follows a session's turn to its end, and returns what went wrong with
@@ -246,7 +273,7 @@ impl<B: Fn(&AgentId) -> AgentBuilder, W: Write> Crew<B, W> {
         turn: &mut AgentTurn,
     ) -> Result<Option<String>, BoxError> {
         while let Some(event) = turn.next().await {
-            self.bill(seat, agent)?;
+            self.note(seat, agent, &event)?;
             seat.keep_alive();
             match event {
                 Err(error) => return Ok(Some(chain(&error))),
@@ -298,9 +325,20 @@ impl<B: Fn(&AgentId) -> AgentBuilder, W: Write> Crew<B, W> {
         Arc::new(seat)
     }
 
-    /// Brings an agent's bill up to date, and fails once the team has used
-    /// more than it may.
-    fn bill(&self, seat: &Seat, agent: &AntigravityAgent) -> Result<(), BoxError> {
+    /// Brings an agent's bill up to date with an event, and fails once the
+    /// team has used more than it may.
+    fn note(
+        &self,
+        seat: &Seat,
+        agent: &AntigravityAgent,
+        event: &Result<AgentEvent, AntigravityError>,
+    ) -> Result<(), BoxError> {
+        // A call that a policy or the hook denied never reached the tool.
+        if let Ok(AgentEvent::ToolAction { decision, .. }) = event
+            && decision.is_denied()
+        {
+            seat.count_refusal();
+        }
         let used = agent
             .total_usage()
             .and_then(|usage| usage.total_token_count);

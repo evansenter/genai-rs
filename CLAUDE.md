@@ -363,7 +363,9 @@ wheel's protos with `python3`).
 - `rust.yml` jobs: check (also fails when `cargo package` would ship a
   test-only file, and builds the packaged crates), test,
   test-strict-unknown (strict mode, under `RUSTFLAGS`), test-antigravity (pinned `localharness` wheel),
-  test-integration (live, grouped), example-smoke (live), captured-fixtures
+  test-integration (live, grouped), example-smoke (live), task-board (live,
+  schedule and dispatch only: the `task_board` example, whose scripted tests
+  run on every PR in test-antigravity), captured-fixtures
   (live, schedule and dispatch only: re-captures `tests/fixtures/captured/`,
   replays the fresh copies, and fails once the committed ones are over 90
   days old), fmt, shell-scripts (the script harnesses,

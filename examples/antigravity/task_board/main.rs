@@ -23,7 +23,9 @@
 //! **One fault is injected**, once per run, and labelled in the output: a
 //! worker is dropped, and its process killed, while it works on a task.
 //! Nothing cleans up after it. Its lease runs out and another worker takes
-//! the task. Anything else that goes wrong in a run was not planned.
+//! the task. Anything else that goes wrong in a run was not planned: a worker
+//! or reviewer that fails to start, fails at work or exits badly is reported
+//! and replaced.
 //!
 //! ## Things to know
 //!
@@ -36,6 +38,8 @@
 //!   else. They cannot run commands or write files.
 //! - Cost: about 0.7M tokens and two minutes, of which at least 45 seconds is
 //!   the lost worker's lease. `CEILINGS` stops a run that needs far more.
+//! - Ctrl-C or a SIGTERM stops it as a failure, and leaves no process and no
+//!   temporary file behind.
 //!
 //! ## Running
 //!
@@ -163,7 +167,8 @@ async fn main() -> Result<(), BoxError> {
     println!("=== Task Board ===\n");
 
     // The agents work on a copy, so that nothing of this example but the
-    // logs is within their reach. Removed when dropped, on every exit path.
+    // logs is within their reach. Removed when dropped, which a return, an
+    // error and an interrupt all come to.
     let scratch = tempfile::Builder::new().prefix("task-board-").tempdir()?;
     let root = scratch.path().canonicalize()?;
     let logs = root.join("logs");
@@ -180,7 +185,12 @@ async fn main() -> Result<(), BoxError> {
     };
     let crew = Crew::new(Arc::clone(&board), logs, CEILINGS, base, View::stdout());
 
-    let ended = crew.run().await;
+    // Handled, a signal no longer ends the process on the spot. It drops the
+    // run instead, and with it every agent's process.
+    let ended = tokio::select! {
+        ended = crew.run() => ended,
+        signal = interrupted() => Err(format!("stopped by {}", signal?).into()),
+    };
     print_costs(&crew.bills());
     let outcome = ended?;
     let report = &outcome.conclusion.report;
@@ -192,6 +202,21 @@ async fn main() -> Result<(), BoxError> {
         outcome.conclusion.explanation.trim()
     );
     verify(&outcome, &board, &limits, crew.dropped())
+}
+
+/// Waits for Ctrl-C or, where there is one, a SIGTERM, and names it.
+async fn interrupted() -> std::io::Result<&'static str> {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut terminated = signal(SignalKind::terminate())?;
+        tokio::select! {
+            pressed = tokio::signal::ctrl_c() => pressed.map(|()| "Ctrl-C"),
+            _ = terminated.recv() => Ok("SIGTERM"),
+        }
+    }
+    #[cfg(not(unix))]
+    tokio::signal::ctrl_c().await.map(|()| "Ctrl-C")
 }
 
 fn copy_logs(to: &Path) -> std::io::Result<()> {

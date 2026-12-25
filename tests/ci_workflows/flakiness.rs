@@ -5,7 +5,9 @@
 //! which it publishes and then fails, and the offline tests that would
 //! otherwise flake on a loaded runner.
 
-use super::{command_lines, is_live_nextest_step, jobs, read, reads_the_key, root, steps, yaml};
+use super::{
+    command_lines, escapes, is_live_nextest_step, jobs, read, reads_the_key, root, steps, yaml,
+};
 use crate::source_scan;
 use regex::Regex;
 use std::collections::BTreeMap;
@@ -143,7 +145,12 @@ fn retry_jobs_match_the_jobs_that_retry() {
             retrying.push(id);
         }
     }
-    for expected in ["test-antigravity", "test-integration", "example-smoke"] {
+    for expected in [
+        "test-antigravity",
+        "test-integration",
+        "example-smoke",
+        "task-board",
+    ] {
         assert!(
             retrying.iter().any(|id| id == expected),
             "found no retries in rust.yml job {expected}; found {retrying:?}"
@@ -186,12 +193,82 @@ fn example_loops_report_their_retries() {
             }
         }
     }
-    assert_eq!(loops, 2, "expected the two example loops in rust.yml");
+    assert_eq!(
+        loops, 3,
+        "expected the two example loops and the task-board run in rust.yml"
+    );
     assert!(
         problems.is_empty(),
         "example loops must print what the flakiness report counts:\n  {}",
         problems.join("\n  ")
     );
+}
+
+/// Problems with where `rust.yml` runs the `task_board` example live, empty
+/// when only the job `task-board` does, on the schedule and on demand.
+fn task_board_problems(rust: &str) -> Vec<String> {
+    const WEEKLY: &str = "(github.event_name == 'schedule' || github.event_name == \
+                          'workflow_dispatch') && github.repository_owner == 'evansenter'";
+    let mut problems = Vec::new();
+    let mut runs = 0;
+    for (id, body) in jobs(rust) {
+        for step in steps(&body).iter().filter(|step| {
+            is_live_example_step(step)
+                && command_lines(step).any(|line| line.contains("task_board"))
+        }) {
+            runs += 1;
+            let title = step.lines().next().unwrap_or("").trim();
+            if id != "task-board" {
+                problems.push(format!("job {id}, step `{title}` runs it too"));
+            }
+            for escape in escapes(
+                rust,
+                &body,
+                step,
+                &[&format!("if: {WEEKLY}"), "needs: check"],
+            ) {
+                problems.push(format!("job {id}, step `{title}`: {escape}"));
+            }
+        }
+        if id == "task-board"
+            && yaml::job_value(&body, "if").ok().flatten().as_deref() != Some(WEEKLY)
+        {
+            problems.push(format!("{id} is not gated by `if: {WEEKLY}`"));
+        }
+    }
+    if runs == 0 {
+        problems.push("nothing runs it".into());
+    }
+    problems
+}
+
+/// A live run of `task_board` is a whole team of agents, so it is kept off
+/// pushes and pull requests, where its scripted tests stand in for it, and
+/// its failure on the weekly run still fails the job.
+#[test]
+fn the_task_board_runs_live_only_weekly_and_on_demand() {
+    let rust = read(&root().join(".github/workflows/rust.yml"));
+    let problems = task_board_problems(&rust);
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+    let broken = [
+        rust.replace("command_guard repo_auditor; do", "command_guard repo_auditor task_board; do"),
+        rust.replace("          ex=task_board\n", "          ex=repo_auditor\n"),
+        rust.replace(
+            "    name: Task Board Run\n    needs: check\n    if: (github.event_name == 'schedule' || ",
+            "    name: Task Board Run\n    needs: check\n    if: (github.event_name == 'pull_request' || ",
+        ),
+        rust.replace(
+            "    name: Task Board Run\n",
+            "    name: Task Board Run\n    continue-on-error: true\n",
+        ),
+    ];
+    for (i, text) in broken.iter().enumerate() {
+        assert_ne!(text, &rust, "mutation {i} did not apply");
+        assert!(
+            !task_board_problems(text).is_empty(),
+            "mutation {i} went unnoticed"
+        );
+    }
 }
 
 /// Problems with the in-test retry marker, empty when it holds:

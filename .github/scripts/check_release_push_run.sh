@@ -38,7 +38,7 @@ poll="${POLL_SECONDS:-30}"
 # (release.rs) holds both values to rust.yml: these names to the jobs whose
 # condition leaves pushes out, the count to the Cross Platform matrix off a
 # PR (three OSes, two toolchains).
-SKIPPED_ON_PUSH='["Captured Fixtures Refresh", "Process Tree (macOS)", "Scheduled Run Status"]'
+SKIPPED_ON_PUSH='["Captured Fixtures Refresh", "Process Tree (macOS)", "Scheduled Run Status", "Task Board Run"]'
 CROSS_PLATFORM_LEGS=6
 
 command -v jq >/dev/null 2>&1 || {

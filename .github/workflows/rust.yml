@@ -153,9 +153,10 @@ jobs:
       - name: Smoke-run antigravity examples
         if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.repository_owner == 'evansenter'
         # A runner-budget cap, not a bound on the retry loop's worst case: the
-        # per-attempt `timeout` below is what names a hung example. The two
-        # longest run last so a hang there cannot cost the others their coverage.
-        timeout-minutes: 40
+        # per-attempt `timeout` below is what names a hung example. repo_auditor
+        # runs last so a hang there cannot cost the others their coverage.
+        # task_board is not here: it has a weekly job of its own (task-board).
+        timeout-minutes: 30
         run: |
           set -euo pipefail
           # Fail on an empty key: every example self-skips without one.
@@ -175,12 +176,10 @@ jobs:
           # retry keeps each attempt's status in `rc` and stops at the first
           # pass, and the step exits 1 at an example's third failure, before
           # the next example resets `rc`.
-          for ex in antigravity_agent session_resume workspace_explorer mcp_toolbelt proactive_agent cancellable_turn lifecycle_hooks file_watcher command_guard repo_auditor task_board; do
+          for ex in antigravity_agent session_resume workspace_explorer mcp_toolbelt proactive_agent cancellable_turn lifecycle_hooks file_watcher command_guard repo_auditor; do
             case "$ex" in
               # 1 turn x 600s.
               repo_auditor) budget=660 ;;
-              # Ends itself after 480s, whatever its agents do.
-              task_board) budget=540 ;;
               # 3 turns x 120s.
               antigravity_agent) budget=420 ;;
               # 2 turns x 120s, plus up to 30s polling for the trigger delivery.
@@ -356,6 +355,61 @@ jobs:
               echo "EXAMPLE_RETRIED $ex $retried"
             fi
           done
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+
+  # The antigravity `task_board` example, live. One run is a team of agents,
+  # over two minutes and 0.7M tokens, which is too much for every push. It runs
+  # weekly and on demand, and what a push or a PR checks of it is the same
+  # team on scripted models (tests/antigravity_scripted/task_board.rs) and its
+  # board alone (tests/task_board_tests.rs).
+  task-board:
+    name: Task Board Run
+    needs: check
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.repository_owner == 'evansenter'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/setup-mold
+      - name: Install pinned localharness wheel
+        # Version must match SUPPORTED_HARNESS_VERSION in src/antigravity/.
+        run: pip install google-antigravity==0.1.24
+      # Compile outside the timeout, as example-smoke does.
+      - name: Build the example
+        run: cargo build --features antigravity --example task_board
+      - name: Run the example
+        run: |
+          set -euo pipefail
+          if [ -z "${GEMINI_API_KEY//[[:space:]]/}" ]; then
+            echo "::error::GEMINI_API_KEY is empty or unset, so the example would skip itself and this job would pass having verified nothing"
+            exit 1
+          fi
+          # One retry, printed for the flakiness report, in the form of the
+          # antigravity smoke step. The example ends itself after 480s,
+          # whatever its agents do.
+          ex=task_board
+          echo "::group::cargo run --example $ex"
+          for attempt in 1 2; do
+            rc=0
+            timeout --kill-after=30s 540s cargo run --features antigravity --example "$ex" || rc=$?
+            if [ "$rc" -eq 0 ]; then
+              break
+            fi
+            echo "::warning::$ex failed (attempt $attempt, exit $rc)"
+            sleep 5
+          done
+          echo "::endgroup::"
+          if [ "$rc" -ne 0 ]; then
+            echo "::error::$ex failed $attempt times (last exit $rc)"
+            exit 1
+          fi
+          if [ "$attempt" -gt 1 ]; then
+            echo "EXAMPLE_RETRIED $ex $((attempt - 1))"
+          fi
+          exit "$rc"
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
 
@@ -926,16 +980,17 @@ jobs:
   # failed on eleven pushes in a row before anyone looked (#504). So a red push
   # opens or updates a `ci-health-escalation` issue of its own ("Push to main
   # failing: Rust"), and the next green push closes it (D-045). Not the
-  # scheduled run's issue: a push skips the captured-fixtures refresh, so a
-  # green one must not close a scheduled failure. A live job that fails after
-  # its retries escalates too; the next green push closes the issue.
+  # scheduled run's issue: a push skips the captured-fixtures refresh and the
+  # task-board run, so a green one must not close a scheduled failure. A live
+  # job that fails after its retries escalates too; the next green push closes
+  # the issue.
   main-push-status:
     name: Main Push Status
     # Every other job but scheduled-run-status, which needs this one (the two
     # never both run). tests/ci_workflows/ enforces it. Jobs that skip
     # pushes report `skipped` here, which neither escalates nor blocks the
     # resolve.
-    needs: [check, test, test-strict-unknown, test-antigravity, test-integration, example-smoke, captured-fixtures, fmt, shell-scripts, clippy, doc, msrv, process-tree-macos, cross-platform, coverage, build-metrics]
+    needs: [check, test, test-strict-unknown, test-antigravity, test-integration, example-smoke, task-board, captured-fixtures, fmt, shell-scripts, clippy, doc, msrv, process-tree-macos, cross-platform, coverage, build-metrics]
     if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository_owner == 'evansenter'
     runs-on: ubuntu-latest
     permissions:
@@ -978,7 +1033,7 @@ jobs:
     # tests/ci_coverage.rs enforces it. Push- or PR-only jobs report
     # `skipped` here, which neither escalates nor blocks the resolve (as
     # main-push-status always does on a schedule).
-    needs: [check, test, test-strict-unknown, test-antigravity, test-integration, example-smoke, captured-fixtures, fmt, shell-scripts, clippy, doc, msrv, process-tree-macos, cross-platform, coverage, build-metrics, main-push-status]
+    needs: [check, test, test-strict-unknown, test-antigravity, test-integration, example-smoke, task-board, captured-fixtures, fmt, shell-scripts, clippy, doc, msrv, process-tree-macos, cross-platform, coverage, build-metrics, main-push-status]
     if: always() && github.event_name == 'schedule' && github.repository_owner == 'evansenter'
     runs-on: ubuntu-latest
     permissions:

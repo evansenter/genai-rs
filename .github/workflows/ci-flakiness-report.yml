@@ -35,12 +35,12 @@ jobs:
           # The jobs whose green runs can hide a flake: the live integration
           # groups and the antigravity job's harness step, which run nextest
           # with retries (NEXTEST_RETRIES in the step's env), and the two
-          # example smoke loops, which retry by hand and print
-          # EXAMPLE_RETRIED. count_retried_flakes.sh counts only the steps
-          # that retry, so the antigravity job's offline suite, in the same
-          # log, stays out of the rate. tests/ci_workflows/ ties this to
-          # rust.yml's job names.
-          RETRY_JOBS='^(Integration Tests \(.*\)|Test Suite \(antigravity\)|Example Smoke Run)$'
+          # example smoke loops and the weekly task-board run, which retry by
+          # hand and print EXAMPLE_RETRIED. count_retried_flakes.sh counts
+          # only the steps that retry, so the antigravity job's offline suite,
+          # in the same log, stays out of the rate. tests/ci_workflows/ ties
+          # this to rust.yml's job names.
+          RETRY_JOBS='^(Integration Tests \(.*\)|Test Suite \(antigravity\)|Example Smoke Run|Task Board Run)$'
 
           # jq, not `date -d`, so the harness runs this on BSD date too.
           END_DATE=$(jq -nr 'now | strftime("%Y-%m-%d")')

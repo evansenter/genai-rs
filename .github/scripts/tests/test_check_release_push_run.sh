@@ -94,7 +94,7 @@ expect() {
 
 completed='[{"databaseId": 7, "status": "completed", "conclusion": "success", "url": "https://example.invalid/runs/7"}]'
 # jobs <conclusion of the Windows stable leg> [extra job JSON] [jq filter
-# over the job list]: a main push run's jobs, the three a push skips by
+# over the job list]: a main push run's jobs, the four a push skips by
 # design skipped, and the six Cross Platform legs.
 jobs() {
     jq -nc --arg windows "$1" --argjson extra "${2:-[]}" '{jobs: ([
@@ -110,7 +110,8 @@ jobs() {
       {name: "Captured Fixtures Refresh", conclusion: "skipped"},
       {name: "Process Tree (macOS)", conclusion: "skipped"},
       {name: "Main Push Status", conclusion: "success"},
-      {name: "Scheduled Run Status", conclusion: "skipped"}] + $extra | '"${3:-.}"')}'
+      {name: "Scheduled Run Status", conclusion: "skipped"},
+      {name: "Task Board Run", conclusion: "skipped"}] + $extra | '"${3:-.}"')}'
 }
 
 # --- A green run passes; the jobs a push skips by design may be skipped.
