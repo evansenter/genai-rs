@@ -401,7 +401,11 @@ impl<'a> AgentTemplates<'a> {
         crate::http::agents::create_template(&self.client.http, request).await
     }
 
-    /// Retrieves a template's newest version.
+    /// Retrieves a template's newest version, given its bare ID.
+    ///
+    /// An ID with a version suffix, as [`AgentTemplate::id`] holds, gets
+    /// that version instead: pass [`AgentTemplate::template_id`] for the
+    /// newest.
     ///
     /// # Errors
     ///
@@ -411,7 +415,8 @@ impl<'a> AgentTemplates<'a> {
         crate::http::agents::get_template(&self.client.http, template_id, None).await
     }
 
-    /// Retrieves one version of a template.
+    /// Retrieves one version of a template. A version suffix on
+    /// `template_id` is replaced by `version`.
     ///
     /// # Errors
     ///
