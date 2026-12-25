@@ -462,8 +462,8 @@ stored interactions it creates itself (they cannot be listed). Nothing else
 a live test creates expires on its own: the shared key has held
 environments for months (D-033). `test-resource-janitor.yml` runs
 `.github/scripts/cleanup_test_resources.py` daily over resources that
-carry a live test's marker and are more than six hours old: credentials
-and agents whose id starts with `genai-rs-test`, triggers, file search
+carry a live test's marker and are more than six hours old: credentials,
+agents and agent templates whose id starts with `genai-rs-test`, triggers, file search
 stores (with their documents) and prompted voices whose display name does,
 webhooks on the test endpoint, and environments whose sources are all
 test fixtures. Anything else on the key is left alone, with one exception.

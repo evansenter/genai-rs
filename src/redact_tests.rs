@@ -5,11 +5,12 @@
 use super::REDACTED;
 use crate::wire::WireEvent;
 use crate::{
-    Agent, AllowlistEntry, Client, CreateCredentialRequest, CreateTriggerRequest,
-    CreateVoiceRequest, CredentialConfig, CredentialType, CredentialUpdate, EnvVar, Environment,
-    EnvironmentSpec, ExaAiSearchConfig, InjectionLocation, InteractionResponse, McpServerConfig,
-    NetworkConfig, ParallelAiSearchConfig, RemoteEnvironment, RetrievalConfig,
-    RotateSigningSecretResponse, SpeechConfig, Tool, Trigger, Voice, VoiceListResponse, Webhook,
+    Agent, AgentTemplate, AgentTemplateUpdate, AgentUpdate, AllowlistEntry, Client,
+    CreateAgentTemplateRequest, CreateCredentialRequest, CreateTriggerRequest, CreateVoiceRequest,
+    CredentialConfig, CredentialType, CredentialUpdate, EnvVar, Environment, EnvironmentSpec,
+    ExaAiSearchConfig, InjectionLocation, InteractionResponse, McpServerConfig, NetworkConfig,
+    ParallelAiSearchConfig, RemoteEnvironment, RetrievalConfig, RotateSigningSecretResponse,
+    SpeechConfig, Tool, Trigger, Voice, VoiceListResponse, Webhook,
 };
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
@@ -216,6 +217,45 @@ fn debug_never_prints_a_secret() {
                 Agent::new("agent", "base")
                     .add_tool(mcp_tool.clone())
                     .with_base_environment(environment.clone())
+                    .with_environment(environment.clone())
+            ),
+        ),
+        (
+            "AgentUpdate",
+            format!(
+                "{:?}",
+                AgentUpdate::new()
+                    .add_tool(mcp_tool.clone())
+                    .with_base_environment(environment.clone())
+            ),
+        ),
+        (
+            "AgentTemplate",
+            format!(
+                "{:?}",
+                AgentTemplate {
+                    tools: Some(vec![mcp_tool.clone()]),
+                    environment: Some(environment.clone().into()),
+                    ..Default::default()
+                }
+            ),
+        ),
+        (
+            "CreateAgentTemplateRequest",
+            format!(
+                "{:?}",
+                CreateAgentTemplateRequest::new("base")
+                    .add_tool(mcp_tool.clone())
+                    .with_environment(environment.clone())
+            ),
+        ),
+        (
+            "AgentTemplateUpdate",
+            format!(
+                "{:?}",
+                AgentTemplateUpdate::new()
+                    .add_tool(mcp_tool.clone())
+                    .with_environment(environment.clone())
             ),
         ),
         (

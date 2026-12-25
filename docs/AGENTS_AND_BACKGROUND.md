@@ -120,6 +120,66 @@ let agent = Agent::new("reviewer", genai_rs::DEFAULT_ANTIGRAVITY_AGENT)
 # let _ = agent;
 ```
 
+`client.agents().update(id, &AgentUpdate::new().with_description("..."))`
+changes only the fields set. `with_update_mask("description,tools")` names
+the fields to change instead: one that is set but not named is ignored, and
+one that is named but not set is cleared.
+
+### Agent templates (`/v1beta/agents/templates`)
+
+A template is a versioned agent definition. Creating one makes version 1,
+and every update makes the next; older versions stay readable. An agent made
+from it says which version it uses with an `AgentTemplateRef`: `pinned`
+stays on one version, `latest` follows each update.
+
+```rust,no_run
+use genai_rs::{
+    Agent, AgentTemplateRef, AgentTemplateUpdate, AgentUpdate, CreateAgentTemplateRequest,
+};
+
+# async fn run(client: genai_rs::Client) -> Result<(), Box<dyn std::error::Error>> {
+let templates = client.agents().templates();
+let v1 = templates.create(
+    &CreateAgentTemplateRequest::new(genai_rs::DEFAULT_ANTIGRAVITY_AGENT)
+        .with_id("reviewer")
+        .with_system_instruction("Review the code for bugs."),
+).await?;
+assert_eq!((v1.template_id(), v1.version()), (Some("reviewer"), Some(1)));
+
+// `v1.pinned()` and `v1.latest()` give the same two references.
+let stable = AgentTemplateRef::pinned("reviewer", 1);
+let newest = AgentTemplateRef::latest("reviewer");
+client.agents().create(&Agent::from_template("reviewer-stable", stable)).await?;
+client.agents().create(&Agent::from_template("reviewer-canary", newest)).await?;
+
+// Version 2. The canary changes with it; the stable agent does not.
+let update = AgentTemplateUpdate::new().with_system_instruction("Review for bugs and style.");
+let v2 = templates.update("reviewer", &update).await?;
+
+// Move the stable agent once version 2 has proved itself.
+let update = AgentUpdate::new().with_template(v2.pinned().ok_or("no version")?);
+client.agents().update("reviewer-stable", &update).await?;
+# Ok(())
+# }
+```
+
+- The API writes a template's ID with its version (`reviewer@v2`), and
+  refuses one written so on an update or a delete. `AgentTemplate::template_id`
+  is the bare ID and `version` the number. `get` reads the newest version,
+  `get_version` a given one, and a listing holds only the newest of each.
+- A templated agent sets no field of its own but its description. It can
+  move between versions of its template, not to another template, and a
+  standalone agent cannot be given one.
+- Each templated agent gets an environment of its own, made from the
+  template's (`Agent::environment_id`) and deleted with the agent.
+- A template cannot be run, and cannot be deleted while an agent refers to
+  it. `client.agents().list().with_template("reviewer")` lists those agents;
+  given an `AgentTemplateRef`, it lists the ones holding that reference.
+- `CreateAgentTemplateRequest::from_agent(id)` copies an existing agent's
+  definition, all but its description.
+
+`examples/agent_templates.rs` runs this rollout.
+
 ## Environments
 
 An agent interaction can run in a sandboxed **environment**: mounted sources
@@ -173,7 +233,10 @@ let env_id = response.environment_id.clone().expect("assigned environment");
 - A custom agent can carry a default environment via
   `Agent::with_base_environment`. An `environment_id` there is accepted and
   silently dropped, so a custom agent can't be pinned to an existing
-  environment that way; pass the ID on each interaction instead.
+  environment that way; pass the ID on each interaction instead, or create
+  the agent with `Agent::with_environment(id)`, which gives it a copy of that
+  environment for its own (`Agent::environment_id`). An interaction with the
+  agent that sets no environment runs there.
 - **`CodeMenderConfig`** (`agent_config.type: "code-mender"`, with
   `CodeMenderFindRequest`, `CodeMenderFixRequest` and `CodeMenderFile`)
   models the bindings' CodeMender agent config. It is Vertex-only: the

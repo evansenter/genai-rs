@@ -36,13 +36,13 @@ use crate::http::interactions::interaction_events;
 use crate::http::sse_parser::parse_sse_stream;
 use crate::wire_streaming::InteractionStreamEvent;
 use crate::{
-    Agent, AgentListResponse, Annotation, CodeExecutionOutput, Content, CredentialListResponse,
-    Environment, EnvironmentFileListResponse, EnvironmentListResponse, EnvironmentSpec,
-    FileListResponse, FileSearchDocumentListResponse, FileSearchStoreListResponse,
-    FunctionResultPayload, GenaiError, GenerationConfig, InteractionInput, InteractionRequest,
-    InteractionResponse, Step, StepDelta, StreamEvent, Tool, ToolChoice, Trigger,
-    TriggerExecutionListResponse, TriggerListResponse, TurnContent, VoiceListResponse, Webhook,
-    WebhookListResponse,
+    Agent, AgentListResponse, AgentTemplate, AgentTemplateListResponse, Annotation,
+    CodeExecutionOutput, Content, CredentialListResponse, Environment, EnvironmentFileListResponse,
+    EnvironmentListResponse, EnvironmentSpec, FileListResponse, FileSearchDocumentListResponse,
+    FileSearchStoreListResponse, FunctionResultPayload, GenaiError, GenerationConfig,
+    InteractionInput, InteractionRequest, InteractionResponse, Step, StepDelta, StreamEvent, Tool,
+    ToolChoice, Trigger, TriggerExecutionListResponse, TriggerListResponse, TurnContent,
+    VoiceListResponse, Webhook, WebhookListResponse,
 };
 use bytes::Bytes;
 use futures_util::{FutureExt, Stream, StreamExt, stream};
@@ -364,6 +364,18 @@ impl Normalize for Agent {
     }
 }
 
+impl Normalize for AgentTemplate {
+    fn normalize(&mut self) {
+        self.tools.normalize();
+    }
+}
+
+impl Normalize for AgentTemplateListResponse {
+    fn normalize(&mut self) {
+        self.agent_templates.normalize();
+    }
+}
+
 impl Normalize for Trigger {
     fn normalize(&mut self) {
         self.interaction.normalize();
@@ -443,7 +455,9 @@ normalizing!(
     Trigger,
     Webhook,
     Environment,
+    AgentTemplate,
     AgentListResponse,
+    AgentTemplateListResponse,
     CredentialListResponse,
     FilePage,
     WebhookListResponse,
@@ -549,6 +563,8 @@ pub fn resource(data: &[u8]) {
     round_trip::<Environment>(data);
     round_trip::<EnvironmentSpec>(data);
     round_trip::<AgentListResponse>(data);
+    round_trip::<AgentTemplate>(data);
+    round_trip::<AgentTemplateListResponse>(data);
     round_trip::<CredentialListResponse>(data);
     round_trip::<FilePage>(data);
     round_trip::<WebhookListResponse>(data);

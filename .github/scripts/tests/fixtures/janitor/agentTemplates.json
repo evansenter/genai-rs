@@ -1,0 +1,7 @@
+{
+  "agent_templates": [
+    {"id": "genai-rs-test-template-1793800000-123456789@v2", "base_agent": "antigravity-preview-09-2026", "create_time": "2026-11-04T13:46:41.921937Z"},
+    {"id": "genai-rs-test-template-1793869200-1@v1", "base_agent": "antigravity-preview-09-2026", "create_time": "2026-11-05T09:00:01.921937Z"},
+    {"id": "support-template@v7", "base_agent": "antigravity-preview-09-2026", "create_time": "2026-10-01T09:00:00Z"}
+  ]
+}

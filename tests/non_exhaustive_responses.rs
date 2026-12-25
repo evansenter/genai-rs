@@ -97,6 +97,9 @@ const REQUEST_SIDE: &[&str] = &[
     // Passed to `with_environment`; reached only via a hand-written
     // Deserialize impl.
     "src/environments/spec.rs:RemoteEnvironment",
+    "src/agents.rs:AgentUpdate",
+    "src/agents/templates.rs:CreateAgentTemplateRequest",
+    "src/agents/templates.rs:AgentTemplateUpdate",
     "src/triggers.rs:CreateTriggerRequest",
     "src/triggers.rs:TriggerUpdate",
     "src/webhooks.rs:WebhookUpdate",

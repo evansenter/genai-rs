@@ -27,9 +27,10 @@ use common::{
 };
 use futures_util::{StreamExt, TryStreamExt};
 use genai_rs::{
-    Agent, Content, DeepResearchConfig, InteractionInput, ResponseFormat, RetrievalConfig,
-    SpeechConfig, Tool, Visualization, Webhook, WebhookConfig, WebhookEvent, WebhookState,
-    WebhookUpdate,
+    Agent, AgentTemplateRef, AgentTemplateUpdate, AgentUpdate, Client, Content,
+    CreateAgentTemplateRequest, DeepResearchConfig, EnvironmentSource, GenaiError,
+    InteractionInput, RemoteEnvironment, ResponseFormat, RetrievalConfig, SpeechConfig, Tool,
+    Visualization, Webhook, WebhookConfig, WebhookEvent, WebhookState, WebhookUpdate,
 };
 
 /// A test webhook endpoint. Deliveries fail (no listener), which is fine for
@@ -292,7 +293,7 @@ async fn test_interaction_with_webhook_config() {
 }
 
 // =============================================================================
-// Agents resource: create / get / list / delete
+// Agents resource: create / get / list / update / delete, and templates
 // =============================================================================
 
 #[tokio::test]
@@ -393,6 +394,322 @@ async fn test_agent_crud_lifecycle() {
         }) => {}
         other => panic!("expected 404 after delete, got {other:?}"),
     }
+}
+
+/// Deletes the agents, then the template: a template with agents cannot go.
+/// An agent that was never made deletes as cleanly as one that was.
+async fn delete_agents_and_template(
+    client: &Client,
+    agents: &[&str],
+    template_id: &str,
+) -> Result<(), GenaiError> {
+    for agent in agents {
+        client.agents().delete(agent).await?;
+    }
+    client.agents().templates().delete(template_id).await
+}
+
+fn assert_not_found<T: std::fmt::Debug>(result: Result<T, GenaiError>, what: &str) {
+    match result {
+        Err(GenaiError::Api {
+            status_code: 404, ..
+        }) => {}
+        other => panic!("expected a 404 for {what}, got {other:?}"),
+    }
+}
+
+/// The whole template lifecycle: a template update moves the agent that
+/// follows `@latest` and leaves the pinned one where it was, until the
+/// pinned one is moved.
+#[tokio::test]
+#[ignore = "Requires API key"]
+async fn test_agent_template_lifecycle_pins_and_follows() {
+    let Some(client) = get_client() else {
+        println!("Skipping: GEMINI_API_KEY not set");
+        return;
+    };
+    let template_id = test_resource_name("template");
+    let pinned_id = test_resource_name("pinned");
+    let following_id = test_resource_name("following");
+    let (first, second) = ("Answer in French.", "Answer in Spanish.");
+
+    // Not retried: a retry after a lost response would 409 on the id.
+    let v1 = client
+        .agents()
+        .templates()
+        .create(
+            &CreateAgentTemplateRequest::new(genai_rs::DEFAULT_ANTIGRAVITY_AGENT)
+                .with_id(&template_id)
+                .with_system_instruction(first)
+                .with_description("A template test")
+                .with_agent_config(genai_rs::AntigravityConfig::new().with_max_total_tokens(50_000))
+                .with_environment(
+                    RemoteEnvironment::new().add_source(EnvironmentSource::inline(
+                        "/workspace/a.txt",
+                        test_source_content("a"),
+                    )),
+                )
+                .add_tool(Tool::code_execution()),
+        )
+        .await
+        .expect("templates.create");
+
+    let checks = async {
+        assert_eq!(v1.template_id(), Some(template_id.as_str()));
+        assert_eq!(v1.version(), Some(1));
+        assert!(v1.create_time.is_some(), "{v1:?}");
+        assert_eq!(v1.description.as_deref(), Some("A template test"));
+        assert!(
+            v1.environment.is_some() && v1.agent_config.is_some(),
+            "{v1:?}"
+        );
+        assert!(v1.extra.is_empty(), "{:?}", v1.extra);
+
+        let pinned = client
+            .agents()
+            .create(&Agent::from_template(&pinned_id, v1.pinned().unwrap()))
+            .await
+            .expect("agents.create (pinned)");
+        assert_eq!(
+            pinned.template,
+            Some(AgentTemplateRef::pinned(&template_id, 1))
+        );
+        assert!(pinned.environment_id.is_some(), "{pinned:?}");
+        assert!(pinned.base_environment.is_some(), "{pinned:?}");
+        assert!(pinned.extra.is_empty(), "{:?}", pinned.extra);
+        let following = client
+            .agents()
+            .create(&Agent::from_template(&following_id, v1.latest().unwrap()))
+            .await
+            .expect("agents.create (following)");
+        assert_eq!(
+            following.template,
+            Some(AgentTemplateRef::latest(&template_id))
+        );
+        for agent in [&pinned, &following] {
+            assert_eq!(agent.system_instruction.as_deref(), Some(first));
+        }
+
+        let v2 = client
+            .agents()
+            .templates()
+            .update(
+                &template_id,
+                &AgentTemplateUpdate::new().with_system_instruction(second),
+            )
+            .await
+            .expect("templates.update");
+        assert_eq!(v2.version(), Some(2));
+        assert_eq!(v2.system_instruction.as_deref(), Some(second));
+        // What the update did not set is kept.
+        assert_eq!(v2.description, v1.description);
+        assert_eq!(v2.tools, v1.tools);
+
+        let newest = client
+            .agents()
+            .templates()
+            .get(&template_id)
+            .await
+            .expect("templates.get");
+        assert_eq!(newest.version(), Some(2));
+        let old = client
+            .agents()
+            .templates()
+            .get_version(&template_id, 1)
+            .await
+            .expect("templates.get_version");
+        assert_eq!(old, v1);
+
+        // The point of the reference: one agent stayed, one moved.
+        let pinned = client.agents().get(&pinned_id).await.expect("agents.get");
+        assert_eq!(pinned.system_instruction.as_deref(), Some(first));
+        assert_eq!(pinned.template.as_ref().unwrap().version(), Some(1));
+        let following = client
+            .agents()
+            .get(&following_id)
+            .await
+            .expect("agents.get");
+        assert_eq!(following.system_instruction.as_deref(), Some(second));
+        assert!(following.template.as_ref().unwrap().is_latest());
+
+        // The template list holds the newest version only.
+        let listed: Vec<_> = client
+            .agents()
+            .templates()
+            .list()
+            .with_page_size(50)
+            .items()
+            .try_collect()
+            .await
+            .expect("templates.list");
+        let versions: Vec<_> = listed
+            .iter()
+            .filter(|t| t.template_id() == Some(template_id.as_str()))
+            .map(genai_rs::AgentTemplate::version)
+            .collect();
+        assert_eq!(versions, [Some(2)]);
+
+        // The agent list's filter: every agent of the template, or those
+        // holding one reference.
+        for (filter, expected) in [
+            (template_id.clone(), vec![&following_id, &pinned_id]),
+            (v1.pinned().unwrap().into(), vec![&pinned_id]),
+            (v1.latest().unwrap().into(), vec![&following_id]),
+            (v2.pinned().unwrap().into(), vec![]),
+        ] {
+            let agents: Vec<Agent> = client
+                .agents()
+                .list()
+                .with_template(filter.as_str())
+                .items()
+                .try_collect()
+                .await
+                .expect("agents.list by template");
+            let mut ids: Vec<_> = agents.iter().filter_map(|a| a.id.as_ref()).collect();
+            ids.sort();
+            assert_eq!(ids, expected, "filter {filter}");
+        }
+
+        // The pinned agent moves when told to.
+        let moved = client
+            .agents()
+            .update(
+                &pinned_id,
+                &AgentUpdate::new().with_template(v2.pinned().unwrap()),
+            )
+            .await
+            .expect("agents.update (template)");
+        assert_eq!(moved.system_instruction.as_deref(), Some(second));
+        assert_eq!(moved.template, v2.pinned());
+
+        match client.agents().templates().delete(&template_id).await {
+            Err(GenaiError::Api {
+                status_code: 400,
+                message,
+                ..
+            }) if message.contains("still referenced") => {}
+            other => panic!("a template with agents must not delete: {other:?}"),
+        }
+    };
+    let outcome = futures_util::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(checks)).await;
+
+    let deleted =
+        delete_agents_and_template(&client, &[&pinned_id, &following_id], &template_id).await;
+    if let Err(panic) = outcome {
+        std::panic::resume_unwind(panic);
+    }
+    deleted.expect("cleanup");
+    assert_not_found(
+        client.agents().templates().get(&template_id).await,
+        "a deleted template",
+    );
+}
+
+/// A standalone agent with an environment of its own: updates with and
+/// without a mask, and a template made from it.
+#[tokio::test]
+#[ignore = "Requires API key"]
+async fn test_agent_update_mask_and_own_environment() {
+    let Some(client) = get_client() else {
+        println!("Skipping: GEMINI_API_KEY not set");
+        return;
+    };
+    let agent_id = test_resource_name("agent");
+    let template_id = test_resource_name("copied-template");
+    let created =
+        client
+            .agents()
+            .create(
+                &Agent::new(&agent_id, genai_rs::DEFAULT_ANTIGRAVITY_AGENT)
+                    .with_system_instruction("one")
+                    .with_description("before")
+                    .with_environment(RemoteEnvironment::new().add_source(
+                        EnvironmentSource::inline("/workspace/a.txt", test_source_content("a")),
+                    )),
+            )
+            .await
+            .expect("agents.create");
+
+    let checks = async {
+        let environment_id = created.environment_id.as_deref().expect("environment_id");
+        client
+            .environments()
+            .get(environment_id)
+            .await
+            .expect("the agent's environment");
+
+        // Only the set field changes.
+        let updated = client
+            .agents()
+            .update(
+                &agent_id,
+                &AgentUpdate::new().with_system_instruction("two"),
+            )
+            .await
+            .expect("agents.update");
+        assert_eq!(updated.system_instruction.as_deref(), Some("two"));
+        assert_eq!(updated.description.as_deref(), Some("before"));
+
+        // With a mask, a field left out of it is ignored, and one named in
+        // it but unset is cleared.
+        let masked = client
+            .agents()
+            .update(
+                &agent_id,
+                &AgentUpdate::new()
+                    .with_system_instruction("masked out")
+                    .add_tool(Tool::code_execution())
+                    .with_update_mask("tools,description"),
+            )
+            .await
+            .expect("agents.update (mask)");
+        assert_eq!(masked.system_instruction.as_deref(), Some("two"));
+        assert_eq!(masked.description, None);
+        assert!(
+            matches!(masked.tools.as_deref(), Some([Tool::CodeExecution { .. }])),
+            "{:?}",
+            masked.tools
+        );
+        let fetched = client.agents().get(&agent_id).await.expect("agents.get");
+        assert_eq!(fetched, masked);
+
+        let template = client
+            .agents()
+            .templates()
+            .create(
+                &CreateAgentTemplateRequest::from_agent(&agent_id)
+                    .with_id(&template_id)
+                    .with_description("copied"),
+            )
+            .await
+            .expect("templates.create (from_agent)");
+        assert_eq!(template.system_instruction.as_deref(), Some("two"));
+        assert_eq!(template.description.as_deref(), Some("copied"));
+        assert_eq!(template.tools, masked.tools);
+        client
+            .agents()
+            .templates()
+            .delete(&template_id)
+            .await
+            .expect("templates.delete");
+    };
+    let outcome = futures_util::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(checks)).await;
+
+    if outcome.is_err() {
+        // Usually a 404: the checks delete it themselves when they pass.
+        let _ = client.agents().templates().delete(&template_id).await;
+    }
+    let deleted = client.agents().delete(&agent_id).await;
+    if let Err(panic) = outcome {
+        std::panic::resume_unwind(panic);
+    }
+    deleted.expect("agents.delete");
+    // The agent's environment goes with it.
+    let environment_id = created.environment_id.expect("environment_id");
+    assert_not_found(
+        client.environments().get(&environment_id).await,
+        "a deleted agent's environment",
+    );
 }
 
 #[tokio::test]

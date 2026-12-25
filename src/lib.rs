@@ -234,7 +234,11 @@ pub use safety::{HarmCategory, SafetyMethod, SafetySetting, SafetyThreshold};
 
 // Agents resource (/v1beta/agents)
 pub mod agents;
-pub use agents::{Agent, AgentListResponse, Agents, ListAgents};
+pub use agents::{
+    Agent, AgentListResponse, AgentTemplate, AgentTemplateListResponse, AgentTemplateRef,
+    AgentTemplateUpdate, AgentTemplates, AgentUpdate, Agents, CreateAgentTemplateRequest,
+    ListAgentTemplates, ListAgents,
+};
 
 pub mod credentials;
 pub use credentials::{

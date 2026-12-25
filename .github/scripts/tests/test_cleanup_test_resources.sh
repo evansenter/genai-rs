@@ -122,6 +122,7 @@ DELETE /v1beta/credentials/genai-rs-test-dup-287793240
 DELETE /v1beta/webhooks/wh-test-endpoint
 DELETE /v1beta/webhooks/wh-test-name
 DELETE /v1beta/agents/genai-rs-test-agent-1793800000-123456789
+DELETE /v1beta/agents/templates/genai-rs-test-template-1793800000-123456789
 DELETE /v1beta/triggers/t-test
 DELETE /v1beta/triggers/t-legacy
 DELETE /v1beta/fileSearchStores/genairstestbasics-a1b2c3d4e5f6?force=true
@@ -198,13 +199,13 @@ for value in "" false 1 yes "true-ish"; do
     "Scheduled run: JANITOR_DELETE is $shown, not true, so this is a dry run."
 done
 expect_output  "scheduled dry run: names the opt-in in a notice" \
-  "::notice::15 test resource(s) would be deleted. Set the repository variable JANITOR_DELETE to true"
+  "::notice::16 test resource(s) would be deleted. Set the repository variable JANITOR_DELETE to true"
 expect_in_file "scheduled dry run: the summary is headed as a dry run" "$WORK/summary.md" \
   "## Test resource janitor (scheduled, dry run)"
 expect_in_file "scheduled dry run: the summary says how to opt in" "$WORK/summary.md" \
   "Set the repository variable JANITOR_DELETE to true to let scheduled runs delete."
 expect_in_file "scheduled dry run: the summary counts what it would delete" "$WORK/summary.md" \
-  "### Would delete (15)"
+  "### Would delete (16)"
 expect_in_file "scheduled dry run: the summary lists each resource" "$WORK/summary.md" \
   '- `environments/52ab487220d5f6d72523f3c8f87a86e1`: no sources'
 expect_in_file "scheduled dry run: the summary lists a store" "$WORK/summary.md" \
@@ -233,7 +234,7 @@ expect_output  "scheduled delete: says it deletes" "Scheduled run: JANITOR_DELET
 expect_in_file "scheduled delete: the summary is headed as a delete" "$WORK/summary.md" \
   "## Test resource janitor (scheduled, delete)"
 expect_in_file "scheduled delete: the summary lists what it deleted" "$WORK/summary.md" \
-  "### Deleted (15)"
+  "### Deleted (16)"
 if grep -q '::notice::' <<<"$out"; then
   echo "FAIL - scheduled delete: printed the dry-run notice"
   failures=$((failures + 1))

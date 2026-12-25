@@ -5,8 +5,6 @@ use super::super::Allowed;
 /// Fields the 3.9.0 baseline bump added and the crate does not send yet,
 /// grouped by the absorption phase that models them. Enumerated debt: each
 /// entry goes when its field is modeled.
-const AGENT_FIELD: &str = "New in the 3.9.0 baseline, with agent templates: \
-     not sent until that resource is modeled.";
 const ENV_FIELD: &str = "New in the 3.9.0 baseline (environment mode and \
      config): not sent until it is modeled.";
 const CACHE_CONTROL: &str = "New in the 3.9.0 baseline (cache control): \
@@ -62,9 +60,6 @@ pub(in crate::coverage_oracle) const NOT_SENT: &[Allowed] = &[
         "Output only: a sample sent on create is ignored, and the response carries \
          one the API generated (live 2026-11-05). Read on `Voice::sample_audio`.",
     ),
-    ("agents.Agent.environment", AGENT_FIELD),
-    ("agents.Agent.environment_id", AGENT_FIELD),
-    ("agents.Agent.template", AGENT_FIELD),
     (
         "environments.CreateEnvironmentRequest.custom_config",
         ENV_FIELD,

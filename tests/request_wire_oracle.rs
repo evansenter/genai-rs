@@ -38,6 +38,8 @@
 )]
 
 mod api_surface;
+#[path = "request_wire_oracle/body_verbs.rs"]
+mod body_verbs;
 mod common;
 mod live_verbs;
 #[path = "request_wire_oracle/query_literals.rs"]
@@ -51,16 +53,17 @@ use api_surface::Surface;
 use common::http_stub::{Recorded, Reply, Stub};
 use futures_util::StreamExt;
 use genai_rs::{
-    Agent, AllowlistEntry, AntigravityConfig, ChunkingConfig, CreateCredentialRequest,
-    CreateDecisionRequest, CreateEnvironmentRequest, CreateFileSearchStoreRequest,
-    CreateTriggerRequest, CreateVoiceRequest, CredentialConfig, CredentialType, CredentialUpdate,
-    CustomMetadata, DeepResearchConfig, DocumentImport, DocumentUpload, EnvVar,
-    EnvironmentFileUpload, EnvironmentSource, FileUpload, GenerationConfig, HarmCategory,
-    InjectionLocation, InteractionInput, InteractionRequest, NetworkConfig, NoulCriteria,
-    PollOptions, Question, RemoteEnvironment, ResponseFormat, ResponseFormatSpec,
-    RevocationBehavior, SafetySetting, SafetyThreshold, SigningSecret, SpeechConfig, ThinkingLevel,
-    Tool, TriggerStatus, TriggerUpdate, VoiceAudio, VoicePitch, VoiceType, Webhook, WebhookConfig,
-    WebhookEvent, WebhookState, WebhookUpdate,
+    Agent, AgentTemplateRef, AgentTemplateUpdate, AgentUpdate, AllowlistEntry, AntigravityConfig,
+    ChunkingConfig, CreateAgentTemplateRequest, CreateCredentialRequest, CreateDecisionRequest,
+    CreateEnvironmentRequest, CreateFileSearchStoreRequest, CreateTriggerRequest,
+    CreateVoiceRequest, CredentialConfig, CredentialType, CredentialUpdate, CustomMetadata,
+    DeepResearchConfig, DocumentImport, DocumentUpload, EnvVar, EnvironmentFileUpload,
+    EnvironmentSource, FileUpload, GenerationConfig, HarmCategory, InjectionLocation,
+    InteractionInput, InteractionRequest, NetworkConfig, NoulCriteria, PollOptions, Question,
+    RemoteEnvironment, ResponseFormat, ResponseFormatSpec, RevocationBehavior, SafetySetting,
+    SafetyThreshold, SigningSecret, SpeechConfig, ThinkingLevel, Tool, TriggerStatus,
+    TriggerUpdate, VoiceAudio, VoicePitch, VoiceType, Webhook, WebhookConfig, WebhookEvent,
+    WebhookState, WebhookUpdate,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -116,6 +119,9 @@ fn class_for(request: &Recorded) -> Option<(&'static str, Value)> {
         ("POST", ["v1beta", "triggers"]) => "triggers.TriggerCreateParams",
         ("PATCH", ["v1beta", "triggers", _]) => "triggers.TriggerUpdate",
         ("POST", ["v1beta", "agents"]) => "agents.Agent",
+        ("POST", ["v1beta", "agents", "templates"]) => "agents.AgentTemplateCreateParams",
+        ("PATCH", ["v1beta", "agents", "templates", _]) => "agents.AgentTemplateUpdate",
+        ("PATCH", ["v1beta", "agents", _]) => "agents.AgentUpdate",
         ("POST", ["v1beta", "environments"]) => "environments.CreateEnvironmentRequest",
         ("POST", ["v1beta", "credentials"]) => "credentials.CredentialCreateParams",
         ("PATCH", ["v1beta", "credentials", _]) => "credentials.CredentialUpdate",
@@ -330,6 +336,66 @@ async fn every_request_body_a_verb_sends_fits_its_binding_class() {
         .await
         .expect("agents.create");
     client
+        .agents()
+        .create(&Agent::new("my-agent", "base").with_environment(RemoteEnvironment::new()))
+        .await
+        .expect("agents.create (environment)");
+    client
+        .agents()
+        .create(&Agent::from_template(
+            "my-agent",
+            AgentTemplateRef::pinned("t", 1),
+        ))
+        .await
+        .expect("agents.create (template)");
+    client
+        .agents()
+        .update(
+            "my-agent",
+            &AgentUpdate::new()
+                .with_template(AgentTemplateRef::latest("t"))
+                .with_base_agent("base")
+                .with_agent_config(AntigravityConfig::new().with_model("m"))
+                .with_system_instruction("be brief")
+                .with_description("d")
+                .add_tool(Tool::code_execution())
+                .with_base_environment(RemoteEnvironment::new().with_network(network()))
+                .with_update_mask("tools"),
+        )
+        .await
+        .expect("agents.update");
+    let templates = client.agents().templates();
+    templates
+        .create(
+            &CreateAgentTemplateRequest::new("base")
+                .with_id("t")
+                .with_agent_config(AntigravityConfig::new().with_model("m"))
+                .with_system_instruction("be brief")
+                .with_description("d")
+                .add_tool(Tool::code_execution())
+                .with_environment(RemoteEnvironment::new().with_network(network())),
+        )
+        .await
+        .expect("templates.create");
+    templates
+        .create(&CreateAgentTemplateRequest::from_agent("my-agent"))
+        .await
+        .expect("templates.create (from_agent)");
+    templates
+        .update(
+            "t",
+            &AgentTemplateUpdate::new()
+                .with_base_agent("base")
+                .with_agent_config(AntigravityConfig::new().with_model("m"))
+                .with_system_instruction("be brief")
+                .with_description("d")
+                .add_tool(Tool::code_execution())
+                .with_environment(RemoteEnvironment::new().with_network(network()))
+                .with_update_mask("tools"),
+        )
+        .await
+        .expect("templates.update");
+    client
         .environments()
         .create(
             &CreateEnvironmentRequest::new()
@@ -515,7 +581,7 @@ async fn every_request_body_a_verb_sends_fits_its_binding_class() {
             }
         }
     }
-    assert_eq!(bodies, 23, "one body per call above");
+    assert_eq!(bodies, 29, "one body per call above");
     for (site, _) in ALLOWED {
         if !used.contains(site) {
             problems.push(format!(
@@ -576,111 +642,6 @@ fn every_verb_with_a_body_is_called_above() {
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
-/// The discovery follows a verb through the functions it calls by name, and
-/// leaves out a verb whose requests carry no body, and test code: a module
-/// under `cfg(all(test, unix))` as one under `cfg(test)`.
-#[test]
-fn verbs_with_a_body_are_found_through_helpers() {
-    let file: syn::File = syn::parse_quote! {
-        #[must_use = "a resource handle does nothing until you call one of its methods"]
-        pub struct Things<'a> { client: &'a Client }
-        impl Client {
-            pub fn things(&self) -> Things<'_> { todo!() }
-        }
-        impl<'a> Things<'a> {
-            pub async fn create(self, t: &Thing) -> Result<Thing, GenaiError> {
-                crate::http::things::create_thing(&self.client.http, t).await
-            }
-            pub async fn get(self, id: &str) -> Result<Thing, GenaiError> {
-                crate::http::things::get_thing(&self.client.http, id).await
-            }
-            pub async fn upload(self, data: Vec<u8>) -> Result<Thing, GenaiError> {
-                start_upload(&self.client.http, data).await
-            }
-        }
-        pub async fn create_thing(ctx: &HttpContext, t: &Thing) -> Result<Thing, GenaiError> {
-            send_and_read(ctx, reqwest::Method::POST, &url(ctx), Some(t)).await
-        }
-        pub async fn get_thing(ctx: &HttpContext, id: &str) -> Result<Thing, GenaiError> {
-            send_and_read(ctx, reqwest::Method::GET, &url(ctx), NO_BODY).await
-        }
-        async fn start_upload(ctx: &HttpContext, data: Vec<u8>) -> Result<Thing, GenaiError> {
-            finish_upload(ctx.http_client.post(&url(ctx)).body(data)).await
-        }
-        #[cfg(test)]
-        mod tests {
-            fn get_thing() { let _ = reqwest::Method::PUT; }
-        }
-        #[cfg(all(test, unix))]
-        mod unix_tests {
-            fn get_thing() { let _ = reqwest::Method::PUT; }
-        }
-    };
-    let files = [file];
-    let handles = live_verbs::handles_in(&files);
-    let found: BTreeSet<String> = live_verbs::body_verbs_in(&files, &handles)
-        .into_iter()
-        .map(|(handle, verb)| format!("{handle}::{verb}"))
-        .collect();
-    assert_eq!(
-        found,
-        BTreeSet::from(["Things::create".to_string(), "Things::upload".to_string()])
-    );
-}
-
-/// The discovery follows method calls too: a verb that sends its body
-/// through a method on `self`, or on a value it builds, is found. A method
-/// on `self` is the `impl` type's own, so another type's method of the same
-/// name that posts does not make a GET verb a verb with a body.
-#[test]
-fn verbs_with_a_body_are_found_through_methods() {
-    let file: syn::File = syn::parse_quote! {
-        #[must_use = "a resource handle does nothing until you call one of its methods"]
-        pub struct Things<'a> { client: &'a Client }
-        impl Client {
-            pub fn things(&self) -> Things<'_> { todo!() }
-        }
-        impl<'a> Things<'a> {
-            pub async fn rename(self, id: &str, name: &str) -> Result<Thing, GenaiError> {
-                self.patch_thing(id, name).await
-            }
-            pub async fn archive(self, id: &str) -> Result<Thing, GenaiError> {
-                let request = ArchiveRequest::new(id);
-                request.submit(&self.client.http).await
-            }
-            pub async fn get(self, id: &str) -> Result<Thing, GenaiError> {
-                self.fetch(id).await
-            }
-            async fn patch_thing(&self, id: &str, name: &str) -> Result<Thing, GenaiError> {
-                send_and_read(&self.client.http, reqwest::Method::PATCH, &url(id), Some(name)).await
-            }
-            async fn fetch(&self, id: &str) -> Result<Thing, GenaiError> {
-                send_and_read(&self.client.http, reqwest::Method::GET, &url(id), NO_BODY).await
-            }
-        }
-        impl ArchiveRequest {
-            pub(crate) async fn submit(&self, ctx: &HttpContext) -> Result<Thing, GenaiError> {
-                send_and_read(ctx, reqwest::Method::POST, &url(&self.id), Some(self)).await
-            }
-        }
-        impl Uploader {
-            async fn fetch(&self, id: &str) -> Result<Thing, GenaiError> {
-                send_and_read(&self.ctx, reqwest::Method::PUT, &url(id), Some(id)).await
-            }
-        }
-    };
-    let files = [file];
-    let handles = live_verbs::handles_in(&files);
-    let found: BTreeSet<String> = live_verbs::body_verbs_in(&files, &handles)
-        .into_iter()
-        .map(|(handle, verb)| format!("{handle}::{verb}"))
-        .collect();
-    assert_eq!(
-        found,
-        BTreeSet::from(["Things::archive".to_string(), "Things::rename".to_string()])
-    );
-}
-
 // =============================================================================
 // Query parameters
 // =============================================================================
@@ -703,30 +664,8 @@ const QUERY_ALLOWED: &[(&str, &str)] = &[
 /// Binding query parameters no verb sends, each with its reason, by site.
 const NOT_SENT: &[(&str, &str)] = &[
     (
-        "GET /{}/agents?template",
-        "New in the 3.9.0 baseline, replacing `parent` (which the endpoint took \
-         and ignored, live 2026-11-09): not sent until agent templates are \
-         modeled.",
-    ),
-    (
         "GET /{}/environments?mode",
         "New in the 3.9.0 baseline (environment mode): not sent until modeled.",
-    ),
-    (
-        "GET /{}/agents/templates?page_size",
-        "New in the 3.9.0 baseline (agent templates): no verb calls it yet.",
-    ),
-    (
-        "GET /{}/agents/templates?page_token",
-        "New in the 3.9.0 baseline (agent templates): no verb calls it yet.",
-    ),
-    (
-        "PATCH /{}/agents/templates/{}?update_mask",
-        "New in the 3.9.0 baseline (agent templates): no verb calls it yet.",
-    ),
-    (
-        "PATCH /{}/agents/{}?update_mask",
-        "New in the 3.9.0 baseline (agent update): no verb calls it yet.",
     ),
     (
         "GET /{}/triggers?filter",
@@ -1156,12 +1095,46 @@ async fn every_query_key_a_verb_sends_is_a_binding_query_parameter() {
     client
         .agents()
         .list()
+        .with_template(AgentTemplateRef::latest("t"))
         .with_page_size(5)
         .with_page_token("t")
         .send()
         .await
         .expect("agents.list");
+    client
+        .agents()
+        .update("a", &AgentUpdate::new().with_update_mask("description"))
+        .await
+        .expect("agents.update");
     client.agents().delete("a").await.expect("agents.delete");
+
+    let templates = client.agents().templates();
+    templates
+        .create(&CreateAgentTemplateRequest::new("base"))
+        .await
+        .expect("templates.create");
+    templates.get("t").await.expect("templates.get");
+    templates
+        .get_version("t", 1)
+        .await
+        .expect("templates.get_version");
+    client
+        .agents()
+        .templates()
+        .list()
+        .with_page_size(5)
+        .with_page_token("t")
+        .send()
+        .await
+        .expect("templates.list");
+    templates
+        .update(
+            "t",
+            &AgentTemplateUpdate::new().with_update_mask("description"),
+        )
+        .await
+        .expect("templates.update");
+    templates.delete("t").await.expect("templates.delete");
 
     client
         .environments()
@@ -1684,6 +1657,8 @@ fn every_verb_is_called_by_the_query_test() {
     );
     let fields = trace.fields;
     for (ty, field) in [
+        ("AgentUpdate", "update_mask"),
+        ("AgentTemplateUpdate", "update_mask"),
         ("WebhookUpdate", "update_mask"),
         ("CredentialUpdate", "update_mask"),
         ("EnvironmentFileUpload", "overwrite"),

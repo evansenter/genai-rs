@@ -6,7 +6,9 @@
 //!
 //! Manage agents through the [`Agents`] handle from [`Client::agents`]:
 //! [`create`](Agents::create), [`get`](Agents::get),
-//! [`list`](Agents::list) and [`delete`](Agents::delete).
+//! [`list`](Agents::list), [`update`](Agents::update) and
+//! [`delete`](Agents::delete). Agent templates, versioned definitions that
+//! agents are made from, are under [`Agents::templates`].
 //!
 //! See `docs/AGENTS_AND_BACKGROUND.md` for the full agents flow and the list
 //! of managed agent IDs.
@@ -18,6 +20,19 @@
 //! addresses nothing and 404s. An empty or dot-segment ID fails
 //! locally with [`GenaiError::InvalidInput`]
 //! before any request.
+//!
+//! A template's ID on the wire carries its version (`reviewer@v2`).
+//! [`AgentTemplateRef`] holds the pair, and the template methods take the
+//! bare ID it gives ([`AgentTemplateRef::id`]).
+
+mod template_ref;
+mod templates;
+
+pub use template_ref::AgentTemplateRef;
+pub use templates::{
+    AgentTemplate, AgentTemplateListResponse, AgentTemplateUpdate, AgentTemplates,
+    CreateAgentTemplateRequest, ListAgentTemplates,
+};
 
 use crate::client::Client;
 use crate::errors::GenaiError;
@@ -83,9 +98,26 @@ pub struct Agent {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tools: Option<Vec<Tool>>,
     /// The environment configuration for the agent — a string environment ID
-    /// or a typed remote environment.
+    /// or a typed remote environment. A templated agent's comes from its
+    /// template's [`environment`](AgentTemplate::environment).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub base_environment: Option<EnvironmentSpec>,
+    /// Create only: the environment to provision for this agent, set with
+    /// [`with_environment`](Self::with_environment). No response carries it;
+    /// read [`environment_id`](Self::environment_id) instead.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub environment: Option<EnvironmentSpec>,
+    /// Output only. The agent's own environment, provisioned when it was
+    /// created with an [`environment`](Self::environment) or from a
+    /// template. The API ignores it on a create, and deletes the
+    /// environment with the agent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub environment_id: Option<String>,
+    /// The template the agent was made from, and whether it is pinned to
+    /// one version ([`AgentTemplateRef::version`]) or follows the newest
+    /// ([`AgentTemplateRef::is_latest`]). Absent on a standalone agent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub template: Option<AgentTemplateRef>,
     /// Fields the API returned that this struct does not model, preserved
     /// for roundtrip (Evergreen).
     ///
@@ -124,6 +156,34 @@ impl Agent {
         Self {
             id: Some(id.into()),
             base_agent: Some(base_agent.into()),
+            ..Default::default()
+        }
+    }
+
+    /// Creates an agent definition from a template: pinned to one version,
+    /// or following the newest, as `template` says.
+    ///
+    /// The template supplies everything but the
+    /// [`description`](Self::with_description), the one other field a
+    /// templated agent may set: the rest is a
+    /// `400 Templated agents cannot specify ...`. The API reports the
+    /// template's values on the agent it returns.
+    ///
+    /// ```
+    /// use genai_rs::{Agent, AgentTemplateRef};
+    ///
+    /// // Stays on version 3 whatever happens to the template.
+    /// let stable = Agent::from_template("reviewer-prod", AgentTemplateRef::pinned("reviewer", 3));
+    /// // Moves to each new version as it is made.
+    /// let canary = Agent::from_template("reviewer-next", AgentTemplateRef::latest("reviewer"));
+    /// # assert_eq!(serde_json::to_value(&stable).unwrap()["template"], "reviewer@v3");
+    /// # assert_eq!(serde_json::to_value(&canary).unwrap()["template"], "reviewer@latest");
+    /// ```
+    #[must_use]
+    pub fn from_template(id: impl Into<String>, template: AgentTemplateRef) -> Self {
+        Self {
+            id: Some(id.into()),
+            template: Some(template),
             ..Default::default()
         }
     }
@@ -188,6 +248,164 @@ impl Agent {
         self.base_environment = Some(environment.into());
         self
     }
+
+    /// Provisions an environment for this agent when it is created, whose
+    /// ID comes back as [`environment_id`](Self::environment_id).
+    ///
+    /// Given an environment's ID, the agent gets a copy with its files, not
+    /// that environment itself. An interaction that sets no environment runs
+    /// in the agent's; one that sets
+    /// [`RemoteEnvironment::new()`](crate::RemoteEnvironment::new) gets a
+    /// fresh one.
+    ///
+    /// Instead of, never beside, [`with_base_environment`](Self::with_base_environment)
+    /// (`400 Only one of 'environment' or 'base_environment' can be
+    /// specified.`) or a template. It cannot be updated later.
+    #[must_use]
+    pub fn with_environment(mut self, environment: impl Into<EnvironmentSpec>) -> Self {
+        self.environment = Some(environment.into());
+        self
+    }
+}
+
+/// A partial update for an agent (`PATCH /v1beta/agents/{id}`), sent with
+/// [`Agents::update`].
+///
+/// Only the set fields are sent, and the API changes only those. A
+/// templated agent takes [`with_template`](Self::with_template), to move
+/// between versions of its template, and
+/// [`with_description`](Self::with_description); everything else comes from
+/// the template (`400 Templated agents cannot specify ...`). A standalone
+/// agent takes the rest, and cannot be given a template.
+///
+/// [`with_update_mask`](Self::with_update_mask) names the fields to change,
+/// and is how a field is cleared: name it and leave it unset.
+///
+/// # Example
+///
+/// ```
+/// use genai_rs::{AgentTemplateRef, AgentUpdate};
+///
+/// // Move a pinned agent to version 4 of its template.
+/// let update = AgentUpdate::new().with_template(AgentTemplateRef::pinned("reviewer", 4));
+/// assert_eq!(
+///     serde_json::to_value(&update).unwrap(),
+///     serde_json::json!({"template": "reviewer@v4"})
+/// );
+///
+/// // Clear the description. The mask travels in the query string.
+/// let clear = AgentUpdate::new().with_update_mask("description");
+/// assert_eq!(serde_json::to_value(&clear).unwrap(), serde_json::json!({}));
+/// ```
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AgentUpdate {
+    /// The version of its template the agent uses.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub template: Option<AgentTemplateRef>,
+    /// New base agent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_agent: Option<String>,
+    /// New base agent configuration.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_config: Option<AgentConfig>,
+    /// New system instruction.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub system_instruction: Option<String>,
+    /// New description.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// The new tool list, replacing the agent's whole list. The API reads an
+    /// empty one as unset; clear the list through the mask.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tools: Option<Vec<Tool>>,
+    /// New base environment.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_environment: Option<EnvironmentSpec>,
+    /// Comma-separated fields for the API to change (e.g.
+    /// `"description,tools"`). [`Agents::update`] sends it as the
+    /// `update_mask` query parameter; it is never part of the body. `None`
+    /// omits the parameter.
+    ///
+    /// The API applies it strictly: a field that is set but not named is
+    /// ignored without an error, and one that is named but not set is
+    /// cleared.
+    #[serde(skip)]
+    pub update_mask: Option<String>,
+    /// Fields the crate does not model yet, sent as they are. A key that
+    /// collides with a modeled field wins, as on [`Agent::extra`].
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+impl AgentUpdate {
+    /// Creates an empty update. Sent as it is, it is a
+    /// `400 At least one field to update must be provided.`
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Moves a templated agent to another version of its template, or to
+    /// following the newest. The template itself cannot change
+    /// (`400 Cannot change template ID of an existing agent.`).
+    #[must_use]
+    pub fn with_template(mut self, template: AgentTemplateRef) -> Self {
+        self.template = Some(template);
+        self
+    }
+
+    /// Sets a new base agent.
+    #[must_use]
+    pub fn with_base_agent(mut self, base_agent: impl Into<String>) -> Self {
+        self.base_agent = Some(base_agent.into());
+        self
+    }
+
+    /// Sets a new base agent configuration, as
+    /// [`Agent::with_agent_config`] does.
+    #[must_use]
+    pub fn with_agent_config(mut self, config: AntigravityConfig) -> Self {
+        self.agent_config = Some(config.into());
+        self
+    }
+
+    /// Sets a new system instruction.
+    #[must_use]
+    pub fn with_system_instruction(mut self, instruction: impl Into<String>) -> Self {
+        self.system_instruction = Some(instruction.into());
+        self
+    }
+
+    /// Sets a new description.
+    #[must_use]
+    pub fn with_description(mut self, description: impl Into<String>) -> Self {
+        self.description = Some(description.into());
+        self
+    }
+
+    /// Adds a tool to the update's tool list, which replaces the agent's:
+    /// add every tool the agent should have.
+    #[must_use]
+    pub fn add_tool(mut self, tool: impl Into<Tool>) -> Self {
+        self.tools.get_or_insert_with(Vec::new).push(tool.into());
+        self
+    }
+
+    /// Sets a new base environment.
+    #[must_use]
+    pub fn with_base_environment(mut self, environment: impl Into<EnvironmentSpec>) -> Self {
+        self.base_environment = Some(environment.into());
+        self
+    }
+
+    /// Sets the `update_mask` query parameter: comma-separated field names
+    /// such as `"description,tools"`. See [`update_mask`](Self::update_mask).
+    #[must_use]
+    pub fn with_update_mask(mut self, mask: impl Into<String>) -> Self {
+        self.update_mask = Some(mask.into());
+        self
+    }
 }
 
 /// Response for `GET /v1beta/agents` (list).
@@ -212,8 +430,8 @@ pub struct AgentListResponse {
 paging::impl_list_page!(AgentListResponse, agents: Agent);
 
 impl Client {
-    /// The `/v1beta/agents` resource: create, get, list and delete custom
-    /// agents.
+    /// The `/v1beta/agents` resource: create, get, list, update and delete
+    /// custom agents, and manage their [templates](Agents::templates).
     ///
     /// The handle borrows the client and is `Copy`; see
     /// [IDs](crate::agents#ids) for what the methods take.
@@ -315,14 +533,55 @@ impl<'a> Agents<'a> {
     /// [`pages`](ListAgents::pages) / [`items`](ListAgents::items) to
     /// stream them all.
     pub fn list(self) -> ListAgents<'a> {
-        ListAgents::new(self.client)
+        ListAgents::new(self.client, None)
     }
 
-    /// Deletes an agent by ID.
+    /// The `/v1beta/agents/templates` resource: versioned agent definitions.
+    pub fn templates(self) -> AgentTemplates<'a> {
+        AgentTemplates {
+            client: self.client,
+        }
+    }
+
+    /// Updates an agent with the fields set on `update`, sending its
+    /// [`update_mask`](AgentUpdate::update_mask), if any, as the
+    /// `update_mask` query parameter, and returns the updated agent.
     ///
     /// # Errors
     ///
-    /// Returns an error if the agent doesn't exist or the HTTP request fails.
+    /// Returns an error if the agent doesn't exist, the update is empty or
+    /// sets a field the agent cannot change (see [`AgentUpdate`]), the HTTP
+    /// request fails, or response parsing fails.
+    ///
+    /// # Example
+    ///
+    /// ```no_run
+    /// use genai_rs::{AgentTemplateRef, AgentUpdate};
+    ///
+    /// # async fn example(client: genai_rs::Client) -> Result<(), genai_rs::GenaiError> {
+    /// let update = AgentUpdate::new().with_template(AgentTemplateRef::pinned("reviewer", 4));
+    /// client.agents().update("reviewer-prod", &update).await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn update(self, agent_id: &str, update: &AgentUpdate) -> Result<Agent, GenaiError> {
+        crate::http::agents::update_agent(
+            &self.client.http,
+            agent_id,
+            update,
+            update.update_mask.as_deref(),
+        )
+        .await
+    }
+
+    /// Deletes an agent by ID, and with it the environment provisioned for
+    /// it ([`Agent::environment_id`]).
+    ///
+    /// Deleting an ID that names no agent succeeds.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the HTTP request fails or the API refuses it.
     pub async fn delete(self, agent_id: &str) -> Result<(), GenaiError> {
         crate::http::agents::delete_agent(&self.client.http, agent_id).await
     }
@@ -333,8 +592,8 @@ paging::list_builder! {
     ///
     /// End it with [`send`](Self::send) for one page, or
     /// [`pages`](Self::pages) / [`items`](Self::items) to follow
-    /// `next_page_token` to the end of the list. The page size is sent with
-    /// every page.
+    /// `next_page_token` to the end of the list. The page size and the
+    /// template filter are sent with every page.
     ///
     /// # Example
     ///
@@ -353,6 +612,7 @@ paging::list_builder! {
     /// # }
     /// ```
     pub struct ListAgents<'a> {
+        template: Option<String>,
     }
     page: AgentListResponse => Agent;
     label: "agents";
@@ -380,9 +640,20 @@ paging::list_builder! {
 
     fetch: |http, page_size, token| crate::http::agents::list_agents(
         http,
+        template.as_deref(),
         page_size,
         token.as_deref(),
     ),
+}
+
+impl ListAgents<'_> {
+    /// Only agents made from this template. A bare ID lists all of them;
+    /// an [`AgentTemplateRef`] lists those holding that same reference: the
+    /// ones pinned to its version, or the ones following the newest.
+    pub fn with_template(mut self, template: impl Into<String>) -> Self {
+        self.template = Some(template.into());
+        self
+    }
 }
 
 #[cfg(test)]
@@ -459,6 +730,72 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&agent).unwrap(),
             json!({"id": "a", "base_agent": "b"})
+        );
+    }
+
+    /// Create responses observed live (2026-12-25).
+    #[test]
+    fn a_templated_agent_reads_its_template_and_environment() {
+        let wire = json!({
+            "id": "a",
+            "base_agent": crate::DEFAULT_ANTIGRAVITY_AGENT,
+            "template": "reviewer@latest",
+            "environment_id": "3e2ef5e0dbf0cffd363dd79b1d7dce3b",
+            "base_environment": {"mode": "on_demand", "type": "remote"}
+        });
+        let agent: Agent = serde_json::from_value(wire.clone()).unwrap();
+        let template = agent.template.as_ref().unwrap();
+        assert_eq!(template.id(), "reviewer");
+        assert!(template.is_latest());
+        assert_eq!(
+            agent.environment_id.as_deref(),
+            Some("3e2ef5e0dbf0cffd363dd79b1d7dce3b")
+        );
+        assert!(agent.extra.is_empty(), "{:?}", agent.extra);
+        assert_eq!(serde_json::to_value(&agent).unwrap(), wire);
+    }
+
+    #[test]
+    fn an_agent_from_a_template_sends_only_its_id_and_template() {
+        assert_eq!(
+            serde_json::to_value(Agent::from_template("a", AgentTemplateRef::pinned("t", 2)))
+                .unwrap(),
+            json!({"id": "a", "template": "t@v2"})
+        );
+        assert_eq!(
+            serde_json::to_value(Agent::new("a", "b").with_environment("env-1")).unwrap(),
+            json!({"id": "a", "base_agent": "b", "environment": "env-1"})
+        );
+    }
+
+    #[test]
+    fn agent_updates_send_only_what_was_set_and_never_the_mask() {
+        let update = AgentUpdate::new()
+            .with_base_agent("base")
+            .with_agent_config(AntigravityConfig::new().with_max_total_tokens(5))
+            .with_system_instruction("s")
+            .with_description("d")
+            .add_tool(Tool::code_execution())
+            .add_tool(Tool::url_context())
+            .with_base_environment("env-1")
+            .with_update_mask("tools")
+            .with_update_mask("description");
+        assert_eq!(update.update_mask.as_deref(), Some("description"));
+        assert_eq!(
+            serde_json::to_value(&update).unwrap(),
+            json!({
+                "base_agent": "base",
+                "agent_config": {"type": "antigravity", "max_total_tokens": 5},
+                "system_instruction": "s",
+                "description": "d",
+                "tools": [{"type": "code_execution"}, {"type": "url_context"}],
+                "base_environment": "env-1"
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(AgentUpdate::new().with_template(AgentTemplateRef::latest("t")))
+                .unwrap(),
+            json!({"template": "t@latest"})
         );
     }
 

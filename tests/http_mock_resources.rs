@@ -33,7 +33,8 @@ use std::time::Duration;
 use common::http_stub::{Recorded, Reply, Stub, hold_clock};
 use futures_util::{StreamExt, TryStreamExt};
 use genai_rs::{
-    Agent, AllowlistEntry, Answer, ChunkingConfig, CreateCredentialRequest, CreateDecisionRequest,
+    Agent, AgentTemplateRef, AgentTemplateUpdate, AgentUpdate, AllowlistEntry, Answer,
+    ChunkingConfig, CreateAgentTemplateRequest, CreateCredentialRequest, CreateDecisionRequest,
     CreateEnvironmentRequest, CreateFileSearchStoreRequest, CreateTriggerRequest,
     CreateVoiceRequest, CredentialConfig, CredentialType, CredentialUpdate, CustomMetadata,
     DocumentImport, DocumentState, DocumentUpload, EnvironmentFileUpload, EnvironmentSource,
@@ -216,7 +217,56 @@ fn every_call(c: &genai_rs::Client) -> Vec<(&'static str, Returns, Call<'_>)> {
         ),
         ("agents.get", Resource, call(c.agents().get("a"))),
         ("agents.list", Resource, call(c.agents().list().send())),
+        (
+            "agents.update",
+            Resource,
+            call(async move {
+                c.agents()
+                    .update("a", &AgentUpdate::new().with_description("d"))
+                    .await
+            }),
+        ),
         ("agents.delete", Nothing, call(c.agents().delete("a"))),
+        (
+            "agents.templates.create",
+            Resource,
+            call(async move {
+                c.agents()
+                    .templates()
+                    .create(&CreateAgentTemplateRequest::new("base"))
+                    .await
+            }),
+        ),
+        (
+            "agents.templates.get",
+            Resource,
+            call(c.agents().templates().get("t")),
+        ),
+        (
+            "agents.templates.get_version",
+            Resource,
+            call(c.agents().templates().get_version("t", 1)),
+        ),
+        (
+            "agents.templates.list",
+            Resource,
+            call(c.agents().templates().list().send()),
+        ),
+        (
+            "agents.templates.update",
+            Resource,
+            call(async move {
+                c.agents()
+                    .templates()
+                    .update("t", &AgentTemplateUpdate::new().with_description("d"))
+                    .await
+            }),
+        ),
+        (
+            "agents.templates.delete",
+            Nothing,
+            call(c.agents().templates().delete("t")),
+        ),
         (
             "environments.create",
             Resource,

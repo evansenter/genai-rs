@@ -162,6 +162,20 @@ async fn empty_object_parses_as_an_empty_last_page_on_every_list_endpoint() {
             }),
         ),
         (
+            "agents.templates.list",
+            Box::pin(async move {
+                let l = c.agents().templates().list().send().await?;
+                Ok((l.agent_templates.len(), l.next_page_token))
+            }),
+        ),
+        (
+            "agents.templates.list items",
+            Box::pin(async move {
+                let items: Vec<_> = c.agents().templates().list().items().try_collect().await?;
+                Ok((items.len(), None))
+            }),
+        ),
+        (
             "environments.list",
             Box::pin(async move {
                 let l = c.environments().list().send().await?;

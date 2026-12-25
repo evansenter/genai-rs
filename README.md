@@ -48,7 +48,7 @@ pool), rather than building one per request.
 | **Typed Response Formats** | JSON schema, audio and image output via `with_response_format()` (video is modeled; no model serves it yet) |
 | **Thinking Mode** | Model reasoning with configurable depth, thought summaries and signatures |
 | **Background + Webhooks** | Background execution, per-request webhook routing, full `/webhooks` resource (CRUD, ping, secret rotation) |
-| **Environments & Agents** | `environment` request field plus full `/environments` (CRUD, live-verified) and `/agents` resource clients |
+| **Environments & Agents** | `environment` request field plus full `/environments` (CRUD, live-verified) and `/agents` resource clients, with versioned agent templates |
 | **Resource clients** | `client.agents()`, `.webhooks()`, `.triggers()`, `.environments()`, `.credentials()`, `.voices()`, `.files()`, `.file_search_stores()`, with paged `.items()` streams |
 | **Decisions** | `client.decisions()`: noul (yes/no), choice and score questions about one input (text or media), answered with calibrated probabilities |
 | **Scheduled Triggers** | `/triggers` resource: server-side cron interactions that fire with no client process running (CRUD, run-now, execution history; the interaction must target a custom agent) |

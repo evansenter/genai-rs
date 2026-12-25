@@ -9,7 +9,6 @@ use proptest::test_runner::TestRunner;
 use serde_json::{Value, json};
 
 use super::content::{contents, steps, tools};
-use crate::agents::Agent;
 use crate::coverage_oracle::api_surface::debug_extra_keys;
 use crate::credentials::{
     CreateCredentialRequest, CredentialConfig, CredentialType, CredentialUpdate, InjectionLocation,
@@ -36,7 +35,7 @@ use crate::response_format::{
     ResponseDelivery, ResponseFormat, ResponseFormatSpec, VideoResolution,
 };
 use crate::safety::{HarmCategory, SafetyMethod, SafetySetting, SafetyThreshold};
-use crate::tools::{AllowedTools, FunctionCallingMode, Tool, ToolChoice};
+use crate::tools::{AllowedTools, FunctionCallingMode, ToolChoice};
 use crate::triggers::{CreateTriggerRequest, TriggerStatus, TriggerUpdate};
 use crate::voices::{
     CreateVoiceRequest, PromptedVoice, ReplicatedVoice, VoiceAudio, VoicePitch, VoiceSpec,
@@ -443,34 +442,6 @@ pub(super) fn trigger_updates() -> Vec<Value> {
         })
     })
     .collect()
-}
-
-pub(super) fn agents() -> Vec<Value> {
-    environment_specs()
-        .into_iter()
-        .map(|base_environment| {
-            to_value(&Agent {
-                id: Some("my-agent".into()),
-                base_agent: Some(crate::DEFAULT_ANTIGRAVITY_AGENT.into()),
-                agent_config: Some(AntigravityConfig::fully_populated().into()),
-                system_instruction: Some("be brief".into()),
-                description: Some("d".into()),
-                tools: Some(vec![
-                    tools().remove(0),
-                    Tool::CodeExecution {
-                        extra: serde_json::Map::new(),
-                    },
-                    Tool::UrlContext {
-                        extra: serde_json::Map::new(),
-                    },
-                    tools().remove(1),
-                    tools().remove(6),
-                ]),
-                base_environment: Some(base_environment),
-                extra: serde_json::Map::new(),
-            })
-        })
-        .collect()
 }
 
 pub(super) fn environment_requests() -> Vec<Value> {
