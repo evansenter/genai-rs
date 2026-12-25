@@ -338,8 +338,9 @@ const TRUNCATE_FIELDS: &[&str] = &["data", "signature"];
 /// credentials (`api_key` in the Exa/Parallel search configs), webhook
 /// signing secrets (`new_signing_secret` on create, `secret` on rotate),
 /// credential material (`token`, `client_secret`, `refresh_token` in
-/// Credentials request bodies), and the Gemini key in an Antigravity
-/// harness's model endpoint (`apiKey`, camelCase on the harness wire).
+/// Credentials request bodies), the Gemini key in an Antigravity
+/// harness's model endpoint (`apiKey`, camelCase on the harness wire), and
+/// a self-hosted environment's key (`environment_key`, on create).
 const REDACT_FIELDS: &[&str] = &[
     "api_key",
     "new_signing_secret",
@@ -348,6 +349,7 @@ const REDACT_FIELDS: &[&str] = &[
     "client_secret",
     "refresh_token",
     "apiKey",
+    "environment_key",
 ];
 
 /// A field redacted only in context, because the name is too common to

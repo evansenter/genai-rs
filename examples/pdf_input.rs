@@ -6,6 +6,9 @@
 //! `text/markdown` documents. Large or reused documents belong in the Files
 //! API (`files_api`).
 //!
+//! `with_document_processing` reads part of a document. A PDF's text without
+//! its page images costs far fewer input tokens.
+//!
 //! Run with: `cargo run --example pdf_input`
 
 #![allow(
@@ -14,7 +17,7 @@
     reason = "an example may stop on a missing key or a poisoned lock; the library may not"
 )]
 
-use genai_rs::{Client, Content, document_from_file};
+use genai_rs::{Client, Content, DocumentProcessing, PageLayer, PageOptions, document_from_file};
 use std::env;
 use std::error::Error;
 use std::io::Write;
@@ -57,6 +60,28 @@ async fn main() -> Result<(), Box<dyn Error>> {
         "Pages: {}\n",
         follow_up.as_text().ok_or("no text in response")?
     );
+
+    println!("--- PDF, text layer only ---");
+    let text_only = client
+        .interaction()
+        .with_model(model)
+        .with_content(vec![
+            Content::text("What text does this PDF contain?"),
+            Content::document_data(SAMPLE_PDF_BASE64, "application/pdf").with_document_processing(
+                DocumentProcessing::pages(
+                    PageOptions::new().with_content_layers([PageLayer::PageText]),
+                ),
+            ),
+        ])
+        .create()
+        .await?;
+    println!("{}", text_only.as_text().ok_or("no text in response")?);
+    let whole = response.input_tokens().ok_or("no token count")?;
+    let text = text_only.input_tokens().ok_or("no token count")?;
+    println!("Input tokens: {text}, against {whole} for the whole page\n");
+    if text >= whole {
+        return Err("the text layer cost no less than the whole page".into());
+    }
 
     println!("--- Plain-text file ---");
     let mut notes = tempfile::Builder::new().suffix(".txt").tempfile()?;

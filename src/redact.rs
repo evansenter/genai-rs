@@ -5,8 +5,9 @@
 //! secrets are the ones the `LOUD_WIRE` printer redacts on the wire
 //! (`crate::wire`): an API key, a webhook signing secret, credential
 //! material, an environment variable's value, every header value under
-//! an MCP server's `headers` or an allowlist entry's `transform`, and a
-//! replicated voice's key, wherever it is sent. So
+//! an MCP server's `headers` or an allowlist entry's `transform`, a
+//! self-hosted environment's key, and a replicated voice's key, wherever it
+//! is sent. So
 //! `dbg!(request)` or `tracing::debug!(?request)` cannot undo the wire's
 //! redaction.
 //!

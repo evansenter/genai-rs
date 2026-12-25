@@ -78,6 +78,16 @@ let clip = Content::audio_data(base64_audio, "audio/mp3");
 # }
 ```
 
+To read part of a clip, give it a window. It cuts the audio input tokens:
+
+```rust
+use genai_rs::{AudioProcessing, Content};
+
+let clip = Content::audio_uri("files/abc123", "audio/mp3")
+    .with_audio_processing(AudioProcessing::segment("5s", "20s"));
+# let _ = clip;
+```
+
 ### Transcription
 
 `DEFAULT_TRANSCRIPTION_MODEL` is the speech-to-text model: it answers audio
@@ -168,6 +178,9 @@ let video = Content::video_uri("files/abc123", "video/mp4").with_processing(clip
   all and bills a varying `image` count instead. The figures have changed
   between measurements; the measured token counts, with their dates, are
   under VideoProcessing in [Enum Wire Formats](ENUM_WIRE_FORMATS.md#videoprocessing).
+- **Layers.** `with_content_layers([VideoLayer::Audio])` on the segment
+  builder reads the sound without the picture, and `VideoLayer::Transcript`
+  only the speech, for a fraction of the tokens.
 - **Sub-second clips** need a higher `fps` to yield a frame at all (see the
   note above).
 - **Input shape.** The API accepts `processing` only when the video sits
@@ -215,6 +228,39 @@ uploaded to the [Files API](#files-api) still works as a `text/plain` or
 `text/markdown` document by URI (`Content::from_file`). The live record of
 these rules is under Requests in the
 [gap tracker](INTERACTIONS_API_GAP.md#requests).
+
+### Part of a document
+
+`Content::with_document_processing()` limits what the model reads, and so
+what it costs. A PDF's text without its page images can be a small fraction
+of the whole; the measured counts are under
+[AudioProcessing and DocumentProcessing](ENUM_WIRE_FORMATS.md#audioprocessing-and-documentprocessing).
+
+```rust
+use genai_rs::{Content, DocumentProcessing, PageLayer, PageOptions, SpreadsheetOptions};
+
+// Pages 12 to 20 of a PDF, as text only
+let chapter = Content::document_uri("files/abc123", "application/pdf")
+    .with_document_processing(DocumentProcessing::pages(
+        PageOptions::new()
+            .with_start_page(12)
+            .with_end_page(20)
+            .with_content_layers([PageLayer::PageText]),
+    ));
+
+// A range of the first sheet of a workbook
+let totals = Content::document_uri(
+    "files/def456",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+)
+.with_document_processing(DocumentProcessing::spreadsheet(
+    SpreadsheetOptions::new().with_sheet_index(1).with_visible_cells("A1:C20"),
+));
+# let _ = (chapter, totals);
+```
+
+Pages and sheets count from 1. Page options work on PDFs only, and
+spreadsheet options on workbooks only, not on CSV files.
 
 `examples/pdf_input.rs` is a runnable demo.
 
@@ -316,7 +362,7 @@ The live record of these rules is under Files in the
 
 ## Resolution control
 
-`Resolution` trades image and video detail against token cost:
+`Resolution` trades image, video and document detail against token cost:
 `Low` (lowest cost), `Medium` (the default), `High`, `UltraHigh`.
 
 ```rust
@@ -330,7 +376,8 @@ let detailed = Content::image_data("base64...", "image/png").with_resolution(Res
 ## Content constructors
 
 All are associated functions on `Content`, re-exported from the crate root.
-Chain `.with_resolution(..)` onto an image or video to set its resolution.
+Chain `.with_resolution(..)` onto an image, video or document to set its
+resolution.
 
 | Kind | Inline | By URI |
 |------|--------|--------|

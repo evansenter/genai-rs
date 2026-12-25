@@ -8,7 +8,10 @@ use std::collections::HashMap;
 
 use serde_json::{Map, json};
 
-use crate::content::{Annotation, CodeExecutionLanguage, Content, Resolution, VideoProcessing};
+use crate::content::{
+    Annotation, AudioProcessing, CodeExecutionLanguage, Content, DocumentProcessing, PageLayer,
+    PageOptions, Resolution, SpreadsheetLayer, SpreadsheetOptions, VideoLayer, VideoProcessing,
+};
 use crate::steps::{FunctionResultPayload, Step};
 use crate::tools::{
     AllowedTools, ExaAiSearchConfig, FunctionCallingMode, FunctionParameters, HybridSearchConfig,
@@ -91,6 +94,11 @@ pub(super) fn contents() -> Vec<Content> {
             mime_type: Some("audio/wav".into()),
             sample_rate: Some(24_000),
             channels: Some(1),
+            processing: Some(AudioProcessing::StaticSegment {
+                start_offset: Some("1s".into()),
+                end_offset: Some("2s".into()),
+                extra: Map::new(),
+            }),
             extra: Map::new(),
         },
         Content::Video {
@@ -102,6 +110,11 @@ pub(super) fn contents() -> Vec<Content> {
                 start_offset: Some("1s".into()),
                 end_offset: Some("2s".into()),
                 fps: Some(2.0),
+                content_layers: Some(vec![
+                    VideoLayer::Frames,
+                    VideoLayer::Audio,
+                    VideoLayer::Transcript,
+                ]),
                 extra: Map::new(),
             }),
             name: Some("clip.mp4".into()),
@@ -111,6 +124,26 @@ pub(super) fn contents() -> Vec<Content> {
             data: Some("AAAA".into()),
             uri: Some("https://example.com/d.pdf".into()),
             mime_type: Some("application/pdf".into()),
+            resolution: Some(Resolution::Low),
+            processing: Some(DocumentProcessing::StaticOptions {
+                page_options: Some(Box::new(PageOptions {
+                    start_page: Some(1),
+                    end_page: Some(2),
+                    content_layers: Some(vec![PageLayer::PageImage, PageLayer::PageText]),
+                    extra: Map::new(),
+                })),
+                spreadsheet_options: Some(Box::new(SpreadsheetOptions {
+                    sheet_index: Some(1),
+                    visible_cells: Some("A1:B2".into()),
+                    content_layers: Some(vec![
+                        SpreadsheetLayer::Visual,
+                        SpreadsheetLayer::Data,
+                        SpreadsheetLayer::Formulas,
+                    ]),
+                    extra: Map::new(),
+                })),
+                extra: Map::new(),
+            }),
             extra: Map::new(),
         },
     ];
@@ -140,6 +173,23 @@ pub(super) fn contents() -> Vec<Content> {
             extra: Map::new(),
         });
     }
+    out.push(Content::Audio {
+        data: None,
+        uri: Some("https://example.com/a.wav".into()),
+        mime_type: Some("audio/wav".into()),
+        sample_rate: None,
+        channels: None,
+        processing: Some(AudioProcessing::Static),
+        extra: Map::new(),
+    });
+    out.push(Content::Document {
+        data: None,
+        uri: Some("https://example.com/d.pdf".into()),
+        mime_type: Some("application/pdf".into()),
+        resolution: None,
+        processing: Some(DocumentProcessing::Static),
+        extra: Map::new(),
+    });
     out
 }
 

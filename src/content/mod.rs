@@ -6,11 +6,16 @@
 //! content — they are typed [`Step`](crate::Step) variants.
 
 mod annotation;
+mod media_processing;
 mod results;
 mod serde_impls;
 mod video_processing;
 
 pub use annotation::{Annotation, ReviewSnippet};
+pub use media_processing::{
+    AudioProcessing, DocumentProcessing, PageLayer, PageOptions, SpreadsheetLayer,
+    SpreadsheetOptions, VideoLayer,
+};
 pub use results::{GoogleMapsResultItem, GoogleSearchResultItem, Place, UrlContextResultItem};
 pub use video_processing::{VideoProcessing, VideoProcessingBuilder};
 
@@ -39,7 +44,7 @@ wire_enum! {
 }
 
 wire_enum! {
-    /// Resolution level for image and video content processing.
+    /// Resolution level for image, video and document content processing.
     ///
     /// Controls the quality vs. token cost trade-off when processing images and videos.
     /// Lower resolution uses fewer tokens (lower cost), while higher resolution provides
@@ -158,6 +163,8 @@ pub enum Content {
         sample_rate: Option<u32>,
         /// Number of audio channels (e.g., 1 for mono).
         channels: Option<u32>,
+        /// Which part of the clip to read.
+        processing: Option<AudioProcessing>,
         /// Unmodeled wire fields, kept for round trip ([`Content::extra`]).
         extra: serde_json::Map<String, serde_json::Value>,
     },
@@ -195,6 +202,10 @@ pub enum Content {
         uri: Option<String>,
         /// MIME type (e.g., `application/pdf`).
         mime_type: Option<String>,
+        /// Processing resolution.
+        resolution: Option<Resolution>,
+        /// Which part of the document to read.
+        processing: Option<DocumentProcessing>,
         /// Unmodeled wire fields, kept for round trip ([`Content::extra`]).
         extra: serde_json::Map<String, serde_json::Value>,
     },
@@ -422,6 +433,7 @@ impl Content {
             mime_type: Some(mime_type.into()),
             sample_rate: None,
             channels: None,
+            processing: None,
             extra: serde_json::Map::new(),
         }
     }
@@ -443,6 +455,7 @@ impl Content {
             mime_type: Some(mime_type.into()),
             sample_rate: None,
             channels: None,
+            processing: None,
             extra: serde_json::Map::new(),
         }
     }
@@ -506,6 +519,8 @@ impl Content {
             data: Some(data.into()),
             uri: None,
             mime_type: Some(mime_type.into()),
+            resolution: None,
+            processing: None,
             extra: serde_json::Map::new(),
         }
     }
@@ -525,6 +540,8 @@ impl Content {
             data: None,
             uri: Some(uri.into()),
             mime_type: Some(mime_type.into()),
+            resolution: None,
+            processing: None,
             extra: serde_json::Map::new(),
         }
     }
@@ -612,7 +629,7 @@ impl Content {
     // Builder Methods
     // =========================================================================
 
-    /// Sets the resolution on image or video content.
+    /// Sets the resolution on image, video or document content.
     ///
     /// This builder method enables fluent chaining for setting resolution:
     ///
@@ -628,17 +645,19 @@ impl Content {
     ///
     /// # Behavior on Non-Media Content
     ///
-    /// For content types that don't support resolution (Text, Audio, Document),
+    /// For content types that don't support resolution (Text, Audio),
     /// this method logs a warning and returns the content unchanged.
     #[must_use]
     pub fn with_resolution(mut self, resolution: Resolution) -> Self {
         match &mut self {
-            Self::Image { resolution: r, .. } | Self::Video { resolution: r, .. } => {
+            Self::Image { resolution: r, .. }
+            | Self::Video { resolution: r, .. }
+            | Self::Document { resolution: r, .. } => {
                 *r = Some(resolution);
             }
             _ => tracing::warn!(
                 "with_resolution() called on content type that doesn't support resolution. \
-                 Resolution is only applicable to Image and Video content."
+                 Resolution is only applicable to Image, Video and Document content."
             ),
         }
         self
@@ -647,7 +666,9 @@ impl Content {
     /// Sets how the model processes this video for understanding.
     ///
     /// Only applicable to [`Content::Video`]; on any other content type this
-    /// logs a warning and returns the content unchanged.
+    /// logs a warning and returns the content unchanged. Audio and documents
+    /// have [`with_audio_processing`](Self::with_audio_processing) and
+    /// [`with_document_processing`](Self::with_document_processing).
     ///
     /// A segment window is what reduces video token cost among the `static`
     /// forms — see [`VideoProcessing`] for the wire forms and the measured
@@ -673,7 +694,7 @@ impl Content {
         } else {
             tracing::warn!(
                 "with_processing() called on content type that doesn't support processing. \
-                 Processing is only applicable to Video content."
+                 Audio has with_audio_processing() and documents with_document_processing()."
             );
         }
         self

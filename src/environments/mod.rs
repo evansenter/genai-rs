@@ -71,6 +71,7 @@ pub use spec::{
 use crate::client::Client;
 use crate::errors::GenaiError;
 use crate::paging;
+use crate::redact;
 use crate::serde_util::{
     ForEnvironment, deserialize_lenient_timestamp, deserialize_string_i64, serialize_string_i64,
 };
@@ -95,7 +96,7 @@ wire_enum! {
 
 /// An execution environment for an agent, as returned by the
 /// `/v1beta/environments` resource.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(default)]
 #[non_exhaustive]
 pub struct Environment {
@@ -148,6 +149,11 @@ pub struct Environment {
         deserialize_with = "deserialize_string_i64::<_, ForEnvironment>"
     )]
     pub size_bytes: Option<i64>,
+    /// Output only. The key of a self-hosted environment, returned only by
+    /// [`Environments::create`], so store it then. A secret: `Debug` and
+    /// `LOUD_WIRE` print it redacted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub environment_key: Option<String>,
     /// Fields the API returned that this struct does not model, preserved
     /// for roundtrip (Evergreen).
     ///
@@ -162,6 +168,42 @@ pub struct Environment {
     /// deduplicating; don't hand-serialize colliding keys.)
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+// The key is a secret (D-067): printed redacted, and `extra` through the
+// wire's walk, which redacts a secret there too.
+impl std::fmt::Debug for Environment {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            id,
+            sources,
+            network,
+            status,
+            created,
+            updated,
+            last_accessed,
+            file_count,
+            size_bytes,
+            environment_key,
+            extra,
+        } = self;
+        f.debug_struct("Environment")
+            .field("id", id)
+            .field("sources", sources)
+            .field("network", network)
+            .field("status", status)
+            .field("created", created)
+            .field("updated", updated)
+            .field("last_accessed", last_accessed)
+            .field("file_count", file_count)
+            .field("size_bytes", size_bytes)
+            .field(
+                "environment_key",
+                &redact::optional(environment_key.as_ref()),
+            )
+            .field("extra", &redact::map(extra))
+            .finish()
+    }
 }
 
 /// Request body for creating an environment explicitly.
@@ -532,6 +574,27 @@ mod tests {
             .add_source(EnvironmentSource::inline("/a", "one"))
             .add_source(EnvironmentSource::inline("/b", "two"));
         assert_eq!(request.sources.as_ref().map(Vec::len), Some(2));
+    }
+
+    #[test]
+    fn environment_key_is_read_kept_and_redacted_in_debug() {
+        let wire = serde_json::json!({
+            "id": "e1",
+            "mode": "self_hosted",
+            "environment_key": "env-key-secret",
+        });
+        let environment: Environment = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(
+            environment.environment_key.as_deref(),
+            Some("env-key-secret")
+        );
+        assert_eq!(serde_json::to_value(&environment).unwrap(), wire);
+        let debug = format!("{environment:?}");
+        assert!(!debug.contains("env-key-secret"), "{debug}");
+        assert!(
+            debug.contains(r#"environment_key: Some("[REDACTED]")"#),
+            "{debug}"
+        );
     }
 
     #[test]
