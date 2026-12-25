@@ -652,11 +652,14 @@ fn test_denied_confirmation_emits_denied_tool_action() {
         decision: ToolDecision::Denied {
             reason: "Denied by policy for tool 'run_command'.".to_string(),
         },
-        trajectory_id: step.trajectory_id.clone(),
+        trajectory: streaming::TrajectoryRef {
+            id: step.trajectory_id.clone(),
+            is_subagent: None,
+        },
     };
     let AgentEvent::ToolAction {
         decision,
-        trajectory_id,
+        trajectory,
         ..
     } = &event
     else {
@@ -667,7 +670,7 @@ fn test_denied_confirmation_emits_denied_tool_action() {
         decision.denial_reason(),
         Some("Denied by policy for tool 'run_command'.")
     );
-    assert_eq!(trajectory_id.as_deref(), Some("traj-1"));
+    assert_eq!(trajectory.id.as_deref(), Some("traj-1"));
 
     assert_eq!(
         confirmation_decision(&step, &engine(vec![policy::allow_all()]), None),
@@ -683,13 +686,14 @@ fn test_denied_action_dedups_terminal_allowed_emission() {
     // Both call sites route through `TurnState::announce_tool_action`
     // keyed on the same step_key, so exercise it directly (the send-side
     // I/O of `answer_tool_confirmation` is not needed to lock this).
-    let mut turn = TurnState::new(None, None);
+    let mut turn = TurnState::default();
     let step = run_command_confirmation_step();
     let step_key = (
         step.trajectory_id.clone().unwrap_or_default(),
         step.step_index.unwrap_or_default(),
     );
     let action = || streaming::ToolAction::from_step(&step).unwrap();
+    let trajectory = streaming::TrajectoryRef::default();
 
     // Confirmation step: denial announced.
     assert!(turn.announce_tool_action(
@@ -698,19 +702,19 @@ fn test_denied_action_dedups_terminal_allowed_emission() {
         ToolDecision::Denied {
             reason: "blocked".to_string(),
         },
-        step.trajectory_id.clone(),
+        trajectory.clone(),
     ));
     // Terminal step: the same step's Allowed announcement is suppressed.
     assert!(!turn.announce_tool_action(
         &step_key,
         action(),
         ToolDecision::Allowed,
-        step.trajectory_id.clone(),
+        trajectory.clone(),
     ));
 
     // Exactly one event, and it is the Denied one.
     let actions: Vec<_> = turn
-        .queue
+        .events
         .iter()
         .filter(|e| matches!(e, AgentEvent::ToolAction { .. }))
         .collect();
@@ -726,7 +730,7 @@ fn test_denied_action_dedups_terminal_allowed_emission() {
         &other_key,
         action(),
         ToolDecision::Allowed,
-        Some("traj-other".to_string()),
+        trajectory.clone(),
     ));
 }
 

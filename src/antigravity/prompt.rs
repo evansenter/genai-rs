@@ -10,7 +10,7 @@ use super::AntigravityError;
 use super::protocol;
 
 /// A message for [`chat`](super::AntigravityAgent::chat) or
-/// [`send_streaming`](super::AntigravityAgent::send_streaming): text,
+/// [`start_turn`](super::AntigravityAgent::start_turn): text,
 /// [`Media`] and [`SlashCommand`]s, in order (the Python SDK's
 /// `types.Content`). A string is a prompt of one text part.
 ///

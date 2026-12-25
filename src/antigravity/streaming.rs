@@ -1,17 +1,32 @@
 //! Streaming event types for Antigravity agent turns.
 
-use futures_util::Stream;
 use serde_json::Value;
-use std::pin::Pin;
-use std::task::{Context, Poll};
 
+use super::ChatResponse;
 use super::protocol::{
     ActionCompaction, ActionCreateFile, ActionEditFile, ActionError, ActionFindFile, ActionFinish,
     ActionGenerateImage, ActionInvokeSubagent, ActionListDirectory, ActionMcpTool,
     ActionReadUrlContent, ActionRunCommand, ActionSearchDirectory, ActionSearchWeb, ActionViewFile,
-    StepUpdate,
+    StepUpdate, TrajectoryState,
 };
-use super::{AntigravityError, ChatResponse};
+
+/// The trajectory an event belongs to: the agent's own, or that of a
+/// subagent working for it. Subagents run beside the agent and each other,
+/// so their events interleave; tell them apart by [`id`](Self::id).
+///
+/// Both fields say only what the harness said. An event it did not
+/// attribute has neither, which is not the same as being the agent's own.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct TrajectoryRef {
+    /// The trajectory's id; `None` when the harness gave none. The agent's
+    /// own is its
+    /// [`conversation_id`](super::AntigravityAgent::conversation_id).
+    pub id: Option<String>,
+    /// Whether it is a subagent's: `Some(false)` for the agent's own, and
+    /// `None` when that is not known.
+    pub is_subagent: Option<bool>,
+}
 
 /// Whether a harness-side tool action was executed or blocked by this
 /// client's policy/hook layer.
@@ -78,7 +93,7 @@ pub enum ErrorSeverity {
     /// status (HTTP 400/401/403) that nonetheless did not abort the turn.
     /// Despite the severity, the stream is *not* over: turn-*ending*
     /// failures do not arrive as this event at all — they surface as
-    /// [`AntigravityError::Turn`] from `chat`/`send_streaming`. (Named
+    /// [`AntigravityError::Turn`](super::AntigravityError::Turn). (Named
     /// `Severe`, not `Terminal`/`Fatal`, precisely because it does not end
     /// the turn.)
     Severe,
@@ -92,22 +107,29 @@ pub enum ErrorSeverity {
 #[non_exhaustive]
 pub enum AgentEvent {
     /// Incremental response text.
-    TextDelta(String),
+    TextDelta {
+        /// The text to append.
+        text: String,
+        /// Whose text it is. Only the agent's own makes up
+        /// [`ChatResponse::text`].
+        trajectory: TrajectoryRef,
+    },
     /// Incremental thinking text.
-    ThinkingDelta(String),
+    ThinkingDelta {
+        /// The text to append.
+        text: String,
+        /// Whose thinking it is.
+        trajectory: TrajectoryRef,
+    },
     /// A harness-side tool action was observed. `decision` records whether
-    /// it executed or was blocked by this client's policy/hook layer;
-    /// `trajectory_id` identifies the (sub)trajectory it belongs to, so
-    /// parent and subagent actions can be told apart in the interleaved
-    /// stream.
+    /// it executed or was blocked by this client's policy/hook layer.
     ToolAction {
         /// The action's details.
         action: Box<ToolAction>,
         /// Whether the action executed or was blocked.
         decision: ToolDecision,
-        /// The trajectory this action belongs to (subagents run in their
-        /// own trajectory); `None` when the harness omitted the id.
-        trajectory_id: Option<String>,
+        /// Whose action it is.
+        trajectory: TrajectoryRef,
     },
     /// A custom (client-executed) tool was dispatched and its result
     /// returned to the harness.
@@ -116,19 +138,35 @@ pub enum AgentEvent {
         name: String,
         /// The harness's correlation id for this call.
         id: String,
+        /// Whose call it is.
+        trajectory: TrajectoryRef,
+    },
+    /// A subagent's trajectory changed state: it started, finished, or
+    /// waits on work of its own.
+    SubagentState {
+        /// The subagent's trajectory.
+        id: String,
+        /// The trajectory that started it.
+        parent_id: Option<String>,
+        /// How deeply it is nested, 1 for a subagent of the agent's own.
+        depth: Option<i32>,
+        /// Its new state.
+        state: TrajectoryState,
     },
     /// The turn finished; carries the assembled response.
     Finished(Box<ChatResponse>),
     /// The harness reported an error step. `severity` classifies whether it
     /// is transient harness-internal noise or a serious mid-turn error (see
     /// [`ErrorSeverity`]). Fatal configuration errors that abort the turn
-    /// surface as [`AntigravityError::Turn`]
-    /// from the turn call instead of as this event.
+    /// surface as [`AntigravityError::Turn`](super::AntigravityError::Turn)
+    /// instead of as this event.
     Error {
         /// The error message reported by the harness.
         message: String,
         /// How serious the error is.
         severity: ErrorSeverity,
+        /// Whose step failed.
+        trajectory: TrajectoryRef,
     },
     /// An event this crate does not recognize (Evergreen).
     Unknown {
@@ -334,42 +372,6 @@ impl ToolAction {
     }
 }
 
-/// A stream of [`AgentEvent`]s for one turn, returned by
-/// [`AntigravityAgent::send_streaming`](super::AntigravityAgent::send_streaming).
-///
-/// The stream mutably borrows the agent for the duration of the turn. Drive
-/// it to completion (until [`AgentEvent::Finished`] or `None`) to get the
-/// whole turn. Dropping it earlier abandons the turn, and the next message
-/// halts what is left of it first (see "Cancellation" on
-/// [`send_streaming`](super::AntigravityAgent::send_streaming)). To stop a
-/// turn mid-way and keep reading its partial output, grab a
-/// [`CancelHandle`](super::CancelHandle) before starting the stream.
-pub struct AgentEventStream<'a> {
-    inner: Pin<Box<dyn Stream<Item = Result<AgentEvent, AntigravityError>> + Send + 'a>>,
-}
-
-impl<'a> AgentEventStream<'a> {
-    pub(crate) fn new(
-        inner: Pin<Box<dyn Stream<Item = Result<AgentEvent, AntigravityError>> + Send + 'a>>,
-    ) -> Self {
-        Self { inner }
-    }
-}
-
-impl std::fmt::Debug for AgentEventStream<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AgentEventStream").finish_non_exhaustive()
-    }
-}
-
-impl Stream for AgentEventStream<'_> {
-    type Item = Result<AgentEvent, AntigravityError>;
-
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        self.inner.as_mut().poll_next(cx)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -460,11 +462,12 @@ mod tests {
         assert!(event.is_unknown());
         assert_eq!(event.unknown_event_type(), Some("novel"));
         assert_eq!(event.unknown_data(), Some(&serde_json::json!({"x": 1})));
-        assert!(!AgentEvent::TextDelta("t".to_string()).is_unknown());
-        assert_eq!(
-            AgentEvent::TextDelta("t".to_string()).unknown_event_type(),
-            None
-        );
-        assert_eq!(AgentEvent::TextDelta("t".to_string()).unknown_data(), None);
+        let known = AgentEvent::TextDelta {
+            text: "t".to_string(),
+            trajectory: TrajectoryRef::default(),
+        };
+        assert!(!known.is_unknown());
+        assert_eq!(known.unknown_event_type(), None);
+        assert_eq!(known.unknown_data(), None);
     }
 }

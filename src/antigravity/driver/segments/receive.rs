@@ -1,0 +1,586 @@
+//! What each harness message does to the turns: cutting them at the inputs'
+//! echoes, ending them as the harness comes to rest, and passing the
+//! harness's requests to the client's code.
+
+use std::collections::BTreeMap;
+use std::sync::atomic::Ordering;
+
+use tokio::time::Instant;
+
+use super::{Dead, Effect, REFUSED, Run, Segments, Sender, Subagent, Turn, TurnId};
+use crate::antigravity::driver::echo::{Echo, echo_of};
+use crate::antigravity::protocol::{
+    self, CallHookRequest, OutputPayload, StepSource, StepState, StepTarget, StepUpdate,
+    TrajectoryState, TrajectoryStateUpdate,
+};
+use crate::antigravity::turn::{non_blank, step_key};
+use crate::antigravity::turn_requests::Request;
+use crate::antigravity::{AgentEvent, AntigravityError, TurnFailure, TurnOrigin};
+
+impl Segments {
+    // ---------------------------------------------------------------------
+    // What the harness reports
+    // ---------------------------------------------------------------------
+
+    /// Takes one harness message.
+    pub(in crate::antigravity::driver) fn receive(&mut self, payload: OutputPayload, now: Instant) {
+        match payload {
+            OutputPayload::StepUpdate(step) => self.step(*step, now),
+            OutputPayload::TrajectoryStateUpdate(update) => self.trajectory(&update),
+            OutputPayload::ToolCall(call) => {
+                let turn = self.owner(call.trajectory_id.as_deref(), None);
+                self.ask(turn, Request::Tool(call), now);
+            }
+            OutputPayload::CallHookRequest(request) => self.hook(request, now),
+            OutputPayload::PolicyDecisionRequest(request) => {
+                let trajectory = request
+                    .tool_args
+                    .as_ref()
+                    .and_then(|args| args.trajectory_id.as_deref());
+                let turn = self.owner(trajectory, None);
+                self.ask(turn, Request::Policy(request), now);
+            }
+            OutputPayload::SessionEndResponse(_) => {}
+            OutputPayload::InitializeConversationResponse(_) => {
+                tracing::warn!("Unexpected initializeConversationResponse mid-session; ignoring.");
+            }
+            OutputPayload::Unknown { event_type, data } => {
+                tracing::warn!("Unknown harness event '{event_type}'; surfacing and continuing.");
+                if let Some(turn) = self.current().and_then(|id| self.turns.get_mut(&id)) {
+                    turn.state
+                        .events
+                        .push(AgentEvent::Unknown { event_type, data });
+                }
+            }
+        }
+    }
+
+    /// Usage the harness reported beside a message's payload.
+    pub(in crate::antigravity::driver) fn usage(&mut self, usage: protocol::UsageMetadata) {
+        if let Some(turn) = self.current.and_then(|id| self.turns.get_mut(&id)) {
+            turn.state.usage = Some(usage);
+        }
+    }
+
+    fn step(&mut self, step: StepUpdate, now: Instant) {
+        let trajectory_id = non_blank(step.trajectory_id.as_deref()).map(str::to_owned);
+        let parent = non_blank(step.parent_trajectory_id.as_deref()).map(str::to_owned);
+        self.observe(trajectory_id.as_deref(), parent.as_deref());
+        let index = step.step_index.unwrap_or_default();
+        let is_main = parent.is_none() && trajectory_id == self.main;
+
+        if step.state != Some(StepState::WaitingForUser) {
+            let key = step_key(&step);
+            self.handled_waits.retain(|(waiting, _)| *waiting != key);
+        }
+
+        if is_main
+            && self.last_echo.is_none_or(|last| index > last)
+            && let Some(echo) = echo_of(&step)
+        {
+            self.last_echo = Some(index);
+            self.echo(echo, index, now);
+            return;
+        }
+
+        let turn = if is_main {
+            self.owner_of_step(index)
+        } else {
+            self.owner(trajectory_id.as_deref(), parent.as_deref())
+        };
+        self.record(turn, &step, trajectory_id.as_deref(), is_main, now);
+        self.answer_wait(turn, step, now);
+    }
+
+    /// Records a step in its turn.
+    fn record(
+        &mut self,
+        id: Option<TurnId>,
+        step: &StepUpdate,
+        trajectory_id: Option<&str>,
+        is_main: bool,
+        now: Instant,
+    ) {
+        let trajectory = self.reference(trajectory_id, step.parent_trajectory_id.as_deref());
+        let Some((id, turn)) = id.and_then(|id| Some((id, self.turns.get_mut(&id)?))) else {
+            tracing::debug!(
+                "A step of no turn under way (trajectory {trajectory_id:?}, index {:?}).",
+                step.step_index
+            );
+            return;
+        };
+        if is_main {
+            let index = step.step_index.unwrap_or_default();
+            let from_model = step.source == Some(StepSource::Model);
+            let done = step.state == Some(StepState::Done);
+            let said = step.target == Some(StepTarget::User)
+                && step.text.as_deref().is_some_and(|text| !text.is_empty());
+            if from_model && done && (said || step.finish.is_some()) {
+                turn.answer_at = turn.answer_at.max(Some(index));
+            } else if from_model && turn.answer_at.is_none_or(|answer| index > answer) {
+                turn.answer_at = None;
+                turn.at_rest = false;
+            }
+        }
+        match turn.state.step(step, &trajectory, is_main) {
+            Ok(()) => {}
+            Err(error) => {
+                let kind = match &error {
+                    AntigravityError::Turn { kind, .. } if kind.ends_session() => Some(*kind),
+                    _ => None,
+                };
+                let Some(kind) = kind else {
+                    self.fail(id, error, now);
+                    return;
+                };
+                self.flush_events();
+                self.over(Some(id), error, kind);
+            }
+        }
+    }
+
+    /// The harness ends the session with this failure, `id`'s.
+    fn over(&mut self, id: Option<TurnId>, error: AntigravityError, kind: TurnFailure) {
+        if let Some(id) = id {
+            if let Some(turn) = self.turns.get_mut(&id) {
+                turn.dead.get_or_insert(Dead::Cancelled);
+            }
+            self.end_with(id, Some(error));
+        }
+        self.effects.push(Effect::SessionOver(kind));
+    }
+
+    /// Asks the client's code about a step that waits on it, once: the
+    /// harness repeats the request until it is answered.
+    fn answer_wait(&mut self, turn: Option<TurnId>, step: StepUpdate, now: Instant) {
+        if step.state != Some(StepState::WaitingForUser) {
+            return;
+        }
+        let key = step_key(&step);
+        if step.tool_confirmation_request.is_some()
+            && self.handled_waits.insert((key.clone(), "confirmation"))
+        {
+            self.ask(turn, Request::Confirmation(Box::new(step.clone())), now);
+        }
+        if step.questions_request.is_some() && self.handled_waits.insert((key, "questions")) {
+            self.ask(turn, Request::Questions(Box::new(step)), now);
+        }
+    }
+
+    /// Routes a hook request. The pre-turn hook asks about the message that
+    /// is on its way, which has no echo yet.
+    fn hook(&mut self, request: Box<CallHookRequest>, now: Instant) {
+        let trajectory = request.trajectory_id().map(str::to_owned);
+        let is_subagent = trajectory
+            .as_ref()
+            .is_some_and(|id| self.subagents.contains_key(id));
+        if request.pre_turn_args.is_some()
+            && !is_subagent
+            && let Some(id) = self.awaited()
+            && let Some(awaiting) = &mut self.awaiting
+        {
+            if self.turns.get(&id).is_some_and(|turn| turn.dead.is_none()) {
+                awaiting.pre_turn = Some(request.clone());
+            }
+            self.ask(Some(id), Request::Hook(request), now);
+            return;
+        }
+        let turn = self.owner(trajectory.as_deref(), None);
+        self.ask(turn, Request::Hook(request), now);
+    }
+
+    /// The one place that decides whether the client's code runs for a
+    /// request: not for a turn that was cancelled, dropped or timed out.
+    fn ask(&mut self, turn: Option<TurnId>, request: Request, now: Instant) {
+        let open = turn.and_then(|id| self.turns.get(&id));
+        let refused = open.is_some_and(|turn| turn.dead.is_some())
+            || (open.is_none() && self.halting.is_some());
+        // The rest of a refused message is known at once: no echo follows.
+        let denied = refused
+            && matches!(&request, Request::Hook(hook) if hook.pre_turn_args.is_some())
+            && self.awaited().is_some()
+            && self.awaited() == turn;
+        self.effects.push(Effect::Answer {
+            turn,
+            request,
+            refused: refused.then_some(REFUSED),
+        });
+        if denied {
+            self.message_denied(REFUSED, now);
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Cutting turns
+    // ---------------------------------------------------------------------
+
+    /// An input reached the model: the point where turns are cut.
+    fn echo(&mut self, echo: Echo, index: u32, now: Instant) {
+        self.run = Run::Running;
+        match echo {
+            Echo::User => {
+                if let Some(id) = self.awaited() {
+                    self.awaiting = None;
+                    self.make_room(true, &TurnOrigin::User, Some(id));
+                    self.open(id, index, now);
+                } else if self.current.is_none() {
+                    // Nothing this client sent: another writer's, or a
+                    // message it gave up on.
+                    self.wake(
+                        TurnOrigin::Unknown {
+                            sender: "user".to_string(),
+                        },
+                        index,
+                        now,
+                    );
+                }
+            }
+            Echo::System { sender, text } => {
+                if sender == "system" {
+                    self.subagent_reported(&text, index, now);
+                    return;
+                }
+                let origin = TurnOrigin::from_sender(sender);
+                if origin == TurnOrigin::Trigger
+                    && self
+                        .awaiting
+                        .as_ref()
+                        .is_some_and(|a| matches!(a.sender, Sender::Trigger(_)))
+                {
+                    self.awaiting = None;
+                }
+                self.wake(origin, index, now);
+            }
+        }
+    }
+
+    /// Something other than the caller woke the agent.
+    fn wake(&mut self, origin: TurnOrigin, index: u32, now: Instant) {
+        if !self.make_room(false, &origin, None) {
+            return;
+        }
+        let id = self.ids.fetch_add(1, Ordering::Relaxed);
+        let deadline = self
+            .background_timeout
+            .and_then(|timeout| now.checked_add(timeout));
+        self.turns.insert(id, Turn::new(origin.clone(), deadline));
+        self.effects.push(Effect::Background(id, origin));
+        self.open(id, index, now);
+    }
+
+    fn open(&mut self, id: TurnId, index: u32, now: Instant) {
+        self.current = Some(id);
+        self.cuts.push((index, id));
+        if self.turns.get(&id).is_some_and(|turn| turn.dead.is_some()) {
+            // Cancelled between its sending and its echo.
+            self.halt(id, now);
+        }
+    }
+
+    /// Takes the open turn out of the way of a new input. One that has
+    /// answered is done. One still waiting for an answer shares the model's
+    /// next reply with the new input: a turn the caller started keeps that
+    /// reply over one the agent started. Returns whether the new input
+    /// opens a turn, which it does not when the open one took it in.
+    fn make_room(&mut self, from_user: bool, origin: &TurnOrigin, new: Option<TurnId>) -> bool {
+        let Some(id) = self.current else {
+            return true;
+        };
+        let delegating = self.has_live_subagents(id);
+        let Some(turn) = self.turns.get_mut(&id) else {
+            self.current = None;
+            return true;
+        };
+        if turn.dead.is_some() {
+            self.finish(id, false);
+        } else if delegating && (turn.answer_at.is_some() || turn.at_rest) {
+            // It resumes when a subagent reports.
+            self.current = None;
+        } else if turn.answer_at.is_some() {
+            self.finish(id, false);
+        } else if from_user && delegating {
+            self.current = None;
+        } else if from_user {
+            turn.shared_with.push(origin.clone());
+            let replaced = turn.origin.clone();
+            if let Some(new) = new.and_then(|new| self.turns.get_mut(&new)) {
+                new.shared_with.push(replaced);
+            }
+            self.finish(id, false);
+        } else {
+            turn.shared_with.push(origin.clone());
+            return false;
+        }
+        true
+    }
+
+    /// A subagent went idle, and the harness told the model: the reply
+    /// belongs to the turn that delegated.
+    fn subagent_reported(&mut self, text: &str, index: u32, now: Instant) {
+        let owner = self
+            .subagents
+            .iter()
+            .find(|(id, _)| text.contains(id.as_str()))
+            .and_then(|(_, subagent)| subagent.owner)
+            .filter(|id| self.turns.contains_key(id))
+            .or(self.current);
+        let Some(owner) = owner else {
+            self.wake(
+                TurnOrigin::Unknown {
+                    sender: "system".to_string(),
+                },
+                index,
+                now,
+            );
+            return;
+        };
+        if let Some(current) = self.current.filter(|current| *current != owner) {
+            let origins = |turns: &BTreeMap<TurnId, Turn>, id: TurnId| {
+                turns.get(&id).map(|turn| turn.origin.clone())
+            };
+            let answered = self
+                .turns
+                .get(&current)
+                .is_none_or(|turn| turn.answer_at.is_some() || turn.dead.is_some());
+            let yields = origins(&self.turns, current) != Some(TurnOrigin::User)
+                && origins(&self.turns, owner) == Some(TurnOrigin::User);
+            if answered || yields {
+                if !answered && let Some(origin) = origins(&self.turns, current) {
+                    self.share(owner, origin);
+                }
+                self.make_room(
+                    !answered,
+                    &origins(&self.turns, owner).unwrap_or(TurnOrigin::User),
+                    None,
+                );
+            } else {
+                // The open turn's reply covers the report too.
+                let origin = origins(&self.turns, owner);
+                if let Some(origin) = origins(&self.turns, current) {
+                    self.share(owner, origin);
+                }
+                if let Some(origin) = origin {
+                    self.share(current, origin);
+                }
+                if !self.has_live_subagents(owner) {
+                    self.finish(owner, false);
+                }
+                return;
+            }
+        }
+        if let Some(turn) = self.turns.get_mut(&owner) {
+            turn.answer_at = None;
+            turn.at_rest = false;
+        }
+        self.current = Some(owner);
+        self.cuts.push((index, owner));
+    }
+
+    fn share(&mut self, id: TurnId, origin: TurnOrigin) {
+        if let Some(turn) = self.turns.get_mut(&id) {
+            turn.shared_with.push(origin);
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Trajectory states
+    // ---------------------------------------------------------------------
+
+    fn trajectory(&mut self, update: &TrajectoryStateUpdate) {
+        let id = non_blank(update.trajectory_id.as_deref());
+        let parent = non_blank(update.parent_trajectory_id.as_deref());
+        self.observe(id, parent);
+        if parent.is_none() && (id.is_none() || id == self.main.as_deref()) {
+            self.main_state(update);
+        } else if let Some(id) = id
+            && (parent.is_some() || self.subagents.contains_key(id))
+        {
+            self.subagent_state(id, parent, update);
+        }
+    }
+
+    fn subagent_state(&mut self, id: &str, parent: Option<&str>, update: &TrajectoryStateUpdate) {
+        let Some(state) = update.state.clone() else {
+            return;
+        };
+        let working_for = parent.map_or(self.current, |parent| self.owner(Some(parent), None));
+        let subagent = self
+            .subagents
+            .entry(id.to_string())
+            .or_insert_with(|| Subagent {
+                owner: working_for,
+                state: None,
+            });
+        if subagent.state.as_ref() == Some(&state) {
+            return;
+        }
+        if !subagent.is_live() && state == TrajectoryState::Running {
+            // Delegated to again, by whichever turn is at work now.
+            subagent.owner = working_for.or(subagent.owner);
+        }
+        subagent.state = Some(state.clone());
+        let owner = subagent.owner;
+        if let Some(turn) = owner.and_then(|id| self.turns.get_mut(&id)) {
+            turn.state.events.push(AgentEvent::SubagentState {
+                id: id.to_string(),
+                parent_id: parent.map(str::to_owned),
+                depth: update.depth,
+                state,
+            });
+        }
+    }
+
+    fn main_state(&mut self, update: &TrajectoryStateUpdate) {
+        if let Some(turn) = self.current.and_then(|id| self.turns.get_mut(&id)) {
+            turn.state.main_state(update);
+        } else if update
+            .state
+            .as_ref()
+            .is_some_and(TrajectoryState::is_unknown)
+            && let Some(turn) = self.awaited().and_then(|id| self.turns.get_mut(&id))
+        {
+            turn.state.main_state(update);
+        }
+        match update.state {
+            Some(TrajectoryState::Running) => self.run = Run::Running,
+            Some(TrajectoryState::WaitingForTasks) => self.rest(true),
+            Some(TrajectoryState::WaitingForSubagents) => self.rest(false),
+            Some(TrajectoryState::Idle | TrajectoryState::Cancelled) => {
+                self.main_ended(update);
+            }
+            Some(TrajectoryState::Unspecified | TrajectoryState::Unknown { .. }) | None => {}
+        }
+    }
+
+    /// The run rests until something wakes it. A turn that has its answer
+    /// is over, unless a subagent it started still works for it.
+    fn rest(&mut self, for_tasks: bool) {
+        self.run = Run::Waiting;
+        let open: Vec<TurnId> = self.open_turns().map(|(id, _)| *id).collect();
+        for id in open {
+            let delegating = self.has_live_subagents(id);
+            // Waiting for subagents with none known means this client lost
+            // track of whose they are: end nothing on that.
+            let attributed = for_tasks
+                || self
+                    .subagents
+                    .values()
+                    .any(|s| s.is_live() && s.owner.is_some_and(|o| o != id));
+            let Some(turn) = self.turns.get_mut(&id) else {
+                continue;
+            };
+            if turn.dead.is_some() {
+                continue;
+            }
+            // An error reported as the run comes to rest fails the turn at
+            // the run's end, which carries none (harness 0.1.23).
+            let failing = turn.state.trajectory_error.is_some();
+            if turn.answer_at.is_some() && !delegating && attributed && !failing {
+                self.finish(id, for_tasks);
+            } else {
+                turn.at_rest = true;
+            }
+        }
+    }
+
+    /// The run ended: idle, or cancelled by the harness.
+    fn main_ended(&mut self, update: &TrajectoryStateUpdate) {
+        let error = non_blank(update.error.as_deref()).map(str::to_owned);
+        self.denying = None;
+        if error.is_some() && error == self.denial {
+            // The end of a message the pre-turn hook refused, whose turn
+            // has failed already.
+            if update.state == Some(TrajectoryState::Idle) {
+                self.denial = None;
+            }
+            if self.subagents.values().any(Subagent::is_live) {
+                // An earlier turn still waits for these.
+                self.run = Run::Waiting;
+            } else {
+                self.settle(None);
+            }
+            return;
+        }
+        // A message sent and not echoed is not this run's: the run may have
+        // ended just before the message arrived. An error is, when nothing
+        // else is open to carry it.
+        let id = self
+            .current
+            .or_else(|| error.as_ref().and_then(|_| self.awaited()));
+        let turn = id.and_then(|id| self.turns.get(&id));
+        let error = error.or_else(|| turn.and_then(|turn| turn.state.trajectory_error.clone()));
+        if update.state == Some(TrajectoryState::Cancelled) {
+            // A halt of this client's reads as idle on every harness so
+            // far; one that reads as cancelled is still the halt.
+            let failure = self
+                .halting
+                .is_none()
+                .then(|| error.unwrap_or_else(|| "no reason given".to_string()));
+            self.settle(failure);
+            return;
+        }
+        let Some(error) = error else {
+            self.settle(None);
+            return;
+        };
+        // An error ending the run after the model backend failed a call (a
+        // 503 whose retries ran out) is that failure.
+        let kind = turn
+            .and_then(|turn| turn.state.backend_status)
+            .map_or(TurnFailure::Trajectory, |(_, status)| {
+                TurnFailure::ModelBackend { status }
+            });
+        self.run = Run::Idle;
+        self.flush_events();
+        self.over(id, AntigravityError::turn(kind, error), kind);
+    }
+
+    /// Ends every open turn, as the run is over: with what each has, or as
+    /// cancelled by the harness for the reason given.
+    pub(super) fn settle(&mut self, cancelled: Option<String>) {
+        self.run = Run::Idle;
+        self.halting = None;
+        let open: Vec<TurnId> = self.open_turns().map(|(id, _)| *id).collect();
+        for id in open {
+            if let Some(reason) = &cancelled
+                && let Some(turn) = self.turns.get_mut(&id)
+                && turn.dead.is_none()
+            {
+                self.flush_events();
+                if let Some(turn) = self.turns.get_mut(&id) {
+                    turn.dead = Some(Dead::Cancelled);
+                }
+                self.end_with(
+                    id,
+                    Some(AntigravityError::turn(TurnFailure::Cancelled, reason)),
+                );
+            }
+            self.finish(id, false);
+        }
+        // Every turn the earlier steps belong to is closed.
+        let last = self.cuts.pop();
+        self.cuts.clear();
+        self.cuts.extend(last);
+        self.subagents.retain(|_, subagent| subagent.is_live());
+    }
+
+    /// Closes a turn. Its reader gets the response, unless it has had the
+    /// outcome already.
+    fn finish(&mut self, id: TurnId, pending_tasks: bool) {
+        self.flush_events();
+        if self.current == Some(id) {
+            self.current = None;
+        }
+        let Some(mut turn) = self.turns.remove(&id) else {
+            return;
+        };
+        if turn.dead == Some(Dead::Ended) {
+            return;
+        }
+        let mut response = turn.state.take_response();
+        response.pending_tasks = pending_tasks;
+        response.cancelled = turn.cut_short || turn.dead == Some(Dead::Cancelled);
+        response.shared_with = turn.shared_with;
+        self.effects.push(Effect::End(id, Ok(response)));
+    }
+}

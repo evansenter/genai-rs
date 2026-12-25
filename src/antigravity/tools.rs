@@ -126,8 +126,8 @@ impl ToolDispatcher {
     /// `{"error": ...}` on failure). Never fails: errors become error
     /// results so the model can react — mirroring the reference SDK.
     ///
-    /// The tool runs on a task of its own (see [`run_tool`]), so the turn
-    /// deadline can abandon it.
+    /// The tool runs on a thread of its own (see [`run_tool`]), so a turn
+    /// that ends can abandon it.
     pub(crate) async fn execute(&self, name: &str, args: Value) -> Value {
         let Some(tool) = self.resolve(name) else {
             tracing::warn!("Harness called unregistered tool '{name}'.");
@@ -165,38 +165,48 @@ impl ResolvedTool {
     }
 }
 
-/// Runs a tool call on a task of its own.
+/// Runs a tool call on a thread of its own, from the runtime's blocking
+/// pool.
 ///
-/// Called inline, a tool whose body blocks (a synchronous `#[tool]` fn runs
-/// its body directly inside `call`) holds the task that polls the turn
-/// deadline, so the deadline cannot fire until the tool returns. On its own
-/// task, the turn waits on a join handle the deadline can abandon, and on a
-/// multi-thread runtime with another worker free, that worker drives the
-/// timer. Only workers drive a multi-thread runtime's timer, so with a
-/// single worker, as on a current-thread runtime, a blocking body holds the
-/// only thread that could; nothing in this crate can preempt it there.
+/// A synchronous `#[tool]` fn runs its body directly inside `call`. On a
+/// worker thread, a body that blocks can hold up the whole runtime, however
+/// many workers it has: tokio wakes no second worker for a task a worker
+/// spawns, and the blocked one may be the one that watches the sockets and
+/// the timers. The harness ends a session whose socket is not read for
+/// about five seconds.
 ///
-/// Abandoning the call aborts the task: an async tool is cancelled at its
-/// next `.await`, as it was when the call ran inline, and a blocking body
-/// runs to completion with its result discarded. A panicking tool re-raises
-/// its panic here, as an inline call would.
+/// Dropping the future abandons the call: an async tool is dropped at its
+/// next `.await`, and a blocking body runs to completion with its result
+/// discarded. A panicking tool is a failed one: the model gets the panic's
+/// message as the tool's error.
 async fn run_tool(tool: ResolvedTool, args: Value) -> Result<Value, FunctionError> {
-    let mut task = AbortOnDrop(tokio::spawn(async move { tool.call(args).await }));
-    match (&mut task.0).await {
+    let (_waiting, abandoned) = tokio::sync::oneshot::channel::<()>();
+    let runtime = tokio::runtime::Handle::current();
+    let call = tokio::task::spawn_blocking(move || {
+        runtime.block_on(async move {
+            tokio::select! {
+                biased;
+                _ = abandoned => Err(FunctionError::ExecutionError("the call was abandoned".into())),
+                result = tool.call(args) => result,
+            }
+        })
+    });
+    match call.await {
         Ok(result) => result,
-        Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
+        Err(e) if e.is_panic() => Err(FunctionError::ExecutionError(
+            format!("the tool panicked: {}", panic_message(&*e.into_panic())).into(),
+        )),
         Err(e) => Err(FunctionError::ExecutionError(Box::new(e))),
     }
 }
 
-/// Aborts the task when the waiter goes away (the turn deadline fired, or
-/// the turn was dropped).
-struct AbortOnDrop<T>(tokio::task::JoinHandle<T>);
-
-impl<T> Drop for AbortOnDrop<T> {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
+/// What a panic said, when it said it in text.
+pub(super) fn panic_message(panic: &(dyn std::any::Any + Send)) -> String {
+    panic
+        .downcast_ref::<&str>()
+        .map(ToString::to_string)
+        .or_else(|| panic.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "no message".to_string())
 }
 
 #[cfg(test)]
@@ -453,31 +463,44 @@ mod tests {
         (ToolDispatcher::new(vec![], &services), release, started)
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn test_a_blocking_tool_does_not_hold_the_callers_timer() {
-        // Regression: the tool ran inline on the turn's task, so a body that
-        // blocked held the poll the turn deadline needed, and a 2s turn ran
-        // as long as the tool.
-        let (d, release, _started) = blocking_dispatcher();
-        let start = std::time::Instant::now();
-        let outcome = tokio::time::timeout(
-            std::time::Duration::from_millis(200),
-            d.execute("antigravity_blocks", json!({})),
-        )
-        .await;
-        let elapsed = start.elapsed();
-        release.send(()).unwrap();
-        assert!(outcome.is_err(), "the timeout must win: {outcome:?}");
-        assert!(
-            elapsed < std::time::Duration::from_secs(5),
-            "the timer fired late: {elapsed:?}"
-        );
+    #[test]
+    fn test_a_blocking_tool_does_not_hold_the_runtime() {
+        // Regression: a body that blocked held a worker, and with it the
+        // timer the turn deadline needs, wherever that was the only one.
+        for mut builder in [
+            tokio::runtime::Builder::new_current_thread(),
+            tokio::runtime::Builder::new_multi_thread(),
+        ] {
+            let runtime = builder.worker_threads(1).enable_all().build().unwrap();
+            let (d, release, started) = blocking_dispatcher();
+            let elapsed = runtime.block_on(async move {
+                // As the driver calls it: from a task.
+                tokio::spawn(async move {
+                    let start = std::time::Instant::now();
+                    let limit = std::time::Duration::from_millis(200);
+                    let call = d.execute("antigravity_blocks", json!({}));
+                    let outcome = tokio::time::timeout(limit, call).await;
+                    assert!(outcome.is_err(), "the timeout must win: {outcome:?}");
+                    start.elapsed()
+                })
+                .await
+                .unwrap()
+            });
+            started
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .expect("the tool's body never started");
+            release.send(()).unwrap();
+            assert!(
+                elapsed < std::time::Duration::from_secs(5),
+                "the timer fired late: {elapsed:?}"
+            );
+        }
     }
 
     #[test]
     fn test_dropping_the_runtime_waits_for_an_abandoned_blocking_tool() {
         // Pins the doc note on with_turn_timeout and in docs/ANTIGRAVITY.md:
-        // an abandoned blocking body keeps its worker until it returns, and
+        // an abandoned blocking body keeps its thread until it returns, and
         // dropping the runtime (the end of `#[tokio::main]`) waits for it.
         const HOLD: std::time::Duration = std::time::Duration::from_millis(500);
         let (d, release, started) = blocking_dispatcher();
@@ -505,41 +528,7 @@ mod tests {
         assert!(
             elapsed >= HOLD - std::time::Duration::from_millis(50),
             "the runtime dropped in {elapsed:?} while an abandoned body still held a \
-             worker; the runtime-drop note in the docs no longer holds"
-        );
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-    async fn test_a_blocking_tool_holds_a_single_worker_runtimes_timer() {
-        // Pins what with_turn_timeout, docs/ANTIGRAVITY.md and the CHANGELOG
-        // tell users: only a multi-thread runtime's workers drive its timer,
-        // so with one worker (`#[tokio::main]` on a one-CPU host) a blocking
-        // tool body stops the deadline until the body returns, as on a
-        // current-thread runtime. If the deadline starts firing on time
-        // here, those docs can drop the single-worker caveat.
-        const HOLD: std::time::Duration = std::time::Duration::from_millis(500);
-        let (d, release, started) = blocking_dispatcher();
-        let mut call = Box::pin(d.execute("antigravity_blocks", json!({})));
-        // Start the call, then wait on this (non-worker) thread until the
-        // tool's body holds the only worker, so the timer below cannot have
-        // fired before the body blocked.
-        let first = std::future::poll_fn(|cx| std::task::Poll::Ready(call.as_mut().poll(cx))).await;
-        assert!(first.is_pending(), "the call must still be running");
-        started
-            .recv_timeout(std::time::Duration::from_secs(10))
-            .expect("the tool's body never started");
-        let start = std::time::Instant::now();
-        let releaser = std::thread::spawn(move || {
-            std::thread::sleep(HOLD);
-            release.send(()).unwrap();
-        });
-        let _ = tokio::time::timeout(std::time::Duration::from_millis(100), &mut call).await;
-        let elapsed = start.elapsed();
-        releaser.join().unwrap();
-        assert!(
-            elapsed >= HOLD,
-            "the 100ms timer fired while the only worker was blocked ({elapsed:?}); \
-             the single-worker caveat in the docs no longer holds"
+             thread; the runtime-drop note in the docs no longer holds"
         );
     }
 
@@ -570,12 +559,12 @@ mod tests {
     }
 
     #[tokio::test]
-    #[should_panic(expected = "tool panic 4417")]
-    async fn test_a_panicking_tool_panics_the_caller() {
-        // Same as an inline call: the panic is not turned into a tool error.
+    async fn test_a_panicking_tool_is_a_tool_error() {
         let services: Vec<Arc<dyn ToolService>> = vec![Arc::new(PanickingService)];
         let d = ToolDispatcher::new(vec![], &services);
-        let _ = d.execute("antigravity_panics", json!({})).await;
+        let result = d.execute("antigravity_panics", json!({})).await;
+        let error = result["error"].as_str().expect("an error for the model");
+        assert!(error.contains("tool panic 4417"), "{error}");
     }
 
     #[tokio::test]

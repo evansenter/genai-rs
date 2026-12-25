@@ -1,197 +1,355 @@
+//! The agent and its driver against a stand-in harness.
+
 // The stand-in harness is a shell script.
 #![cfg(unix)]
 
-use super::session_lifecycle::{INIT_TIMEOUT, SESSION_END_TIMEOUT};
+use std::sync::atomic::AtomicUsize;
+
+use futures_util::StreamExt;
+use serde_json::{Value, json};
+use tokio::sync::{Barrier, Notify};
+
+use super::super::driver::SESSION_END_TIMEOUT;
+use super::super::stand_in::{GUARD, MAIN, STAND_IN_STDERR, StandIn, hold_the_sink, logged, logs};
 use super::*;
-use crate::antigravity::DEFAULT_TURN_TIMEOUT;
+use crate::antigravity::{AgentEvent, DEFAULT_TURN_TIMEOUT, Prompt, TurnFailure};
+use crate::function_calling::{CallableFunction, ToolService};
+use crate::{FunctionDeclaration, FunctionFuture, FunctionParameters};
 
-use futures_util::{SinkExt, StreamExt};
-use tokio_tungstenite::tungstenite::protocol::Message;
-
-/// The line the stand-in harness writes to its stderr as it starts, which
-/// an error carrying the stderr tail shows.
-pub(super) const STAND_IN_STDERR: &str = "stand-in harness: listening";
-
-/// A stand-in harness in `dir`: a script that writes [`STAND_IN_STDERR`]
-/// to its stderr, answers the stdio handshake with `port`, where the test's
-/// own WebSocket peer listens, then reads stdin until its EOF, as the real
-/// harness does.
-pub(super) fn fake_harness(dir: &std::path::Path, port: u16) -> std::path::PathBuf {
-    use std::os::unix::fs::PermissionsExt;
-
-    // The OutputConfig: field 1, the port (a varint); field 2, the token.
-    let mut payload = vec![0x08];
-    let mut port = u32::from(port);
-    while port >= 0x80 {
-        payload.push(u8::try_from(port & 0x7f).unwrap() | 0x80);
-        port >>= 7;
-    }
-    payload.push(u8::try_from(port).unwrap());
-    payload.extend_from_slice(&[0x12, 5]);
-    payload.extend_from_slice(b"token");
-    let mut frame = u32::try_from(payload.len()).unwrap().to_le_bytes().to_vec();
-    frame.extend_from_slice(&payload);
-    let frame_path = dir.join("output_config.bin");
-    std::fs::write(&frame_path, frame).unwrap();
-
-    let script = dir.join("localharness");
-    std::fs::write(
-        &script,
-        format!(
-            "#!/bin/sh\necho '{STAND_IN_STDERR}' >&2\ncat '{}'\nexec cat >/dev/null\n",
-            frame_path.display()
-        ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-    script
-}
-
-/// The stand-in harness's WebSocket: answers the conversation's
-/// initialization and sends `then`, then never reads again, as a wedged
-/// harness does. It says so on `sent`, and holds the connection until
-/// `release` resolves, sending `forever`, if any, every
-/// [`STREAM_INTERVAL`] meanwhile.
-async fn answer_init_then_stop_reading(
-    listener: tokio::net::TcpListener,
-    then: Vec<Message>,
-    forever: Option<Message>,
-    sent: tokio::sync::oneshot::Sender<()>,
-    mut release: tokio::sync::oneshot::Receiver<()>,
-) {
-    let (socket, _) = listener.accept().await.unwrap();
-    let mut ws = tokio_tungstenite::accept_async(socket).await.unwrap();
-    ws.next().await.unwrap().unwrap();
-    let answer = serde_json::json!({"initializeConversationResponse": {"cascadeId": "stalled"}});
-    ws.send(Message::Text(answer.to_string().into()))
+/// Fails the test when `call` outlasts [`GUARD`].
+async fn settled<T>(call: impl Future<Output = T>) -> T {
+    tokio::time::timeout(GUARD, call)
         .await
-        .unwrap();
-    for message in then {
-        ws.send(message).await.unwrap();
-    }
-    let _ = sent.send(());
-    if let Some(message) = forever {
-        while tokio::time::timeout(STREAM_INTERVAL, &mut release)
-            .await
-            .is_err()
-        {
-            if ws.send(message.clone()).await.is_err() {
-                return;
-            }
-        }
-        return;
-    }
-    let _ = release.await;
+        .expect("gives up rather than hanging")
 }
 
-/// How often a peer that never stops streaming sends an event: well inside
-/// [`HALT_DRAIN_SILENCE`], so a drain never sees it go quiet.
-const STREAM_INTERVAL: Duration = Duration::from_millis(100);
-
-/// A harness message, as the stand-in's peer sends it.
-fn text(event: &serde_json::Value) -> Message {
-    Message::Text(event.to_string().into())
-}
-
-/// Whether `result` failed with the turn timeout.
-fn timed_out_at<T>(result: &Result<T, AntigravityError>, turn_timeout: Duration) -> bool {
-    matches!(result, Err(AntigravityError::Timeout { timeout, .. }) if *timeout == turn_timeout)
-}
-
-/// An agent spawned against the stand-in harness, whose WebSocket peer
-/// stops reading once it has answered the initialization.
-struct Stalled {
-    agent: AntigravityAgent,
-    release: Option<tokio::sync::oneshot::Sender<()>>,
-    peer: tokio::task::JoinHandle<()>,
-    _dir: tempfile::TempDir,
-}
-
-impl Stalled {
-    /// Spawns `builder`'s agent, then pauses the clock: a stuck send then
-    /// waits on the clock alone.
-    async fn spawn(builder: AgentBuilder) -> Self {
-        Self::spawn_then(builder, Vec::new()).await
-    }
-
-    /// As [`spawn`](Self::spawn), with the peer sending `then` after the
-    /// initialization's answer. The agent reads none of it until a call
-    /// does, by when it has been waiting in the socket on the real clock
-    /// (the stderr wait below), so a paused clock cannot outrun it.
-    async fn spawn_then(builder: AgentBuilder, then: Vec<Message>) -> Self {
-        Self::spawn_with(builder, then, None).await
-    }
-
-    /// As [`spawn_then`](Self::spawn_then), with the peer then sending
-    /// `forever` every [`STREAM_INTERVAL`] until it is let go.
-    async fn spawn_with(
-        builder: AgentBuilder,
-        then: Vec<Message>,
-        forever: Option<Message>,
-    ) -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        let listener = tokio::net::TcpListener::bind("localhost:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let (release, released) = tokio::sync::oneshot::channel();
-        let (sent, all_sent) = tokio::sync::oneshot::channel();
-        let peer = tokio::spawn(answer_init_then_stop_reading(
-            listener, then, forever, sent, released,
-        ));
-        let agent = builder
-            .with_harness_path(fake_harness(dir.path(), port))
-            .spawn()
-            .await
-            .expect("spawn");
-        all_sent.await.unwrap();
-        // The stand-in's stderr line is in, so an error's tail shows it.
-        let mut stderr = String::new();
-        for _ in 0..100 {
-            stderr = agent.harness.stderr_tail().await;
-            if stderr.contains(STAND_IN_STDERR) {
-                break;
-            }
+/// The operation of a turn timeout of `turn_timeout`.
+fn timed_out<T: std::fmt::Debug>(
+    result: &Result<T, AntigravityError>,
+    turn_timeout: Duration,
+) -> &str {
+    match result {
+        Err(AntigravityError::Timeout { operation, timeout }) if *timeout == turn_timeout => {
+            operation
         }
-        assert!(stderr.contains(STAND_IN_STDERR), "{stderr}");
-        tokio::time::pause();
-        Self {
-            agent,
-            release: Some(release),
-            peer,
-            _dir: dir,
-        }
-    }
-
-    /// Lets the peer go mid-test: it drops the connection, as a harness
-    /// that ended its run does once it has sent its last events.
-    async fn hang_up(&mut self) {
-        if let Some(release) = self.release.take() {
-            let _ = release.send(());
-        }
-        while !self.peer.is_finished() {
-            tokio::task::yield_now().await;
-        }
-    }
-
-    /// Lets the peer go and resumes the clock, so a next spawn runs on
-    /// real time.
-    async fn finish(mut self) {
-        tokio::time::resume();
-        drop(self.agent);
-        if let Some(release) = self.release.take() {
-            let _ = release.send(());
-        }
-        self.peer.await.unwrap();
+        other => panic!("expected the turn timeout: {other:?}"),
     }
 }
 
-/// Longer than any bound under test: a call still pending after it hangs.
-const GUARD: Duration = Duration::from_secs(900);
-
-/// A prompt larger than loopback's socket buffers (inline media can be),
-/// so its send to a peer that does not read cannot complete.
-fn oversized_prompt() -> String {
-    "x".repeat(32 << 20)
+/// Asserts a `ConnectionClosed` whose message contains `cause`, with the
+/// harness's stderr.
+fn assert_closed<T: std::fmt::Debug>(result: &Result<T, AntigravityError>, cause: &str) {
+    let Err(AntigravityError::ConnectionClosed { message, stderr }) = result else {
+        panic!("expected ConnectionClosed: {result:?}");
+    };
+    assert!(message.contains(cause), "{message}");
+    assert!(stderr.contains(STAND_IN_STDERR), "{stderr}");
 }
+
+/// Whether `elapsed` is `bound`, give or take a moment.
+fn at(elapsed: Duration, bound: Duration) -> bool {
+    elapsed >= bound && elapsed < bound + Duration::from_secs(1)
+}
+
+type Body = Box<dyn Fn() -> FunctionFuture<'static> + Send + Sync>;
+
+/// A custom tool with no arguments.
+struct Tool(&'static str, Body);
+
+impl CallableFunction for Tool {
+    fn declaration(&self) -> FunctionDeclaration {
+        FunctionDeclaration::new(
+            self.0.to_string(),
+            "A test tool".to_string(),
+            FunctionParameters::new("object".to_string(), json!({}), vec![]),
+        )
+    }
+
+    fn call(&self, _args: Value) -> FunctionFuture<'_> {
+        (self.1)()
+    }
+}
+
+struct Tools(Vec<Arc<dyn CallableFunction>>);
+
+impl ToolService for Tools {
+    fn tools(&self) -> Vec<Arc<dyn CallableFunction>> {
+        self.0.clone()
+    }
+}
+
+fn tool<F>(name: &'static str, body: impl Fn() -> F + Send + Sync + 'static) -> AgentBuilder
+where
+    F: Future<Output = Value> + Send + 'static,
+{
+    let body: Body = Box::new(move || {
+        let run = body();
+        Box::pin(async move { Ok(run.await) })
+    });
+    AntigravityAgent::builder().add_tool_service(Arc::new(Tools(vec![Arc::new(Tool(name, body))])))
+}
+
+#[test]
+fn test_the_agent_and_its_turns_can_move_between_tasks() {
+    fn shared<T: Send + Sync + 'static>() {}
+    fn sent<T: Send + 'static>() {}
+    shared::<AntigravityAgent>();
+    shared::<super::super::CancelHandle>();
+    sent::<AgentTurn>();
+    sent::<BackgroundTurns>();
+}
+
+// =============================================================================
+// Turns
+// =============================================================================
+
+#[tokio::test]
+async fn test_chats_from_several_tasks_are_answered_in_order() {
+    let (agent, mut harness) = StandIn::spawn(AntigravityAgent::builder()).await;
+    let first = agent.start_turn("one");
+    let second = agent.start_turn("two");
+    let sent = harness.expect("userInput").await;
+    assert!(sent.to_string().contains("one"), "{sent}");
+    harness.expect_silence().await;
+    harness.echo_user().await;
+    harness.finish("1").await;
+    let sent = harness.expect("userInput").await;
+    assert!(sent.to_string().contains("two"), "{sent}");
+    harness.echo_user().await;
+    harness.finish("2").await;
+    // Read in the other order, on other tasks.
+    let second = tokio::spawn(second.response()).await.unwrap().unwrap();
+    let first = tokio::spawn(first.response()).await.unwrap().unwrap();
+    assert_eq!((first.text(), second.text()), ("1", "2"));
+}
+
+#[tokio::test]
+async fn test_an_empty_prompt_fails_its_turn_unsent() {
+    let (agent, mut harness) = StandIn::spawn(AntigravityAgent::builder()).await;
+    let error = agent
+        .chat(Prompt::new())
+        .await
+        .expect_err("nothing to send");
+    assert!(matches!(error, AntigravityError::Config(_)), "{error:?}");
+    harness.expect_silence().await;
+}
+
+#[tokio::test]
+async fn test_a_message_the_client_cannot_read_fails_the_turn_at_work_alone() {
+    let (agent, mut harness) = StandIn::spawn(AntigravityAgent::builder()).await;
+    let first = agent.start_turn("one");
+    let second = agent.start_turn("two");
+    harness.expect("userInput").await;
+    harness.echo_user().await;
+    harness.send(json!({"stepUpdate": 7})).await;
+    let error = first.response().await.expect_err("unreadable");
+    assert!(
+        matches!(error, AntigravityError::Protocol { .. }),
+        "{error:?}"
+    );
+    // What it left running is halted, and the next goes out after it.
+    harness.expect("haltRequest").await;
+    harness.state("STATE_FULLY_IDLE").await;
+    harness.answer("2").await;
+    assert_eq!(second.response().await.unwrap().text(), "2");
+}
+
+#[tokio::test]
+async fn test_a_dropped_chat_stops_its_turn_and_a_detached_one_runs_on() {
+    let (agent, mut harness) = StandIn::spawn(AntigravityAgent::builder()).await;
+    let chat = agent.chat("one");
+    tokio::select! {
+        _ = chat => panic!("nothing answered it"),
+        () = async {
+            harness.expect("userInput").await;
+            harness.echo_user().await;
+        } => {}
+    }
+    harness.expect("haltRequest").await;
+    harness.state("STATE_FULLY_IDLE").await;
+
+    agent.start_turn("two").detach();
+    harness.answer("2").await;
+    let third = agent.start_turn("three");
+    harness.answer("3").await;
+    assert_eq!(third.response().await.unwrap().text(), "3");
+}
+
+#[tokio::test]
+async fn test_a_cancelled_turn_drops_its_running_tool() {
+    let started = Arc::new(Notify::new());
+    let dropped = Arc::new(Notify::new());
+    struct OnDrop(Arc<Notify>);
+    impl Drop for OnDrop {
+        fn drop(&mut self) {
+            self.0.notify_one();
+        }
+    }
+    let (starts, drops) = (Arc::clone(&started), Arc::clone(&dropped));
+    let builder = tool("hangs", move || {
+        let guard = OnDrop(Arc::clone(&drops));
+        let starts = Arc::clone(&starts);
+        async move {
+            let _guard = guard;
+            starts.notify_one();
+            std::future::pending().await
+        }
+    });
+    let (agent, mut harness) = StandIn::spawn(builder).await;
+    let turn = agent.start_turn("go");
+    harness.expect("userInput").await;
+    harness.echo_user().await;
+    harness.say("so far").await;
+    harness.call_tool("t-1", "hangs").await;
+    started.notified().await;
+    turn.cancel();
+    dropped.notified().await;
+    harness.expect("haltRequest").await;
+    // A call that was on its way is refused.
+    harness.call_tool("t-2", "hangs").await;
+    let refused = harness.expect("toolResponse").await;
+    assert!(refused.to_string().contains("t-2"), "{refused}");
+    assert!(refused.to_string().contains("cancelled"), "{refused}");
+    harness.state("STATE_FULLY_IDLE").await;
+    let response = turn.response().await.unwrap();
+    assert!(response.was_cancelled());
+    assert_eq!(response.text(), "so far");
+}
+
+#[tokio::test]
+async fn test_tools_that_need_each_other_finish() {
+    // Two subagents' calls, each waiting for the other's.
+    let barrier = Arc::new(Barrier::new(2));
+    let builder = tool("meets", move || {
+        let barrier = Arc::clone(&barrier);
+        async move {
+            barrier.wait().await;
+            json!({"met": true})
+        }
+    });
+    let (agent, mut harness) = StandIn::spawn(builder).await;
+    let turn = agent.start_turn("go");
+    harness.expect("userInput").await;
+    harness.echo_user().await;
+    harness.call_tool("t-1", "meets").await;
+    harness.call_tool("t-2", "meets").await;
+    for _ in 0..2 {
+        let answer = harness.expect("toolResponse").await;
+        assert!(answer.to_string().contains("met"), "{answer}");
+    }
+    harness.finish("done").await;
+    assert_eq!(turn.response().await.unwrap().text(), "done");
+}
+
+#[tokio::test]
+async fn test_a_tool_that_panics_leaves_the_session_whole() {
+    let builder = tool("breaks", || async { panic!("tool panic 5521") });
+    let (agent, mut harness) = StandIn::spawn(builder).await;
+    let turn = agent.start_turn("go");
+    harness.expect("userInput").await;
+    harness.echo_user().await;
+    harness.call_tool("t-1", "breaks").await;
+    let answer = harness.expect("toolResponse").await;
+    assert!(answer.to_string().contains("tool panic 5521"), "{answer}");
+    harness.finish("done").await;
+    assert_eq!(turn.response().await.unwrap().text(), "done");
+    assert!(agent.is_alive());
+}
+
+// =============================================================================
+// The agent's own turns
+// =============================================================================
+
+#[tokio::test]
+async fn test_the_agents_own_turns_run_unwatched_and_wait_for_their_subscriber() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&calls);
+    let builder = tool("counts", move || {
+        let calls = counted.fetch_add(1, Ordering::SeqCst);
+        async move { json!({"calls": calls}) }
+    });
+    let (agent, mut harness) = StandIn::spawn(builder).await;
+
+    // Nobody subscribed: the turn's tool runs all the same.
+    harness.wake("automated_trigger").await;
+    harness.call_tool("t-1", "counts").await;
+    harness.expect("toolResponse").await;
+    harness.finish("unwatched").await;
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    // Subscribed: each turn is there, however late it is read. A chat's is
+    // not among them.
+    let mut turns = agent.background_turns();
+    let chat = agent.start_turn("hi");
+    harness.answer("chat").await;
+    assert_eq!(chat.response().await.unwrap().text(), "chat");
+    harness.wake("automated_trigger").await;
+    harness.finish("first").await;
+    harness.wake("stand-in/task-3").await;
+    harness.finish("second").await;
+    let first = turns.next().await.unwrap();
+    assert_eq!(first.origin(), &TurnOrigin::Trigger);
+    let mut second = turns.next().await.unwrap();
+    let task = TurnOrigin::Task {
+        id: "stand-in/task-3".to_string(),
+    };
+    assert_eq!(second.origin(), &task);
+    assert_eq!(first.response().await.unwrap().text(), "first");
+    let event = second.next().await.unwrap().unwrap();
+    assert!(
+        matches!(&event, AgentEvent::TextDelta { text, .. } if text == "second"),
+        "{event:?}"
+    );
+
+    // Another subscriber takes over, and the first stream ends.
+    let mut others = agent.background_turns();
+    assert!(turns.next().await.is_none());
+    agent.shutdown().await.unwrap();
+    assert!(others.next().await.is_none(), "the session is over");
+    assert!(agent.background_turns().next().await.is_none());
+}
+
+#[tokio::test]
+async fn test_a_chat_behind_the_agents_own_turn_waits_without_halting_it() {
+    let (agent, mut harness) = StandIn::spawn(AntigravityAgent::builder()).await;
+    let mut turns = agent.background_turns();
+    harness.wake("automated_trigger").await;
+    let own = turns.next().await.unwrap();
+    let chat = agent.start_turn("hi");
+    harness.expect_silence().await;
+    harness.finish("own").await;
+    assert_eq!(own.response().await.unwrap().text(), "own");
+    harness.answer("chat").await;
+    assert_eq!(chat.response().await.unwrap().text(), "chat");
+}
+
+#[tokio::test]
+async fn test_a_triggers_delivery_waits_for_the_turn_at_work() {
+    let (agent, mut harness) = StandIn::spawn(AntigravityAgent::builder()).await;
+    let deliver = trigger_delivery(&agent.commands);
+    let turn = agent.start_turn("hi");
+    harness.expect("userInput").await;
+    harness.echo_user().await;
+    let mut delivery = tokio::spawn(deliver("tick".to_string()));
+    let early = tokio::time::timeout(Duration::from_millis(100), &mut delivery).await;
+    assert!(early.is_err(), "{early:?}");
+    harness.finish("done").await;
+    turn.response().await.unwrap();
+    assert_eq!(harness.expect("automatedTrigger").await, json!("tick"));
+    delivery.await.unwrap().unwrap();
+    // A trigger whose task is gone takes its message back.
+    let gone = tokio::spawn(deliver("late".to_string()));
+    tokio::task::yield_now().await;
+    gone.abort();
+    let _ = gone.await;
+    harness.wake("automated_trigger").await;
+    harness.finish("").await;
+    harness.expect_silence().await;
+}
+
+// =============================================================================
+// Deadlines
+// =============================================================================
 
 #[tokio::test]
 async fn test_a_harness_that_stops_reading_fails_each_turn_at_its_deadline() {
@@ -202,661 +360,384 @@ async fn test_a_harness_that_stops_reading_fails_each_turn_at_its_deadline() {
         (AntigravityAgent::builder().with_turn_timeout(short), short),
         (AntigravityAgent::builder(), DEFAULT_TURN_TIMEOUT),
     ] {
-        let mut stalled = Stalled::spawn(builder).await;
-        let agent = &mut stalled.agent;
-
+        let (agent, _harness) = StandIn::spawn(builder).await;
+        tokio::time::pause();
+        // Larger than loopback's socket buffers, as inline media can be, so
+        // its send to a peer that does not read cannot complete.
         let started = tokio::time::Instant::now();
-        let first = tokio::time::timeout(GUARD, agent.chat(oversized_prompt()))
-            .await
-            .expect("chat gives up rather than hanging");
-        let elapsed = started.elapsed();
-        assert!(timed_out_at(&first, turn_timeout), "{first:?}");
-        let Err(AntigravityError::Timeout { operation, .. }) = &first else {
-            unreachable!()
-        };
+        let first = settled(agent.chat("x".repeat(32 << 20))).await;
+        let operation = timed_out(&first, turn_timeout);
         assert!(
             operation.contains("did not take the message"),
             "{operation}"
         );
-        assert!(
-            elapsed >= turn_timeout && elapsed < turn_timeout + Duration::from_secs(1),
-            "{elapsed:?}"
-        );
+        assert!(at(started.elapsed(), turn_timeout), "{started:?}");
 
-        // The turn never ended, so the next one sends a halt first. That
-        // send is stuck behind the prompt's, and the halt-and-drain budget
-        // bounds it; then the turn deadline bounds the new message's.
         let started = tokio::time::Instant::now();
-        let second = tokio::time::timeout(GUARD, agent.chat("again"))
-            .await
-            .expect("chat gives up rather than hanging");
-        let elapsed = started.elapsed();
-        assert!(timed_out_at(&second, turn_timeout), "{second:?}");
-        assert!(
-            elapsed < HALT_DRAIN_BUDGET + turn_timeout + Duration::from_secs(1),
-            "{elapsed:?}"
-        );
-
-        // send_streaming fails the same way, before it returns a stream.
-        let started = tokio::time::Instant::now();
-        let streamed = tokio::time::timeout(GUARD, agent.send_streaming("and again"))
-            .await
-            .expect("send_streaming gives up rather than hanging")
-            .map(|_| ());
-        let elapsed = started.elapsed();
-        assert!(timed_out_at(&streamed, turn_timeout), "{streamed:?}");
-        assert!(
-            elapsed < HALT_DRAIN_BUDGET + turn_timeout + Duration::from_secs(1),
-            "{elapsed:?}"
-        );
-
-        stalled.finish().await;
+        let second = settled(agent.chat("again")).await;
+        timed_out(&second, turn_timeout);
+        assert!(at(started.elapsed(), turn_timeout), "{started:?}");
+        tokio::time::resume();
     }
 }
 
-/// Holds `agent`'s sink, as a send stuck on the harness does, for `hold`.
-pub(super) async fn hold_the_sink(
-    agent: &AntigravityAgent,
-    hold: Duration,
-) -> tokio::task::JoinHandle<()> {
-    let held = agent.session.hold_sink().await;
-    tokio::spawn(async move {
-        tokio::time::sleep(hold).await;
-        drop(held);
-    })
-}
-
 #[tokio::test]
-async fn test_initialization_and_session_end_count_their_send_against_their_budget() {
-    let mut stalled = Stalled::spawn(AntigravityAgent::builder()).await;
-    let agent = &mut stalled.agent;
-
-    // The session-end request goes out late, two thirds into
-    // SESSION_END_TIMEOUT, and the wait for the hooks gets what is left
-    // rather than a full budget of its own.
-    let releaser = hold_the_sink(agent, SESSION_END_TIMEOUT * 2 / 3).await;
-    let started = tokio::time::Instant::now();
-    tokio::time::timeout(GUARD, agent.end_session())
-        .await
-        .expect("end_session gives up rather than hanging");
-    let elapsed = started.elapsed();
+async fn test_the_turn_deadline_counts_the_wait_behind_other_turns() {
+    let turn_timeout = Duration::from_millis(400);
+    let builder = AntigravityAgent::builder().with_turn_timeout(turn_timeout);
+    let (agent, mut harness) = StandIn::spawn(builder).await;
+    // The agent's own turn holds the chat up, and is bounded itself.
+    let mut turns = agent.background_turns();
+    let chat = agent.start_turn("held up");
+    harness.expect("userInput").await;
+    harness.wake("automated_trigger").await;
+    let own = turns.next().await.unwrap();
+    let queued = agent.chat("behind").await;
+    let operation = timed_out(&queued, turn_timeout);
     assert!(
-        elapsed >= SESSION_END_TIMEOUT && elapsed < SESSION_END_TIMEOUT + Duration::from_secs(1),
-        "{elapsed:?}"
+        operation.contains("before the message was sent"),
+        "{operation}"
     );
-    releaser.await.unwrap();
-
-    // An initialization message the harness never takes fails within
-    // INIT_TIMEOUT, as the initialization failing (`spawn()` reports
-    // `InitFailed`, with stderr) rather than as a bare send timeout.
-    let releaser = hold_the_sink(agent, INIT_TIMEOUT * 2).await;
-    let started = tokio::time::Instant::now();
-    let init = tokio::time::timeout(
-        GUARD,
-        agent.initialize(protocol::InitializeConversationEvent::default()),
-    )
-    .await
-    .expect("initialize gives up rather than hanging");
-    let elapsed = started.elapsed();
-    let Err(AntigravityError::InitFailed { message, .. }) = &init else {
-        panic!("expected InitFailed: {init:?}");
-    };
-    assert!(
-        message.contains("did not take the initialization message"),
-        "{message}"
-    );
-    assert!(
-        elapsed >= INIT_TIMEOUT && elapsed < INIT_TIMEOUT + Duration::from_secs(1),
-        "{elapsed:?}"
-    );
-    releaser.await.unwrap();
-
-    stalled.finish().await;
-}
-
-/// A harness request whose answer goes out mid-turn: a post-tool callback,
-/// answered with an empty result (after the post-tool hook, when one is
-/// set).
-fn post_tool_request() -> serde_json::Value {
-    serde_json::json!({
-        "callHookRequest": {"requestId": "r-3470", "postToolArgs": {"toolName": "view_file"}}
-    })
-}
-
-/// [`post_tool_request`] as the agent reads it.
-fn hook_request() -> OutputEvent {
-    serde_json::from_value(post_tool_request()).unwrap()
+    timed_out(&chat.response().await, turn_timeout);
+    timed_out(&own.response().await, turn_timeout);
+    harness.expect("haltRequest").await;
+    harness.expect_silence().await;
 }
 
 #[tokio::test]
 async fn test_a_reply_mid_turn_is_bounded_by_the_turn_deadline_alone() {
     // #552: replies went through the session's 30 s bound on a send, so a
     // turn whose deadline was further off failed at 30 s.
-    let mut stalled = Stalled::spawn(AntigravityAgent::builder()).await;
-    let agent = &mut stalled.agent;
-
-    // Held past 30 s, inside a two-minute turn: the reply goes out.
-    let mut turn = TurnState::new(Some(Duration::from_secs(120)), None);
-    let releaser = hold_the_sink(agent, Duration::from_secs(45)).await;
-    let started = tokio::time::Instant::now();
-    let replied = tokio::time::timeout(GUARD, agent.process_event(hook_request(), &mut turn))
-        .await
-        .expect("the reply gives up rather than hanging");
-    assert!(replied.is_ok(), "{replied:?}");
-    assert!(started.elapsed() >= Duration::from_secs(45));
-    releaser.await.unwrap();
-
-    // Held past the turn deadline: the turn fails there, naming the reply.
-    let turn_timeout = Duration::from_secs(60);
-    let mut turn = TurnState::new(Some(turn_timeout), None);
-    let releaser = hold_the_sink(agent, Duration::from_secs(200)).await;
-    let started = tokio::time::Instant::now();
-    let replied = tokio::time::timeout(GUARD, agent.process_event(hook_request(), &mut turn))
-        .await
-        .expect("the reply gives up rather than hanging");
-    let elapsed = started.elapsed();
-    assert!(timed_out_at(&replied, turn_timeout), "{replied:?}");
-    let Err(AntigravityError::Timeout { operation, .. }) = &replied else {
-        unreachable!()
-    };
-    assert!(operation.contains("a hook's answer"), "{operation}");
-    assert!(
-        elapsed >= turn_timeout && elapsed < turn_timeout + Duration::from_secs(1),
-        "{elapsed:?}"
-    );
-    releaser.await.unwrap();
-
-    stalled.finish().await;
-}
-
-/// How long [`TurnCall::NextTriggerTurn`] waits for a turn to start.
-const TRIGGER_WAIT: Duration = Duration::from_secs(5);
-
-/// A call that starts a turn or waits for one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TurnCall {
-    Chat,
-    SendStreaming,
-    NextTriggerTurn,
-}
-
-impl TurnCall {
-    const ALL: [Self; 3] = [Self::Chat, Self::SendStreaming, Self::NextTriggerTurn];
-
-    /// Makes the call on `agent`, failing the test when it hangs past
-    /// [`GUARD`]. `next_trigger_turn` waits up to [`TRIGGER_WAIT`].
-    async fn make(self, agent: &mut AntigravityAgent) -> Result<(), AntigravityError> {
-        let call = async {
-            match self {
-                Self::Chat => agent.chat("hi").await.map(|_| ()),
-                Self::SendStreaming => agent.send_streaming("hi").await.map(|_| ()),
-                Self::NextTriggerTurn => agent.next_trigger_turn(TRIGGER_WAIT).await.map(|_| ()),
-            }
-        };
-        tokio::time::timeout(GUARD, call)
-            .await
-            .unwrap_or_else(|_| panic!("{self:?} gives up rather than hanging"))
-    }
-}
-
-/// The main trajectory's first update of a turn, as a trigger's turn
-/// starts.
-fn running_update() -> serde_json::Value {
-    serde_json::json!({"trajectoryStateUpdate": {"trajectoryId": "stalled", "state": "STATE_RUNNING"}})
-}
-
-#[tokio::test]
-async fn test_the_turn_deadline_starts_before_the_wait_for_a_trigger_delivery() {
-    // J-12: a trigger's delivery holds `turn_sync` across its send, up to
-    // 30 s on a harness that stopped reading, and the deadline started
-    // only after chat() had taken it. K-2 (#504): next_trigger_turn's wait,
-    // once its turn's first event is in, had no test.
-    let turn_timeout = Duration::from_secs(10);
-    for call in TurnCall::ALL {
-        let trigger_turn = call == TurnCall::NextTriggerTurn;
-        // A trigger's turn has started, for next_trigger_turn to take up.
-        let then = if trigger_turn {
-            vec![text(&running_update())]
-        } else {
-            Vec::new()
-        };
+    let turn_timeout = Duration::from_secs(120);
+    for (hold, goes_out) in [(45, true), (300, false)] {
         let builder = AntigravityAgent::builder().with_turn_timeout(turn_timeout);
-        let mut stalled = Stalled::spawn_then(builder, then).await;
-        let agent = &mut stalled.agent;
-        let delivery = Arc::clone(&agent.turn_sync).lock_owned().await;
-        let releaser = tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_secs(60)).await;
-            drop(delivery);
-        });
-        let started = tokio::time::Instant::now();
-        let result = call.make(agent).await;
-        let elapsed = started.elapsed();
-        assert!(timed_out_at(&result, turn_timeout), "{call:?}: {result:?}");
-        let Err(AntigravityError::Timeout { operation, .. }) = &result else {
-            unreachable!()
-        };
-        assert!(operation.contains("trigger"), "{call:?}: {operation}");
-        // next_trigger_turn's deadline starts with the first event. Read on
-        // the paused clock, it can come as the clock jumps to the wait's
-        // end; either way the delivery still holds the lock.
-        let read = if trigger_turn {
-            TRIGGER_WAIT
+        let (agent, mut harness) = StandIn::spawn(builder).await;
+        let turn = agent.start_turn("go");
+        harness.expect("userInput").await;
+        let releaser = hold_the_sink(&harness.sink, Duration::from_secs(hold)).await;
+        harness.echo_user().await;
+        harness.call_post_tool("r-3470").await;
+        // Real time, for the messages to arrive before the clock runs.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        tokio::time::pause();
+        if goes_out {
+            settled(releaser).await.unwrap();
+            tokio::time::resume();
+            let answer = harness.expect("callHookResponse").await;
+            assert!(answer.to_string().contains("r-3470"), "{answer}");
+            harness.finish("done").await;
+            turn.response().await.unwrap();
         } else {
-            Duration::ZERO
-        };
-        assert!(
-            elapsed >= turn_timeout && elapsed < turn_timeout + read + Duration::from_secs(1),
-            "{call:?}: {elapsed:?}"
-        );
-        // Nothing was started: the agent is idle. A chat leaves no turn to
-        // drain; a trigger's turn is left for the next chat to halt.
-        assert!(*agent.idle.borrow());
-        assert_eq!(agent.turn_unfinished, trigger_turn, "{call:?}");
-        releaser.await.unwrap();
-        stalled.finish().await;
-    }
-}
-
-/// Records the kind of each message the agent sends the harness: its
-/// payload's one key (`userInput`, `haltRequest`, ...).
-#[derive(Default)]
-struct Sends(std::sync::Mutex<Vec<String>>);
-
-impl crate::wire::WireInspector for Sends {
-    fn on_event(&self, event: &crate::wire::WireEvent) {
-        if let crate::wire::WireEvent::WsSend { payload, .. } = event {
-            let keys = payload.as_object().into_iter().flat_map(|o| o.keys());
-            self.0.lock().unwrap().extend(keys.cloned());
+            let failed = settled(turn.response()).await;
+            let operation = timed_out(&failed, turn_timeout);
+            assert!(operation.contains("a hook's answer"), "{operation}");
+            releaser.abort();
+            tokio::time::resume();
         }
     }
 }
 
-impl Sends {
-    /// The kinds sent since the last call.
-    fn take(&self) -> Vec<String> {
-        std::mem::take(&mut *self.0.lock().unwrap())
-    }
-}
-
-/// Asserts that `result` is a refusal to start or wait for a turn after
-/// the session ended: `ConnectionClosed`, its message containing `cause`,
-/// with the harness's stderr.
-fn assert_refused(result: &Result<(), AntigravityError>, cause: &str) {
-    let Err(AntigravityError::ConnectionClosed { message, stderr }) = result else {
-        panic!("expected ConnectionClosed: {result:?}");
-    };
-    assert!(message.contains(cause), "{message}");
-    assert!(stderr.contains(STAND_IN_STDERR), "{stderr}");
-}
-
 #[tokio::test]
-async fn test_once_the_session_ended_each_turn_call_refuses_without_sending() {
-    // K-2 (#504): only chat's refusal had a test. Each call fails with
-    // ConnectionClosed at once: a send would go to a harness that ended
-    // its run, and a wait would wait on nothing.
-    let sends = Arc::new(Sends::default());
-    let builder = AntigravityAgent::builder().add_wire_inspector(sends.clone());
-    let mut stalled = Stalled::spawn(builder).await;
-    let agent = &mut stalled.agent;
-    agent.session_ended = Some(SessionEnd::Failed(TurnFailure::Trajectory));
-    sends.take();
-    for call in TurnCall::ALL {
-        let started = tokio::time::Instant::now();
-        let result = call.make(agent).await;
-        assert_refused(&result, "ended the session");
-        // At once: the stderr tail's brief yield, not TRIGGER_WAIT.
-        assert!(
-            started.elapsed() < Duration::from_secs(1),
-            "{call:?} waited"
-        );
-        assert_eq!(sends.take(), Vec::<String>::new(), "{call:?} sent");
-    }
-    stalled.finish().await;
-}
+async fn test_a_turn_timeout_names_the_tool_or_hook_still_running() {
+    let turn_timeout = Duration::from_millis(300);
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let released = Mutex::new(released);
+    let builder = tool("hangs", std::future::pending)
+        .with_turn_timeout(turn_timeout)
+        .on_post_tool(move |_| {
+            let _ = released.lock().unwrap().recv();
+        });
+    let (agent, mut harness) = StandIn::spawn(builder).await;
+    let turn = agent.start_turn("go");
+    harness.expect("userInput").await;
+    harness.echo_user().await;
+    harness.call_tool("t-1", "hangs").await;
+    let failed = turn.response().await;
+    let operation = timed_out(&failed, turn_timeout);
+    assert!(operation.contains("hangs"), "{operation}");
+    assert!(operation.contains("still running"), "{operation}");
+    harness.expect("haltRequest").await;
+    harness.state("STATE_FULLY_IDLE").await;
 
-/// A system error step of the main trajectory with HTTP status `status`,
-/// the step harness 0.1.23 sends when the model backend fails a call.
-fn backend_error_step(status: u32) -> serde_json::Value {
-    serde_json::json!({"stepUpdate": {
-        "trajectoryId": "stalled", "stepIndex": 1, "source": "SOURCE_SYSTEM",
-        "target": "TARGET_USER", "state": "STATE_ERROR",
-        "error": {"errorMessage": "Agent execution terminated due to error.", "httpCode": status}
-    }})
-}
-
-#[tokio::test]
-async fn test_a_turn_that_ends_the_session_while_drained_fails_the_next_turn_unsent() {
-    // K-3 (#504): a trigger's turn that the model backend failed, left for
-    // the next chat to discard, ended the session unseen: the chat sent its
-    // message into the closed connection and failed with a WebSocket error.
-    // Harness 0.1.23 sends the error step, then the trajectory's idle state
-    // with the error, then closes; or the harness just closes.
-    let idle = serde_json::json!({"trajectoryStateUpdate": {
-        "trajectoryId": "stalled", "state": "STATE_FULLY_IDLE", "error": "Error 400"
-    }});
-    let cases = [
-        (
-            vec![
-                text(&backend_error_step(400)),
-                text(&idle),
-                Message::Close(None),
-            ],
-            "an earlier turn ended the session (model backend error, HTTP 400)",
-        ),
-        (vec![Message::Close(None)], "the harness ended the session"),
-    ];
-    for (then, cause) in cases {
-        let sends = Arc::new(Sends::default());
-        let builder = AntigravityAgent::builder().add_wire_inspector(sends.clone());
-        let mut stalled = Stalled::spawn_then(builder, then).await;
-        let agent = &mut stalled.agent;
-        // A trigger delivered, and its turn ran as above.
-        agent
-            .trigger_fired
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-        sends.take();
-        // The chat halts the trigger's turn and drains it, then refuses.
-        let first = TurnCall::Chat.make(agent).await;
-        assert_refused(&first, cause);
-        assert_eq!(sends.take(), ["haltRequest"], "the message was not sent");
-        // The next call refuses at once.
-        let second = TurnCall::Chat.make(agent).await;
-        assert_refused(&second, cause);
-        assert_eq!(sends.take(), Vec::<String>::new());
-        stalled.finish().await;
-    }
-}
-
-/// The main trajectory's idle state with the error of a failed run, as
-/// harness 0.1.23 sends it after the error step.
-fn failed_idle() -> serde_json::Value {
-    serde_json::json!({"trajectoryStateUpdate": {
-        "trajectoryId": "stalled", "state": "STATE_FULLY_IDLE", "error": "Error 400"
-    }})
-}
-
-#[tokio::test]
-async fn test_a_halt_that_cannot_be_sent_still_reads_that_the_session_ended() {
-    // #504: an interval trigger keeps delivering while the agent is idle,
-    // into the connection of a harness that ended its run, until a write
-    // draws the reset. The chat's halt then failed, and the drain gave up
-    // without reading the failure: the chat sent its message and failed
-    // with a WebSocket error, as did every chat after it.
-    let then = vec![
-        text(&backend_error_step(400)),
-        text(&failed_idle()),
-        Message::Close(None),
-    ];
-    let sends = Arc::new(Sends::default());
-    let builder = AntigravityAgent::builder().add_wire_inspector(sends.clone());
-    let mut stalled = Stalled::spawn_then(builder, then).await;
-    stalled.hang_up().await;
-    let agent = &mut stalled.agent;
-    let deliver = agent.trigger_delivery();
-    let mut refused = false;
-    for _ in 0..200 {
-        if deliver("tick".to_string()).await.is_err() {
-            refused = true;
-            break;
-        }
-        // Real time, for the peer's reset to come back.
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    assert!(refused, "no delivery into the closed connection failed");
-    sends.take();
-    // The halt fails, and the chat reads on: the failure, or, where the
-    // reset discarded it, the connection's end.
-    let first = TurnCall::Chat.make(agent).await;
-    assert_refused(&first, "ended the session");
-    assert_eq!(sends.take(), ["haltRequest"], "the message was not sent");
-    let second = TurnCall::Chat.make(agent).await;
-    assert_refused(&second, "ended the session");
-    assert_eq!(sends.take(), Vec::<String>::new());
-    stalled.finish().await;
-}
-
-#[tokio::test]
-async fn test_a_turn_timeout_whose_drain_sees_the_session_end_fails_the_next_turn_unsent() {
-    // #504: the drain after a turn timeout records what ended the session
-    // as begin_turn's does: the turn's own failure, which came after its
-    // deadline, or the harness closing the connection. The next call
-    // refuses at once, where it would halt again and send its message.
-    let turn_timeout = Duration::from_secs(10);
-    let cases = [
-        (
-            vec![
-                text(&backend_error_step(400)),
-                text(&failed_idle()),
-                Message::Close(None),
-            ],
-            "an earlier turn ended the session (model backend error, HTTP 400)",
-        ),
-        (vec![Message::Close(None)], "the harness ended the session"),
-    ];
-    for (rest, cause) in cases {
-        // The turn runs a post-tool hook that outlasts its deadline (it
-        // returns once `release` drops); what the harness sends after that
-        // request is left to the drain.
-        let mut then = vec![text(&running_update()), text(&post_tool_request())];
-        then.extend(rest);
-        let (release, released) = std::sync::mpsc::channel::<()>();
-        let released = std::sync::Mutex::new(released);
-        let sends = Arc::new(Sends::default());
-        let builder = AntigravityAgent::builder()
-            .with_turn_timeout(turn_timeout)
-            .on_post_tool(move |_| {
-                let _ = released.lock().unwrap().recv();
-            })
-            .add_wire_inspector(sends.clone());
-        let mut stalled = Stalled::spawn_then(builder, then).await;
-        let agent = &mut stalled.agent;
-        sends.take();
-        let first = TurnCall::Chat.make(agent).await;
-        assert!(timed_out_at(&first, turn_timeout), "{first:?}");
-        assert_eq!(sends.take(), ["userInput", "haltRequest"]);
-        for call in TurnCall::ALL {
-            let result = call.make(agent).await;
-            assert_refused(&result, cause);
-            assert_eq!(sends.take(), Vec::<String>::new(), "{call:?} sent");
-        }
-        drop(release);
-        stalled.finish().await;
-    }
+    // A hook that blocks its thread is left behind, and the turn ends.
+    let turn = agent.start_turn("again");
+    harness.expect("userInput").await;
+    harness.echo_user().await;
+    harness.call_post_tool("r-1").await;
+    let failed = turn.response().await;
+    let operation = timed_out(&failed, turn_timeout);
+    assert!(operation.contains("post-tool"), "{operation}");
+    drop(release);
 }
 
 #[tokio::test]
 async fn test_a_turn_timeout_too_large_for_the_clock_runs_without_a_deadline() {
     // J-12: `with_turn_timeout(Duration::MAX)` panicked at the first turn.
-    let mut stalled =
-        Stalled::spawn(AntigravityAgent::builder().with_turn_timeout(Duration::MAX)).await;
-    let waited = tokio::time::timeout(GUARD, stalled.agent.chat("hi")).await;
+    let builder = AntigravityAgent::builder().with_turn_timeout(Duration::MAX);
+    let (agent, mut harness) = StandIn::spawn(builder).await;
+    let turn = agent.start_turn("hi");
+    harness.expect("userInput").await;
+    harness.echo_user().await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    tokio::time::pause();
+    let waited = tokio::time::timeout(GUARD, turn.response()).await;
     assert!(waited.is_err(), "no deadline ends the turn: {waited:?}");
-    stalled.finish().await;
+    tokio::time::resume();
+    // Nor one the agent starts itself.
+    harness.expect("haltRequest").await;
+    harness.state("STATE_FULLY_IDLE").await;
+    let mut turns = agent.background_turns();
+    agent.chat(Prompt::new()).await.unwrap_err();
+    harness.wake("automated_trigger").await;
+    harness.finish("own").await;
+    let own = turns.next().await.unwrap();
+    assert_eq!(own.response().await.unwrap().text(), "own");
+}
+
+// =============================================================================
+// The session's end
+// =============================================================================
+
+#[tokio::test]
+async fn test_when_the_session_ends_every_turn_fails_with_why() {
+    let (agent, mut harness) = StandIn::spawn(AntigravityAgent::builder()).await;
+    let deliver = trigger_delivery(&agent.commands);
+    let first = agent.start_turn("one");
+    let second = agent.start_turn("two");
+    let trigger = tokio::spawn(deliver("tick".to_string()));
+    harness.expect("userInput").await;
+    harness.echo_user().await;
+    harness.fail_backend(400).await;
+    let failed = first.response().await.expect_err("the backend failed");
+    assert!(
+        matches!(
+            &failed,
+            AntigravityError::Turn {
+                kind: TurnFailure::ModelBackend { status: 400 },
+                ..
+            }
+        ),
+        "{failed:?}"
+    );
+    let cause = "an earlier turn ended the session (model backend error, HTTP 400)";
+    assert_closed(&second.response().await, cause);
+    assert_closed(&trigger.await.unwrap(), cause);
+
+    // Later calls fail at once, with nobody left to send to.
+    assert!(!agent.is_alive());
+    assert_closed(&agent.chat("three").await, cause);
+    assert_closed(&deliver("tock".to_string()).await, cause);
+    assert!(agent.background_turns().next().await.is_none());
+    agent.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn test_a_harness_that_hangs_up_fails_what_is_pending_and_what_follows() {
+    let (agent, mut harness) = StandIn::spawn(AntigravityAgent::builder()).await;
+    let turn = agent.start_turn("one");
+    harness.expect("userInput").await;
+    harness.echo_user().await;
+    harness.say("half").await;
+    harness.hang_up().await;
+    // What had arrived is there to read, then the reason.
+    let events: Vec<_> = turn.collect().await;
+    assert!(
+        matches!(&events[0], Ok(AgentEvent::TextDelta { text, .. }) if text == "half"),
+        "{events:?}"
+    );
+    let end = events.into_iter().next_back().unwrap();
+    assert_closed(&end, "closed the WebSocket mid-turn");
+    assert_closed(&agent.chat("two").await, "the harness ended the session");
+    assert!(!agent.is_alive());
+}
+
+#[tokio::test]
+async fn test_a_session_that_ends_between_turns_is_noticed_without_a_call() {
+    let (agent, mut harness) = StandIn::spawn(AntigravityAgent::builder()).await;
+    let mut turns = agent.background_turns();
+    harness.wake("automated_trigger").await;
+    harness.fail_backend(400).await;
+    let own = turns.next().await.unwrap();
+    own.response().await.expect_err("the backend failed");
+    assert!(turns.next().await.is_none());
+    assert!(!agent.is_alive());
+    assert_closed(&agent.chat("hi").await, "HTTP 400");
+}
+
+#[tokio::test]
+async fn test_shutdown_fails_the_pending_turns_and_can_be_called_again() {
+    let (agent, mut harness) = StandIn::spawn(AntigravityAgent::builder()).await;
+    let turn = agent.start_turn("one");
+    harness.expect("userInput").await;
+    let (one, other) = tokio::join!(agent.shutdown(), agent.shutdown());
+    one.unwrap();
+    other.unwrap();
+    agent.shutdown().await.unwrap();
+    assert_closed(&turn.response().await, "shut down");
+    let late = agent.chat("two").await.expect_err("shut down");
+    assert!(late.to_string().contains("shut down"), "{late}");
+    assert!(!agent.is_alive());
+}
+
+#[tokio::test]
+async fn test_dropping_the_agent_fails_the_turns_that_outlive_it() {
+    let (agent, mut harness) = StandIn::spawn(AntigravityAgent::builder()).await;
+    let turn = agent.start_turn("one");
+    harness.expect("userInput").await;
+    drop(agent);
+    let error = turn.response().await.expect_err("nobody runs it");
+    assert!(
+        matches!(error, AntigravityError::ConnectionClosed { .. }),
+        "{error:?}"
+    );
+}
+
+// =============================================================================
+// Session-end hooks
+// =============================================================================
+
+/// A builder whose session-end hook reports on the channel, then blocks
+/// until the sender returned drops.
+fn session_end_hook(blocks: bool) -> (AgentBuilder, Arc<AtomicBool>, std::sync::mpsc::Sender<()>) {
+    let ran = Arc::new(AtomicBool::new(false));
+    let hook_ran = Arc::clone(&ran);
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let released = Mutex::new(released);
+    let builder = AntigravityAgent::builder().on_session_end(move || {
+        hook_ran.store(true, Ordering::SeqCst);
+        if blocks {
+            let _ = released.lock().unwrap().recv_timeout(GUARD);
+        }
+    });
+    (builder, ran, release)
+}
+
+/// Stops `agent`'s driver, without waiting for the process, and returns how
+/// long it took.
+async fn stop(agent: &AntigravityAgent) -> Duration {
+    let started = tokio::time::Instant::now();
+    let (done, stopped) = oneshot::channel();
+    assert!(agent.commands.send(Command::Shutdown(done)).is_ok());
+    settled(stopped).await.unwrap();
+    started.elapsed()
+}
+
+fn session_end_call() -> Value {
+    json!({"callHookRequest": {
+        "requestId": "hook-1", "type": "LIFECYCLE_HOOK_ON_SESSION_END"
+    }})
 }
 
 #[test]
-fn test_halting_an_earlier_turn_counts_against_the_turn_deadline() {
-    // J-12: the halt-and-drain before a turn ran on its own five-second
-    // budget ahead of the deadline. Now a deadline that comes first cuts it
-    // short, and the turn's message is not sent past it.
-    let turn_timeout = Duration::from_secs(3);
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let logged = crate::test_subscriber::capture_messages(|| {
-        runtime.block_on(async {
-            let mut stalled =
-                Stalled::spawn(AntigravityAgent::builder().with_turn_timeout(turn_timeout)).await;
-            let agent = &mut stalled.agent;
-            // An earlier turn never ended, and the harness does not take
-            // the halt.
-            agent.turn_unfinished = true;
-            let releaser = hold_the_sink(agent, Duration::from_secs(20)).await;
-            let started = tokio::time::Instant::now();
-            let result = tokio::time::timeout(GUARD, agent.chat("hi"))
-                .await
-                .expect("chat gives up rather than hanging");
-            let elapsed = started.elapsed();
-            assert!(timed_out_at(&result, turn_timeout), "{result:?}");
-            let Err(AntigravityError::Timeout { operation, .. }) = &result else {
-                unreachable!()
-            };
-            assert!(
-                operation.contains("before the message was sent"),
-                "{operation}"
-            );
-            assert!(
-                elapsed >= turn_timeout && elapsed < turn_timeout + Duration::from_secs(1),
-                "{elapsed:?}"
-            );
-            releaser.await.unwrap();
-            stalled.finish().await;
+fn test_session_end_runs_the_hook_and_returns_on_the_harness_confirmation() {
+    let (builder, ran, _release) = session_end_hook(false);
+    let (elapsed, messages) = logged(async {
+        let (agent, mut harness) = StandIn::spawn(builder).await;
+        let turn = agent.start_turn("under way");
+        harness.expect("userInput").await;
+        harness.echo_user().await;
+        harness.say("half").await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let (elapsed, ()) = tokio::join!(stop(&agent), async {
+            // The run nobody waits for any more is stopped first.
+            harness.expect("haltRequest").await;
+            harness.expect("sessionEndRequest").await;
+            harness.send(session_end_call()).await;
+            harness.expect("callHookResponse").await;
+            // Neither is the end.
+            harness.state("STATE_CANCELLED").await;
+            harness.call_tool("t-1", "late").await;
+            harness.expect("toolResponse").await;
+            harness.send(json!({"sessionEndResponse": true})).await;
         });
+        assert_closed(&turn.response().await, "shut down");
+        elapsed
     });
-    // The warning names the bound that ran out: the turn's deadline, not
-    // the drain's own five seconds.
-    let halt = logged
-        .iter()
-        .find(|m| m.contains("did not take the halt request"))
-        .unwrap_or_else(|| panic!("no halt warning: {logged:?}"));
-    assert!(halt.contains("the turn's deadline"), "{halt}");
+    assert!(ran.load(Ordering::SeqCst), "the session-end hook ran");
+    assert!(elapsed < SESSION_END_TIMEOUT / 2, "{elapsed:?}");
+    assert!(!logs(&messages, "did not finish"), "{messages:?}");
 }
 
-#[tokio::test]
-async fn test_a_trigger_drained_with_an_abandoned_turn_costs_the_next_chat_no_halt() {
-    // The flag of a trigger delivered during the abandoned turn outlived the
-    // drain, so the next chat halted and waited again with nothing to drain.
-    let sends = Arc::new(Sends::default());
-    let builder = AntigravityAgent::builder()
-        .with_turn_timeout(Duration::from_secs(2))
-        .add_wire_inspector(sends.clone());
-    let mut stalled = Stalled::spawn(builder).await;
-    let agent = &mut stalled.agent;
-    agent.turn_unfinished = true;
-    agent
-        .trigger_fired
-        .store(true, std::sync::atomic::Ordering::SeqCst);
-    sends.take();
-    let turn = agent.next_trigger_turn(Duration::ZERO).await;
-    assert!(matches!(turn, Ok(None)), "{turn:?}");
-    assert_eq!(sends.take(), ["haltRequest"]);
-    // The silent peer never answers, so the chat times out; what counts is
-    // that its message is the first thing sent.
-    let chat = agent.chat("hi").await;
-    assert!(chat.is_err(), "{chat:?}");
-    assert_eq!(sends.take().first().map(String::as_str), Some("userInput"));
-    stalled.finish().await;
+#[test]
+fn test_session_end_returns_when_the_harness_closes_the_connection() {
+    let (builder, _ran, _release) = session_end_hook(false);
+    let (elapsed, messages) = logged(async {
+        let (agent, mut harness) = StandIn::spawn(builder).await;
+        let (elapsed, ()) = tokio::join!(stop(&agent), async {
+            harness.expect("sessionEndRequest").await;
+            harness.hang_up().await;
+        });
+        elapsed
+    });
+    assert!(elapsed < SESSION_END_TIMEOUT / 2, "{elapsed:?}");
+    assert!(!logs(&messages, "did not finish"), "{messages:?}");
 }
 
-#[tokio::test]
-async fn test_a_stale_turn_that_never_goes_quiet_is_cut_at_the_deadline() {
-    // #572: each read of the drain waits for a silence, capped by the
-    // deadline. Without the cap, a stale turn that keeps sending holds the
-    // next turn for good.
-    let short = Duration::from_secs(2);
-    let builder = AntigravityAgent::builder().with_turn_timeout(short);
-    let mut stalled = Stalled::spawn_with(builder, Vec::new(), Some(text(&running_update()))).await;
-    let agent = &mut stalled.agent;
-
-    // The drain's own budget.
-    let started = tokio::time::Instant::now();
-    let drained = tokio::time::timeout(GUARD, agent.halt_and_drain("testing", None))
-        .await
-        .expect("the drain gives up rather than hanging");
-    let elapsed = started.elapsed();
-    assert!(!drained, "the peer never went quiet");
-    assert!(
-        elapsed >= HALT_DRAIN_BUDGET,
-        "it gave up early: {elapsed:?}"
-    );
-
-    // The next turn's deadline, which comes first.
-    agent.turn_unfinished = true;
-    let started = tokio::time::Instant::now();
-    let result = TurnCall::Chat.make(agent).await;
-    let elapsed = started.elapsed();
-    assert!(timed_out_at(&result, short), "{result:?}");
-    assert!(
-        elapsed >= short && elapsed < HALT_DRAIN_BUDGET,
-        "{elapsed:?}"
-    );
-    stalled.finish().await;
-}
-
-#[tokio::test]
-async fn test_next_trigger_turn_discards_an_abandoned_turn_first() {
-    // #537: what was left of the abandoned turn came back as a trigger's.
-    let sends = Arc::new(Sends::default());
-    let builder = AntigravityAgent::builder().add_wire_inspector(sends.clone());
-    let finished = serde_json::json!({"trajectoryStateUpdate": {
-        "trajectoryId": "stalled", "state": "STATE_FULLY_IDLE"
-    }});
-    let then = vec![text(&running_update()), text(&finished)];
-    let mut stalled = Stalled::spawn_then(builder, then).await;
-    let agent = &mut stalled.agent;
-    sends.take();
-
-    agent.turn_unfinished = true;
-    let turn = tokio::time::timeout(GUARD, agent.next_trigger_turn(TRIGGER_WAIT))
-        .await
-        .expect("next_trigger_turn gives up rather than hanging")
-        .expect("no error");
-    assert!(turn.is_none(), "the abandoned turn's remainder: {turn:?}");
-    assert_eq!(sends.take(), ["haltRequest"]);
-    assert!(!agent.turn_unfinished);
-    assert!(*agent.idle.borrow(), "triggers may be delivered again");
-
-    // Nothing is left to halt.
-    TurnCall::NextTriggerTurn.make(agent).await.unwrap();
-    assert_eq!(sends.take(), Vec::<String>::new());
-    stalled.finish().await;
-}
-
-#[tokio::test]
-async fn test_next_trigger_turn_fails_when_the_abandoned_turn_will_not_stop() {
-    // It read on, and the abandoned turn's next events passed for a
-    // trigger's turn. Without a turn timeout, the drain's budget bounds it.
-    let short = Duration::from_secs(1);
-    for (turn_timeout, bound) in [(Some(short), short), (None, HALT_DRAIN_BUDGET)] {
-        let builder = AntigravityAgent::builder();
-        let builder = match turn_timeout {
-            Some(limit) => builder.with_turn_timeout(limit),
-            None => builder.without_turn_timeout(),
-        };
-        let still_running = Some(text(&running_update()));
-        let mut stalled = Stalled::spawn_with(builder, Vec::new(), still_running).await;
-        let agent = &mut stalled.agent;
-        agent.turn_unfinished = true;
-        let result = tokio::time::timeout(GUARD, agent.next_trigger_turn(TRIGGER_WAIT))
-            .await
-            .expect("next_trigger_turn gives up rather than hanging");
-        assert!(timed_out_at(&result, bound), "{result:?}");
-        let Err(AntigravityError::Timeout { operation, .. }) = &result else {
-            unreachable!()
-        };
-        assert!(operation.contains("stopping an abandoned"), "{operation}");
-        assert!(agent.turn_unfinished, "the next call halts it again");
-        assert!(*agent.idle.borrow());
-        stalled.finish().await;
+#[test]
+fn test_a_session_end_the_harness_never_takes_or_confirms_ends_at_its_bound() {
+    for (held, log) in [
+        (true, "Could not ask the harness to end the session"),
+        (false, "The session-end hooks did not finish"),
+    ] {
+        let (builder, _ran, _release) = session_end_hook(false);
+        let (elapsed, messages) = logged(async {
+            let (agent, harness) = StandIn::spawn(builder).await;
+            let releaser = if held {
+                Some(hold_the_sink(&harness.sink, SESSION_END_TIMEOUT * 2).await)
+            } else {
+                None
+            };
+            tokio::time::pause();
+            let elapsed = stop(&agent).await;
+            tokio::time::resume();
+            if let Some(releaser) = releaser {
+                releaser.abort();
+            }
+            elapsed
+        });
+        assert!(at(elapsed, SESSION_END_TIMEOUT), "{log}: {elapsed:?}");
+        assert!(logs(&messages, log), "{messages:?}");
     }
 }
 
-#[tokio::test]
-async fn test_a_trigger_turns_first_event_is_handled_within_the_deadline() {
-    // #537: only the events after the first were, so a hook the first one
-    // ran could hold the call for good.
-    let turn_timeout = Duration::from_secs(10);
-    let (release, released) = std::sync::mpsc::channel::<()>();
-    let released = std::sync::Mutex::new(released);
-    let builder = AntigravityAgent::builder()
-        .with_turn_timeout(turn_timeout)
-        .on_post_tool(move |_| {
-            let _ = released.lock().unwrap().recv();
+#[test]
+fn test_session_end_counts_its_send_against_its_budget() {
+    let (builder, _ran, _release) = session_end_hook(false);
+    let (elapsed, _) = logged(async {
+        let (agent, harness) = StandIn::spawn(builder).await;
+        // The request goes out late, and the wait for the hooks gets what
+        // is left rather than a full budget of its own.
+        let releaser = hold_the_sink(&harness.sink, SESSION_END_TIMEOUT * 2 / 3).await;
+        tokio::time::pause();
+        let elapsed = stop(&agent).await;
+        releaser.await.unwrap();
+        elapsed
+    });
+    assert!(at(elapsed, SESSION_END_TIMEOUT), "{elapsed:?}");
+}
+
+#[test]
+fn test_a_session_end_hook_that_overruns_ends_session_end_at_its_bound() {
+    let (builder, ran, release) = session_end_hook(true);
+    let (elapsed, messages) = logged(async {
+        let (agent, mut harness) = StandIn::spawn(builder).await;
+        let (elapsed, ()) = tokio::join!(stop(&agent), async {
+            harness.expect("sessionEndRequest").await;
+            harness.send(session_end_call()).await;
+            while !ran.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            tokio::time::pause();
         });
-    let mut stalled = Stalled::spawn_then(builder, vec![text(&post_tool_request())]).await;
-    let result = TurnCall::NextTriggerTurn.make(&mut stalled.agent).await;
-    assert!(timed_out_at(&result, turn_timeout), "{result:?}");
-    drop(release);
-    stalled.finish().await;
+        drop(release);
+        elapsed
+    });
+    assert!(at(elapsed, SESSION_END_TIMEOUT), "{elapsed:?}");
+    assert!(logs(&messages, "did not finish"), "{messages:?}");
+}
+
+#[tokio::test]
+async fn test_the_main_trajectory_is_the_conversation() {
+    let (agent, _harness) = StandIn::spawn(AntigravityAgent::builder()).await;
+    assert_eq!(agent.conversation_id(), Some(MAIN));
 }

@@ -49,6 +49,7 @@ pub(super) fn pre_tool_invocation(args: &protocol::PreToolArgs) -> ToolInvocatio
         args: value,
         id: args.call_id.clone().filter(|id| !id.is_empty()),
         server: server.map(str::to_owned),
+        trajectory_id: args.trajectory_id.clone().filter(|id| !id.is_empty()),
     }
 }
 
@@ -195,6 +196,7 @@ pub(super) fn confirmation_decision(
                 }
                 _ => None,
             },
+            trajectory_id: step.trajectory_id.clone().filter(|id| !id.is_empty()),
         };
         let decision = confirmation_only(policies::decide(engine, pre_tool, &invocation), &name);
         if let PreToolDecision::Deny { reason } = &decision {
@@ -221,6 +223,7 @@ pub(super) fn confirmation_decision(
         args,
         id: None,
         server: None,
+        trajectory_id: step.trajectory_id.clone().filter(|id| !id.is_empty()),
     };
     let decision = confirmation_only(
         policies::decide_with_default(

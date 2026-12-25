@@ -19,7 +19,7 @@
 //! use genai_rs::antigravity::{AntigravityAgent, policy};
 //!
 //! # async fn run() -> Result<(), Box<dyn std::error::Error>> {
-//! let mut agent = AntigravityAgent::builder()
+//! let agent = AntigravityAgent::builder()
 //!     .with_api_key(std::env::var("GEMINI_API_KEY")?)
 //!     .with_model(genai_rs::DEFAULT_MODEL)
 //!     .with_system_instructions("You are a code-review assistant.")
@@ -37,8 +37,10 @@
 //! ```
 
 mod agent;
+mod agent_turn;
 mod builder;
 mod config;
+mod driver;
 mod error;
 mod handshake;
 mod harness_stderr;
@@ -58,6 +60,9 @@ pub mod protocol;
 #[path = "redact_tests.rs"]
 mod redact_tests;
 mod session;
+#[cfg(test)]
+#[path = "stand_in_tests.rs"]
+mod stand_in;
 mod streaming;
 mod subagent;
 mod tools;
@@ -65,7 +70,8 @@ pub mod triggers;
 mod turn;
 mod turn_requests;
 
-pub use agent::{AntigravityAgent, CancelHandle};
+pub use agent::AntigravityAgent;
+pub use agent_turn::{AgentTurn, BackgroundTurns, CancelHandle, TurnOrigin};
 pub use builder::{AgentBuilder, DEFAULT_TURN_TIMEOUT};
 pub use config::{AgentBehavior, BuiltinTool, Capabilities, SUPPORTED_HARNESS_VERSION};
 pub use error::{AntigravityError, TurnFailure};
@@ -82,7 +88,7 @@ pub use options::{
 };
 pub use policies::{AskUserHandler, Policy, PolicyCondition, PolicyDecision, policy};
 pub use prompt::{Media, Prompt, SlashCommand};
-pub use streaming::{AgentEvent, AgentEventStream, ErrorSeverity, ToolAction, ToolDecision};
+pub use streaming::{AgentEvent, ErrorSeverity, ToolAction, ToolDecision, TrajectoryRef};
 pub use subagent::Subagent;
 pub use triggers::{TriggerConfig, TriggerContext};
 pub use turn::ChatResponse;

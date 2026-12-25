@@ -18,6 +18,11 @@ pub struct ToolInvocation {
     /// policy rules (`mcp_<server>_*`, `mcp_*`) match on it, not on the
     /// name, so a rule for server `git` never matches server `git_admin`.
     pub server: Option<String>,
+    /// The trajectory making the call: the agent's
+    /// [`conversation_id`](crate::antigravity::AntigravityAgent::conversation_id),
+    /// or a subagent's own id. `None` when the harness did not say, which
+    /// does not mean the agent's own.
+    pub trajectory_id: Option<String>,
 }
 
 impl ToolInvocation {
@@ -37,6 +42,7 @@ impl ToolInvocation {
             args,
             id: None,
             server: None,
+            trajectory_id: None,
         }
     }
 
@@ -58,6 +64,7 @@ impl ToolInvocation {
             args,
             id: None,
             server: Some(server),
+            trajectory_id: None,
         }
     }
 }
@@ -72,6 +79,9 @@ pub struct ToolOutcome {
     pub result: Option<String>,
     /// The error, when the call failed.
     pub error: Option<String>,
+    /// The trajectory that made the call, as in
+    /// [`ToolInvocation::trajectory_id`].
+    pub trajectory_id: Option<String>,
 }
 
 /// A pre-tool hook's verdict.

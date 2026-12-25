@@ -3,6 +3,7 @@
 //! in `validate.rs`, and the translation to the harness's `HarnessConfig` in
 //! `wire.rs`.
 
+use super::agent::Opening;
 use super::hooks::LifecycleHooks;
 use super::policies::PolicyEngine;
 use super::process::{self, HarnessProcess};
@@ -10,6 +11,7 @@ use super::protocol;
 use super::session::{Session, WireContext};
 use super::tools::ToolDispatcher;
 use super::triggers::CustomTrigger;
+use super::turn_requests::ClientCode;
 use super::{
     AgentBehavior, AntigravityAgent, AntigravityError, Capabilities, McpServer, Policy,
     PostToolHook, PreToolHook, QuestionHook, Subagent, SystemInstructions, TriggerConfig,
@@ -349,18 +351,15 @@ impl AgentBuilder {
         self
     }
 
-    /// Sets a wall-clock budget per turn. When exceeded, `chat` /
-    /// `send_streaming` fail with [`AntigravityError::Timeout`].
+    /// Sets a wall-clock budget per turn. A turn that exceeds it is stopped,
+    /// as by [`cancel`](super::AgentTurn::cancel), and fails with
+    /// [`AntigravityError::Timeout`].
     ///
-    /// The budget starts when `chat` or `send_streaming` is called, and
-    /// bounds the wait for a trigger's message still going out to the
-    /// harness, the halt of an earlier turn still running (five seconds at
-    /// most), and every message to the harness in the turn, its own and the
-    /// replies to the harness's requests. So a harness that has stopped
-    /// reading fails the turn on time rather than holding it. When the
-    /// budget runs out mid-turn, the call halts the harness's turn and
-    /// drains its events before it returns the timeout, which takes up to
-    /// five seconds more. A `Duration` too large to add to the clock
+    /// The budget starts when `chat` or `start_turn` is called, so it counts
+    /// the wait behind earlier turns, and every message to the harness in the
+    /// turn: a harness that has stopped reading fails the turn on time rather
+    /// than holding it. A turn the agent starts itself has the same budget,
+    /// from when it begins. A `Duration` too large to add to the clock
     /// (`Duration::MAX`) sets no deadline, as
     /// [`without_turn_timeout`](Self::without_turn_timeout) does.
     ///
@@ -368,18 +367,13 @@ impl AgentBuilder {
     /// legitimately run long (deep subagent trees, many tool calls); lower
     /// it for interactive use where a stall should surface fast.
     ///
-    /// The budget includes custom tools and hooks. Each tool call runs on a
-    /// task of its own that the deadline aborts; a synchronous tool body
-    /// that blocks its thread is abandoned on a multi-thread runtime with
-    /// two or more workers. On a current-thread runtime, or with one worker
-    /// (`#[tokio::main]` on a one-CPU host), it holds the timer's thread
-    /// until it returns. Make such a tool `async`, or call `spawn_blocking`
-    /// inside it.
-    ///
-    /// An abandoned blocking body keeps its worker thread until it returns,
-    /// so the runtime has one worker fewer meanwhile, and dropping the
-    /// runtime (the end of `#[tokio::main]`) waits for it. A tool that may
-    /// block for long should bound itself.
+    /// The budget includes custom tools and hooks. Each call runs on a
+    /// thread of its own, so one that blocks holds up nothing else. At the
+    /// deadline an async tool is dropped at its next `.await`; a hook, or a
+    /// synchronous tool body that blocks, cannot be stopped, and runs to its
+    /// end with its result discarded. Dropping the runtime (the end of
+    /// `#[tokio::main]`) waits for it, so a tool that may block for long
+    /// should bound itself.
     #[must_use]
     pub fn with_turn_timeout(mut self, timeout: Duration) -> Self {
         self.turn_timeout = TurnBudget::Explicit(timeout);
@@ -416,7 +410,9 @@ impl AgentBuilder {
     /// Adds a recurring client-side trigger: after `spawn()`, a timer task
     /// sends [`InputEvent::AutomatedTrigger`](protocol::InputEvent) with the
     /// trigger's message every interval, **deferred while a turn is in
-    /// flight** (missed intervals collapse into one delivery). See
+    /// flight** (missed intervals collapse into one delivery). Each starts a
+    /// turn of its own (see
+    /// [`background_turns`](AntigravityAgent::background_turns)). See
     /// [`triggers`] for the full delivery semantics and
     /// lifecycle guarantees.
     ///
@@ -512,7 +508,24 @@ impl AgentBuilder {
     ///   error, the session-start hook's failed answer, or the
     ///   [`AntigravityError::Turn`] error of a harness message that fails a
     ///   turn (a cancelled trajectory, say) before the hook is called.
-    pub async fn spawn(self) -> Result<AntigravityAgent, AntigravityError> {
+    pub async fn spawn(mut self) -> Result<AntigravityAgent, AntigravityError> {
+        let opening = self.open().await?;
+        Ok(self.run(opening))
+    }
+
+    /// Runs the agent on the conversation opened. Its triggers start only
+    /// now that the conversation is live.
+    pub(super) fn run(self, opening: Opening) -> AntigravityAgent {
+        AntigravityAgent::run(
+            opening,
+            self.turn_timeout.resolve(),
+            self.triggers,
+            self.custom_triggers,
+        )
+    }
+
+    /// Starts the harness and opens the conversation.
+    pub(super) async fn open(&mut self) -> Result<Opening, AntigravityError> {
         let dispatcher = ToolDispatcher::new(self.tools.clone(), &self.tool_services);
         self.validate(&dispatcher)?;
         self.warn_trigger_turns_skip_pre_turn();
@@ -570,35 +583,25 @@ impl AgentBuilder {
             config: Some(config),
         };
 
-        let mut agent = AntigravityAgent {
-            harness,
-            session,
+        let client = ClientCode {
             dispatcher,
             policy_engine: Arc::new(policy_engine),
-            pre_tool: self.pre_tool,
-            questions: self.questions,
-            post_tool: self.post_tool,
-            lifecycle: self.lifecycle,
-            conversation_id: None,
-            initial_history: Vec::new(),
-            sandbox_status: None,
-            turn_timeout: self.turn_timeout.resolve(),
-            idle: Arc::new(tokio::sync::watch::channel(true).0),
-            trigger_fired: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            turn_sync: Arc::new(tokio::sync::Mutex::new(())),
-            turn_unfinished: false,
-            session_ended: None,
-            trigger_tasks: triggers::TriggerTasks::default(),
+            pre_tool: self.pre_tool.take(),
+            questions: self.questions.take(),
+            post_tool: self.post_tool.take(),
+            lifecycle: std::mem::take(&mut self.lifecycle),
+            reported_calls: Default::default(),
         };
+        let mut opening = Opening::new(harness, session, client);
 
-        let started = match agent.initialize(init).await {
-            Ok(()) => agent.start_session().await,
+        let started = match opening.initialize(init).await {
+            Ok(()) => opening.start_session().await,
             Err(e) => Err(e),
         };
         match started {
             Ok(()) => {
                 if sandbox_requested
-                    && let Some(status) = &agent.sandbox_status
+                    && let Some(status) = &opening.sandbox_status
                     && status.available == Some(false)
                 {
                     tracing::warn!(
@@ -610,35 +613,12 @@ impl AgentBuilder {
                             .unwrap_or("no reason given")
                     );
                 }
-                // Start triggers only once the conversation is live. Each
-                // task writes through the shared sink handle (the same
-                // out-of-band path CancelHandle uses) and watches the
-                // agent's idle flag.
-                for trigger in self.triggers {
-                    let deliver = agent.trigger_delivery();
-                    agent.trigger_tasks.push(triggers::spawn_trigger_task(
-                        trigger,
-                        agent.idle.subscribe(),
-                        Arc::clone(&agent.turn_sync),
-                        move |message| deliver(message),
-                    ));
-                }
-                for trigger in self.custom_triggers {
-                    let context = triggers::TriggerContext::new(
-                        agent.idle.subscribe(),
-                        Arc::clone(&agent.turn_sync),
-                        agent.trigger_delivery(),
-                    );
-                    agent
-                        .trigger_tasks
-                        .push(triggers::spawn_custom_trigger(trigger, context));
-                }
-                Ok(agent)
+                Ok(opening)
             }
             Err(e) => {
-                agent.session.close().await;
-                agent.harness.kill().await;
-                Err(e.with_version_note(agent.harness.version()))
+                opening.session.close().await;
+                opening.harness.kill().await;
+                Err(e.with_version_note(opening.harness.version()))
             }
         }
     }

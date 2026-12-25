@@ -509,6 +509,11 @@ impl HarnessProcess {
         lock_ring(&self.stderr_lines).tail()
     }
 
+    /// The retained stderr, for the driver to read on its own.
+    pub(crate) fn stderr_ring(&self) -> Arc<Mutex<StderrRing>> {
+        Arc::clone(&self.stderr_lines)
+    }
+
     /// The `google-antigravity` version the binary was installed from, when
     /// known (see [`harness_version`]).
     pub(crate) fn version(&self) -> Option<&str> {
