@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::TurnGuard;
+use super::{HALT_DRAIN_BUDGET, TurnGuard};
 use crate::antigravity::protocol::InputEvent;
 use crate::antigravity::turn::TurnState;
 use crate::antigravity::{AgentEvent, AntigravityAgent, AntigravityError, ChatResponse, triggers};
@@ -35,8 +35,10 @@ impl AntigravityAgent {
     ///
     /// [`AntigravityError::ConnectionClosed`] when the harness closes the
     /// connection while this waits, and at once, without waiting, once the
-    /// session has ended (as for `chat`); and a failed turn's errors, as
-    /// for [`chat`](Self::chat).
+    /// session has ended (as for `chat`); [`AntigravityError::Timeout`]
+    /// when a turn that never ended would not stop, so nothing was waited
+    /// for (the next call halts it again); and a failed turn's errors, as for
+    /// [`chat`](Self::chat).
     ///
     /// ```rust,no_run
     /// # use std::time::Duration;
@@ -93,7 +95,8 @@ impl AntigravityAgent {
     /// Halts and drains a turn that never ended. The agent is busy
     /// meanwhile, so no trigger is delivered into the drain, and idle again
     /// after it. The turn stays marked unfinished until the drain is done,
-    /// so one dropped halfway is drained again.
+    /// so one dropped halfway is drained again. Fails when the turn would not
+    /// stop.
     async fn discard_unfinished_turn(&mut self) -> Result<(), AntigravityError> {
         if !self.turn_unfinished {
             return Ok(());
@@ -110,7 +113,19 @@ impl AntigravityAgent {
             .halt_and_drain("discarding an abandoned or failed turn", turn.deadline)
             .await;
         self.turn_unfinished = !drained;
-        self.fail_if_session_ended().await
+        self.fail_if_session_ended().await?;
+        if drained {
+            return Ok(());
+        }
+        // Its events are still coming: read on, and they would pass for a
+        // trigger's turn.
+        Err(AntigravityError::Timeout {
+            operation: "stopping an abandoned or failed turn before waiting for a trigger's"
+                .to_string(),
+            timeout: self
+                .turn_timeout
+                .map_or(HALT_DRAIN_BUDGET, |limit| limit.min(HALT_DRAIN_BUDGET)),
+        })
     }
 
     /// The delivery function trigger tasks share: flag the agent, then send

@@ -814,6 +814,35 @@ async fn test_next_trigger_turn_discards_an_abandoned_turn_first() {
 }
 
 #[tokio::test]
+async fn test_next_trigger_turn_fails_when_the_abandoned_turn_will_not_stop() {
+    // It read on, and the abandoned turn's next events passed for a
+    // trigger's turn. Without a turn timeout, the drain's budget bounds it.
+    let short = Duration::from_secs(1);
+    for (turn_timeout, bound) in [(Some(short), short), (None, HALT_DRAIN_BUDGET)] {
+        let builder = AntigravityAgent::builder();
+        let builder = match turn_timeout {
+            Some(limit) => builder.with_turn_timeout(limit),
+            None => builder.without_turn_timeout(),
+        };
+        let still_running = Some(text(&running_update()));
+        let mut stalled = Stalled::spawn_with(builder, Vec::new(), still_running).await;
+        let agent = &mut stalled.agent;
+        agent.turn_unfinished = true;
+        let result = tokio::time::timeout(GUARD, agent.next_trigger_turn(TRIGGER_WAIT))
+            .await
+            .expect("next_trigger_turn gives up rather than hanging");
+        assert!(timed_out_at(&result, bound), "{result:?}");
+        let Err(AntigravityError::Timeout { operation, .. }) = &result else {
+            unreachable!()
+        };
+        assert!(operation.contains("stopping an abandoned"), "{operation}");
+        assert!(agent.turn_unfinished, "the next call halts it again");
+        assert!(*agent.idle.borrow());
+        stalled.finish().await;
+    }
+}
+
+#[tokio::test]
 async fn test_a_trigger_turns_first_event_is_handled_within_the_deadline() {
     // #537: only the events after the first were, so a hook the first one
     // ran could hold the call for good.

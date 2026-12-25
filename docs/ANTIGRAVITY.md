@@ -940,7 +940,9 @@ turn with an error of its own) ends the whole session instead (see
 harness may keep working on the abandoned turn, so use `cancel()` to stop
 a turn at once and keep its partial output.
 `next_trigger_turn` halts and discards an abandoned turn the same way before
-it waits, so it returns only a trigger's turn. The key-free tests in
+it waits, so it returns only a trigger's turn. When that turn will not stop
+within five seconds (or a shorter turn timeout), it fails with `Timeout`, and
+the next call halts it again. The key-free tests in
 `tests/antigravity_scripted/cancel.rs` abandon a turn each way, with a tool
 hanging, a pre-tool hook pending or the model slow, and check that the next
 two chats get their own replies and that only the first of them halts.
