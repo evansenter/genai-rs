@@ -2,6 +2,10 @@
 //! and `reqwest::Error` leave the transport error to their `source()`, so a
 //! line that prints one with `{e}` drops why it failed. The files that log
 //! such an error go through `errors::ErrorChain` instead.
+//!
+//! A narrow check: it reads names, not types, so it sees an inline `{e}`,
+//! `{err}`, `{error}` or a name ending in `_err` or `_error`, with or
+//! without a format spec, and not an error passed as an argument.
 
 #![allow(
     clippy::unwrap_used,
@@ -28,7 +32,17 @@ const FILES: [&str; 6] = [
     "src/http/interactions.rs",
 ];
 
-/// The log macros in `file` that print an error by its `Display` alone.
+/// Whether a format string in `tokens` prints a variable named like an error.
+fn prints_an_error(tokens: &str) -> bool {
+    tokens.split('{').skip(1).any(|rest| {
+        let name = rest.split([':', '}']).next().unwrap_or_default();
+        ["e", "err", "error"].contains(&name)
+            || (name.chars().all(|c| c.is_alphanumeric() || c == '_')
+                && (name.ends_with("_err") || name.ends_with("_error")))
+    })
+}
+
+/// The log macros in `file` that print an error without its cause.
 fn bare_errors(file: &syn::File) -> Vec<String> {
     #[derive(Default)]
     struct Scan(Vec<String>);
@@ -37,11 +51,7 @@ fn bare_errors(file: &syn::File) -> Vec<String> {
             let name = mac.path.segments.last().unwrap().ident.to_string();
             let tokens = mac.tokens.to_string();
             let logs = ["trace", "debug", "info", "warn", "error"].contains(&name.as_str());
-            if logs
-                && ["{e}", "{err}", "{error}"]
-                    .iter()
-                    .any(|bare| tokens.contains(bare))
-            {
+            if logs && prints_an_error(&tokens) {
                 self.0.push(format!("{name}!({tokens})"));
             }
             visit::visit_macro(self, mac);
@@ -82,10 +92,12 @@ fn the_scan_finds_a_bare_error() {
             tracing::warn!("failed: {e}");
             spawn(async { if x { debug!("ignored {why}: {error}") } });
             tracing::warn!("failed: {}", ErrorChain(&e));
+            tracing::warn!("failed: {e:?}, {close_err:#}");
+            tracing::warn!("sent {error_count} of {e2e}");
             let text = format!("{e}");
         }
         "#,
     )
     .unwrap();
-    assert_eq!(bare_errors(&file).len(), 2);
+    assert_eq!(bare_errors(&file).len(), 3);
 }

@@ -101,6 +101,10 @@ impl AntigravityAgent {
         let mut turn = TurnState::new(self.turn_timeout, None);
         let sync = self.lock_turn_sync(&turn).await?;
         turn.hold(TurnGuard::begin(&self.idle));
+        // A delivery up to here is drained with the turn, so the next chat
+        // has no trigger's turn to look for.
+        self.trigger_fired
+            .store(false, std::sync::atomic::Ordering::SeqCst);
         drop(sync);
         let drained = self
             .halt_and_drain("discarding an abandoned or failed turn", turn.deadline)

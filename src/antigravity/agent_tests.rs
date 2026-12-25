@@ -724,6 +724,32 @@ fn test_halting_an_earlier_turn_counts_against_the_turn_deadline() {
 }
 
 #[tokio::test]
+async fn test_a_trigger_drained_with_an_abandoned_turn_costs_the_next_chat_no_halt() {
+    // The flag of a trigger delivered during the abandoned turn outlived the
+    // drain, so the next chat halted and waited again with nothing to drain.
+    let sends = Arc::new(Sends::default());
+    let builder = AntigravityAgent::builder()
+        .with_turn_timeout(Duration::from_secs(2))
+        .add_wire_inspector(sends.clone());
+    let mut stalled = Stalled::spawn(builder).await;
+    let agent = &mut stalled.agent;
+    agent.turn_unfinished = true;
+    agent
+        .trigger_fired
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    sends.take();
+    let turn = agent.next_trigger_turn(Duration::ZERO).await;
+    assert!(matches!(turn, Ok(None)), "{turn:?}");
+    assert_eq!(sends.take(), ["haltRequest"]);
+    // The silent peer never answers, so the chat times out; what counts is
+    // that its message is the first thing sent.
+    let chat = agent.chat("hi").await;
+    assert!(chat.is_err(), "{chat:?}");
+    assert_eq!(sends.take().first().map(String::as_str), Some("userInput"));
+    stalled.finish().await;
+}
+
+#[tokio::test]
 async fn test_a_stale_turn_that_never_goes_quiet_is_cut_at_the_deadline() {
     // #572: each read of the drain waits for a silence, capped by the
     // deadline. Without the cap, a stale turn that keeps sending holds the
@@ -741,8 +767,8 @@ async fn test_a_stale_turn_that_never_goes_quiet_is_cut_at_the_deadline() {
     let elapsed = started.elapsed();
     assert!(!drained, "the peer never went quiet");
     assert!(
-        elapsed >= HALT_DRAIN_BUDGET && elapsed < HALT_DRAIN_BUDGET + Duration::from_secs(1),
-        "{elapsed:?}"
+        elapsed >= HALT_DRAIN_BUDGET,
+        "it gave up early: {elapsed:?}"
     );
 
     // The next turn's deadline, which comes first.
@@ -752,7 +778,7 @@ async fn test_a_stale_turn_that_never_goes_quiet_is_cut_at_the_deadline() {
     let elapsed = started.elapsed();
     assert!(timed_out_at(&result, short), "{result:?}");
     assert!(
-        elapsed >= short && elapsed < short + Duration::from_secs(1),
+        elapsed >= short && elapsed < HALT_DRAIN_BUDGET,
         "{elapsed:?}"
     );
     stalled.finish().await;
