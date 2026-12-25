@@ -4,7 +4,8 @@ use std::time::Duration;
 
 use tokio::time::advance;
 
-use super::view::{Style, View, columns, line};
+use super::board::{Board, Limits, TaskId};
+use super::view::{Style, View, line, table};
 use super::{T1, T2, T3, agent, board_with, review, submit};
 
 fn shown(view: Vec<u8>) -> String {
@@ -51,6 +52,10 @@ fn every_kind_of_event_is_one_line() {
             token,
             reason: text(),
         },
+        EventKind::ReviewReleased {
+            token,
+            reason: text(),
+        },
         EventKind::ReviewExpired { token, holder },
         EventKind::Accepted {
             token,
@@ -65,45 +70,124 @@ fn every_kind_of_event_is_one_line() {
             by: None,
             kind,
         };
-        assert_eq!(line(&event).lines().count(), 1, "{event:?}");
+        assert_eq!(line(&event).unwrap().lines().count(), 1, "{event:?}");
+    }
+}
+
+/// Every state a task can be in, as someone who has not seen the board before
+/// meets it.
+#[test]
+fn the_table_says_where_each_task_is_and_why() {
+    let lead = agent("lead");
+    let board = Board::new(Limits {
+        attempts: 1,
+        ..Limits::default()
+    });
+    let file = |title: &str, deps: &[TaskId]| board.file_task(&lead, title, "", deps).unwrap();
+    file("Investigate payments errors", &[]);
+    file("Investigate inventory audit", &[]);
+    file("Investigate the gateway's 504s", &[]);
+    file("Compare the deploys with the first failure", &[]);
+    file("Check what the rollback changed", &[]);
+    file("Name the root cause", &[T1, T2]);
+    file("Say what the rollback proves", &[TaskId(5)]);
+    submit(&board, "worker-1", T1);
+    board.accept(&review(&board, "reviewer-1", T1), "").unwrap();
+    submit(&board, "worker-1", T2);
+    review(&board, "reviewer-2", T2);
+    let claim = board.claim(&agent("worker-3"), TaskId(5)).unwrap();
+    board.release(&claim, "no idea").unwrap();
+    board.claim(&agent("worker-2"), T3).unwrap();
+    assert_eq!(
+        table(&board.tasks()),
+        "\
+TASK BOARD: 1 of 7 done
+T1  DONE       Investigate payments errors
+               by worker-1, accepted by reviewer-1
+T2  IN REVIEW  Investigate inventory audit
+               by worker-1, reviewer-2 is checking it
+T3  WORKING    Investigate the gateway's 504s
+               worker-2, attempt 1
+T4  READY      Compare the deploys with the first failure
+               for anyone to take
+T5  FAILED     Check what the rollback changed
+               nothing accepted in 1 attempts
+T6  BLOCKED    Name the root cause
+               until T1, T2 are done
+T7  FAILED     Say what the rollback proves
+               T5 failed
+"
+    );
+}
+
+#[test]
+fn the_table_tells_a_second_try_and_an_unread_submission() {
+    let board = board_with(&[&[], &[], &[T1]]);
+    let claim = board.claim(&agent("ann"), T1).unwrap();
+    board.release(&claim, "no idea").unwrap();
+    submit(&board, "ann", T2);
+    let text = table(&board.tasks());
+    for row in [
+        "for another try, after 1 attempt\n",
+        "by ann, waiting for a reviewer\n",
+        "until T1 is done\n",
+    ] {
+        assert!(text.contains(row), "{row}: {text}");
     }
 }
 
 #[test]
-fn columns_place_each_task_by_its_state() {
-    let board = board_with(&[&[], &[], &[T1, T2], &[]]);
-    submit(&board, "ann", T1);
-    board.accept(&review(&board, "bob", T1), "").unwrap();
-    submit(&board, "worker-with-a-long-name", T2);
-    board.claim(&agent("cat"), super::TaskId(4)).unwrap();
-    let text = columns(&board.tasks());
-    assert_eq!(
-        text,
-        "\
-BLOCKED         READY           CLAIMED         IN REVIEW       DONE
-T3 a task                       T4 a task       T2 a task       T1 a task
-   after T1,T2                     cat             waiting         by ann
-"
-    );
-    review(&board, "bob", T2);
-    let text = columns(&board.tasks());
-    assert!(text.lines().all(|row| row.chars().count() < 80));
-    assert!(text.contains("   bob"));
-    assert!(board.task(T3).is_ok());
+fn a_row_too_long_for_the_terminal_is_visibly_cut() {
+    let board = Board::new(Limits::default());
+    let lead = agent("lead");
+    let fits = "x".repeat(79 - 15);
+    let long = format!("two\x1b[2J\nlines {fits}");
+    board.file_task(&lead, &fits, "", &[]).unwrap();
+    board.file_task(&lead, &long, "", &[]).unwrap();
+    let text = table(&board.tasks());
+    let rows: Vec<&str> = text.lines().collect();
+    assert_eq!(rows.len(), 5);
+    assert!(rows.iter().all(|row| row.chars().count() < 80), "{text}");
+    assert!(rows[1].ends_with(&fits));
+    assert!(rows[3].contains("two [2J lines xxx") && rows[3].ends_with("x..."));
 }
 
 #[test]
-fn columns_are_redrawn_in_place() {
+fn the_table_is_redrawn_in_place() {
     let board = board_with(&[&[]]);
     let mut out = Vec::new();
-    let mut view = View::new(&mut out, Style::Columns);
+    let mut view = View::new(&mut out, Style::Table);
     view.catch_up(&board).unwrap();
     view.catch_up(&board).unwrap();
-    board.claim(&agent("ann"), T1).unwrap();
+    let claim = board.claim(&agent("ann"), T1).unwrap();
+    view.catch_up(&board).unwrap();
+    board.renew(&claim).unwrap();
     view.catch_up(&board).unwrap();
     let text = shown(out);
-    assert_eq!(text.matches("BLOCKED").count(), 2, "nothing new, no redraw");
+    assert_eq!(
+        text.matches("TASK BOARD").count(),
+        2,
+        "nothing new to see, no redraw"
+    );
     assert_eq!(text.matches("\x1b[3A\x1b[J").count(), 1, "{text:?}");
+}
+
+/// They are in the log for the checker, and there can be hundreds.
+#[test]
+fn renewals_are_not_shown() {
+    let board = board_with(&[&[]]);
+    let claim = board.claim(&agent("ann"), T1).unwrap();
+    let mut out = Vec::new();
+    let mut view = View::new(&mut out, Style::Lines);
+    view.catch_up(&board).unwrap();
+    board.renew(&claim).unwrap();
+    view.catch_up(&board).unwrap();
+    board.renew(&claim).unwrap();
+    board.release(&claim, "no idea").unwrap();
+    view.catch_up(&board).unwrap();
+    let text = shown(out);
+    assert_eq!(text.lines().count(), 4, "{text}");
+    assert!(text.ends_with("ann         released: no idea\n"), "{text}");
 }
 
 #[tokio::test(start_paused = true)]
@@ -127,8 +211,6 @@ fn an_empty_board_shows_nothing() {
     let board = board_with(&[]);
     View::stdout().catch_up(&board).unwrap();
     let mut out = Vec::new();
-    View::new(&mut out, Style::Columns)
-        .catch_up(&board)
-        .unwrap();
+    View::new(&mut out, Style::Table).catch_up(&board).unwrap();
     assert!(out.is_empty());
 }

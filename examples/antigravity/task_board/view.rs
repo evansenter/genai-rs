@@ -1,19 +1,20 @@
-//! Shows the board as it changes: columns redrawn in place on a terminal,
+//! Shows the board as it changes: a table redrawn in place on a terminal,
 //! one line per transition anywhere else, so a CI log keeps the history.
+//!
+//! Renewals are in the board's log for the checker. They move no task, so
+//! neither style shows them.
 
-use std::fmt::Write as _;
 use std::io::{self, IsTerminal, Stdout, Write};
 
-use super::board::{AgentId, Board, Event, EventKind, State, Task};
+use super::board::{AgentId, Board, Event, EventKind, State, Task, TaskId};
 
-/// Five columns of this many characters, and the space after each, fit in
-/// 80 characters.
-const COLUMN: usize = 15;
-const HEADINGS: [&str; 5] = ["BLOCKED", "READY", "CLAIMED", "IN REVIEW", "DONE"];
+/// The longest row, to fit a terminal of 80 characters: one that wrapped
+/// would spoil the redraw.
+const WIDTH: usize = 79;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Style {
-    Columns,
+    Table,
     Lines,
 }
 
@@ -30,7 +31,7 @@ impl View<Stdout> {
     pub fn stdout() -> Self {
         let out = io::stdout();
         let style = if out.is_terminal() {
-            Style::Columns
+            Style::Table
         } else {
             Style::Lines
         };
@@ -59,19 +60,20 @@ impl<W: Write> View<W> {
 
     /// Shows what has changed since the last call.
     pub fn catch_up(&mut self, board: &Board) -> io::Result<()> {
-        let log = board.log();
-        let new = &log[self.seen..];
-        if new.is_empty() {
+        let new = board.log_after(self.seen);
+        self.seen += new.len();
+        let lines: Vec<String> = new.iter().filter_map(line).collect();
+        if lines.is_empty() {
             return Ok(());
         }
         match self.style {
             Style::Lines => {
-                for event in new {
-                    writeln!(self.out, "{}", line(event))?;
+                for line in lines {
+                    writeln!(self.out, "{line}")?;
                 }
             }
-            Style::Columns => {
-                let drawing = columns(&board.tasks());
+            Style::Table => {
+                let drawing = table(&board.tasks());
                 if self.drawn > 0 {
                     // Up to the last drawing's first row, and clear from there.
                     write!(self.out, "\x1b[{}A\x1b[J", self.drawn)?;
@@ -80,25 +82,23 @@ impl<W: Write> View<W> {
                 self.drawn = drawing.lines().count();
             }
         }
-        self.seen = log.len();
         self.out.flush()
     }
 }
 
-/// One transition as text.
-pub fn line(event: &Event) -> String {
+/// One transition as text, or nothing for a renewal.
+pub fn line(event: &Event) -> Option<String> {
     let what = match &event.kind {
         EventKind::Filed { title, deps } if deps.is_empty() => format!("filed: {title}"),
-        EventKind::Filed { title, deps } => {
-            let deps: Vec<String> = deps.iter().map(ToString::to_string).collect();
-            format!("filed: {title} (after {})", deps.join(", "))
-        }
+        EventKind::Filed { title, deps } => format!("filed: {title} (after {})", list(deps)),
         EventKind::Ready => "ready".to_owned(),
         EventKind::Claimed { attempt, .. } => format!("claimed, attempt {attempt}"),
+        EventKind::Renewed { .. } => return None,
         EventKind::Submitted { .. } => "submitted for review".to_owned(),
         EventKind::Released { reason, .. } => format!("released: {reason}"),
         EventKind::ClaimExpired { holder, .. } => format!("claim by {holder} expired"),
         EventKind::ReviewStarted { .. } => "review started".to_owned(),
+        EventKind::ReviewReleased { reason, .. } => format!("review given up: {reason}"),
         EventKind::ReviewExpired { holder, .. } => format!("review by {holder} expired"),
         EventKind::Accepted { reason, .. } => format!("accepted: {reason}"),
         EventKind::SentBack { notes, .. } => format!("sent back: {notes}"),
@@ -108,58 +108,88 @@ pub fn line(event: &Event) -> String {
     let at = event.at.as_secs_f64();
     let text = format!("{at:>6.1}s  {}  {by:<11} {what}", event.task);
     // Agents write some of this, and each transition is one line.
-    text.split(['\n', '\r']).collect::<Vec<_>>().join(" ")
+    Some(text.split(['\n', '\r']).collect::<Vec<_>>().join(" "))
 }
 
-/// The whole board as text: a heading, then two rows for each task, its name
-/// over who has it.
-pub fn columns(tasks: &[Task]) -> String {
-    let mut cells: [Vec<String>; 5] = Default::default();
+/// The whole board as text: how far along it is, then two rows for each task,
+/// its status and title over who has it or why it is stuck.
+pub fn table(tasks: &[Task]) -> String {
+    let done = tasks
+        .iter()
+        .filter(|task| matches!(task.state, State::Done { .. }))
+        .count();
+    let mut text = format!("TASK BOARD: {done} of {} done\n", tasks.len());
     for task in tasks {
-        let (column, who) = match &task.state {
-            State::Blocked => {
-                let deps: Vec<String> = task.deps.iter().map(ToString::to_string).collect();
-                (0, format!("after {}", deps.join(",")))
-            }
-            State::Ready if task.attempts > 0 => (1, format!("tried {}x", task.attempts)),
-            State::Ready => (1, String::new()),
-            State::Claimed(lease) => (2, lease.holder.to_string()),
-            State::InReview { review: None, .. } => (3, "waiting".to_owned()),
-            State::InReview {
-                review: Some(lease),
-                ..
-            } => (3, lease.holder.to_string()),
-            State::Done { author, .. } => (4, format!("by {author}")),
-            State::Failed { .. } => (4, "FAILED".to_owned()),
-        };
-        cells[column].push(format!("{} {}", task.id, task.title));
-        cells[column].push(format!("   {who}"));
-    }
-
-    let mut text = String::new();
-    push_row(&mut text, HEADINGS);
-    let height = cells.iter().map(Vec::len).max().unwrap_or(0);
-    for row in 0..height {
+        let (status, detail) = status(task);
         push_row(
             &mut text,
-            cells
-                .each_ref()
-                .map(|column| column.get(row).map_or("", String::as_str)),
+            &format!("{:<4}{status:<11}{}", task.id.to_string(), task.title),
         );
+        push_row(&mut text, &format!("{:15}{detail}", ""));
     }
     text
 }
 
-fn push_row(text: &mut String, cells: [&str; 5]) {
-    let mut row = String::new();
-    for cell in cells {
-        let cell: String = cell
-            .chars()
-            .map(|c| if c.is_control() { ' ' } else { c })
-            .take(COLUMN)
-            .collect();
-        let _ = write!(row, "{cell:<COLUMN$} ");
+/// A task's state in a word, and what there is to say about it.
+fn status(task: &Task) -> (&'static str, String) {
+    match &task.state {
+        State::Blocked => ("BLOCKED", format!("until {} done", are(&task.deps))),
+        State::Ready if task.attempts == 0 => ("READY", "for anyone to take".to_owned()),
+        State::Ready => (
+            "READY",
+            format!("for another try, after {}", tries(task.attempts)),
+        ),
+        State::Claimed(lease) => (
+            "WORKING",
+            format!("{}, attempt {}", lease.holder, task.attempts),
+        ),
+        State::InReview {
+            author,
+            review: None,
+        } => ("IN REVIEW", format!("by {author}, waiting for a reviewer")),
+        State::InReview {
+            author,
+            review: Some(lease),
+        } => (
+            "IN REVIEW",
+            format!("by {author}, {} is checking it", lease.holder),
+        ),
+        State::Done { author, reviewer } => {
+            ("DONE", format!("by {author}, accepted by {reviewer}"))
+        }
+        State::Failed { reason } => ("FAILED", reason.clone()),
     }
-    text.push_str(row.trim_end());
+}
+
+fn list(ids: &[TaskId]) -> String {
+    let ids: Vec<String> = ids.iter().map(ToString::to_string).collect();
+    ids.join(", ")
+}
+
+fn are(ids: &[TaskId]) -> String {
+    let verb = if ids.len() == 1 { "is" } else { "are" };
+    format!("{} {verb}", list(ids))
+}
+
+fn tries(count: u32) -> String {
+    match count {
+        1 => "1 attempt".to_owned(),
+        _ => format!("{count} attempts"),
+    }
+}
+
+/// Adds one row, cut to [`WIDTH`] with an ellipsis if it is longer. Agents
+/// write some of the text, so nothing in it may move the cursor.
+fn push_row(text: &mut String, row: &str) {
+    let row: Vec<char> = row
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    if row.len() > WIDTH {
+        text.extend(&row[..WIDTH - 3]);
+        text.push_str("...");
+    } else {
+        text.push_str(row.iter().collect::<String>().trim_end());
+    }
     text.push('\n');
 }

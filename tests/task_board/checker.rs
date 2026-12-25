@@ -32,7 +32,19 @@ fn claimed(at: u64, task: TaskId, by: &str, token: u64, attempt: u32) -> Event {
 }
 
 fn submitted(at: u64, task: TaskId, by: &str, token: u64) -> Event {
-    event(at, task, by, EventKind::Submitted { token })
+    event(
+        at,
+        task,
+        by,
+        EventKind::Submitted {
+            token,
+            citations: 1,
+        },
+    )
+}
+
+fn renewed(at: u64, task: TaskId, by: &str, token: u64) -> Event {
+    event(at, task, by, EventKind::Renewed { token })
 }
 
 fn reviewing(at: u64, task: TaskId, by: &str, token: u64) -> Event {
@@ -52,6 +64,21 @@ fn released(at: u64, task: TaskId, by: &str, token: u64) -> Event {
 fn expired(at: u64, task: TaskId, holder: &str, token: u64) -> Event {
     let holder = agent(holder);
     event(at, task, "board", EventKind::ClaimExpired { token, holder })
+}
+
+fn review_released(at: u64, task: TaskId, by: &str, token: u64) -> Event {
+    let reason = String::new();
+    event(at, task, by, EventKind::ReviewReleased { token, reason })
+}
+
+fn review_expired(at: u64, task: TaskId, holder: &str, token: u64) -> Event {
+    let holder = agent(holder);
+    event(
+        at,
+        task,
+        "board",
+        EventKind::ReviewExpired { token, holder },
+    )
 }
 
 fn failed(at: u64, task: TaskId) -> Event {
@@ -145,6 +172,90 @@ fn each_broken_rule_is_named() {
             "event 3: the lease on T1 expired early",
         ),
         (
+            &open,
+            vec![
+                claimed(1, T1, "ann", 1, 1),
+                renewed(10, T1, "ann", 1),
+                expired(46, T1, "ann", 1),
+            ],
+            "event 4: the lease on T1 expired early",
+        ),
+        (
+            &open,
+            vec![claimed(1, T1, "ann", 1, 1), expired(47, T1, "ann", 1)],
+            "event 3: the lease on T1 should have ended at 46s",
+        ),
+        (
+            &open,
+            vec![claimed(1, T1, "ann", 1, 1), submitted(46, T1, "ann", 1)],
+            "event 3: the lease on T1 should have ended at 46s",
+        ),
+        (
+            &open,
+            vec![claimed(1, T1, "ann", 1, 1), renewed(46, T1, "ann", 1)],
+            "event 3: the lease on T1 should have ended at 46s",
+        ),
+        (
+            &open,
+            vec![
+                claimed(1, T1, "ann", 1, 1),
+                renewed(10, T1, "ann", 1),
+                submitted(100_000, T1, "ann", 1),
+            ],
+            "event 4: the lease on T1 should have ended at 55s",
+        ),
+        (
+            &two_open,
+            vec![claimed(1, T1, "ann", 1, 1), claimed(60, T2, "bob", 2, 1)],
+            "event 5: the lease on T1 should have ended at 46s",
+        ),
+        (
+            &in_review,
+            vec![reviewing(3, T1, "bob", 2), accepted(48, T1, "bob", 2)],
+            "event 5: the lease on T1 should have ended at 48s",
+        ),
+        (
+            &in_review,
+            vec![reviewing(3, T1, "bob", 2), review_expired(47, T1, "bob", 2)],
+            "event 5: the lease on T1 expired early",
+        ),
+        (
+            &open,
+            vec![claimed(1, T1, "ann", 1, 1), renewed(2, T1, "bob", 1)],
+            "event 3: bob renewed #1 on T1 without holding it",
+        ),
+        (
+            &in_review,
+            vec![reviewing(3, T1, "bob", 2), renewed(4, T1, "bob", 1)],
+            "event 5: bob renewed #1 on T1 without holding it",
+        ),
+        (
+            &in_review,
+            vec![renewed(3, T1, "ann", 1)],
+            "event 4: ann renewed #1 on T1 without holding it",
+        ),
+        (
+            &in_review,
+            vec![review_released(3, T1, "bob", 2)],
+            "event 4: bob used review #2 on T1 without holding it",
+        ),
+        (
+            &open,
+            vec![
+                claimed(1, T1, "ann", 1, 1),
+                event(
+                    2,
+                    T1,
+                    "ann",
+                    EventKind::Submitted {
+                        token: 1,
+                        citations: 0,
+                    },
+                ),
+            ],
+            "event 3: ann submitted T1 without evidence",
+        ),
+        (
             &in_review,
             vec![reviewing(3, T1, "ann", 2)],
             "event 4: ann reviewed its own work on T1",
@@ -171,7 +282,15 @@ fn each_broken_rule_is_named() {
         ),
         (
             &open,
-            vec![event(1, T1, "board", EventKind::Submitted { token: 1 })],
+            vec![event(
+                1,
+                T1,
+                "board",
+                EventKind::Submitted {
+                    token: 1,
+                    citations: 1,
+                },
+            )],
             "event 2: nobody is named for a move of T1",
         ),
         (
@@ -247,19 +366,47 @@ fn a_replay_adds_up_the_run() {
         claimed(3, T2, "bob", 2, 1),
         submitted(12, T1, "ann", 1),
         reviewing(13, T1, "cat", 3),
+        released(18, T2, "bob", 2),
         accepted(20, T1, "cat", 3),
     ];
     let replay = check(&log).unwrap();
     assert_eq!(replay.peak_claims, 2);
-    assert_eq!(replay.busy, Duration::from_secs(10 + 7));
+    assert_eq!(replay.busy, Duration::from_secs(10 + 15 + 7));
     let task = &replay.tasks[&T1];
     assert_eq!(task.filed_at, Duration::ZERO);
     assert_eq!(task.accepted_at, Some(Duration::from_secs(20)));
-    assert!(!replay.all_done(), "T2 is still claimed");
+    assert!(!replay.all_done(), "T2 was given up");
     assert!(
         !check(&[]).unwrap().all_done(),
         "an empty board proves nothing"
     );
+}
+
+/// Two workers have to have been at it together. One that died holding a
+/// claim was not, and neither was one that only followed another.
+#[test]
+fn an_expired_claim_is_not_a_worker_at_work() {
+    let open = [
+        filed(0, T1, &[]),
+        ready(0, T1),
+        filed(0, T2, &[]),
+        ready(0, T2),
+        claimed(1, T1, "ann", 1, 1),
+    ];
+    let peak = |then: &[Event]| check(&[&open, then].concat()).unwrap().peak_claims;
+    let bob = [claimed(2, T2, "bob", 2, 1), submitted(20, T2, "bob", 2)];
+    assert_eq!(
+        peak(&[&bob[..], &[expired(46, T1, "ann", 1)]].concat()),
+        1,
+        "ann may have been dead all along"
+    );
+    assert_eq!(peak(&bob), 1, "and may yet turn out to be");
+    assert_eq!(
+        peak(&[&bob[..], &[submitted(20, T1, "ann", 1)]].concat()),
+        2
+    );
+    let after = [submitted(2, T1, "ann", 1), bob[0].clone(), bob[1].clone()];
+    assert_eq!(peak(&after), 1, "one after the other");
 }
 
 /// Dropping any event but the last from a real run leaves a log that does
@@ -288,7 +435,7 @@ fn the_report_is_compared_with_the_answer_key() {
     let right = IncidentReport {
         root_service: "inventory".to_owned(),
         deploy_id: "d-2291".to_owned(),
-        first_failure_at: "2026-11-17T14:00:10Z".to_owned(),
+        first_failure_at: "2026-11-17T14:00:10.057Z".to_owned(),
     };
     check_report(&right).unwrap();
 
@@ -299,6 +446,16 @@ fn the_report_is_compared_with_the_answer_key() {
     };
     let wrong = check_report(&misled).unwrap_err();
     assert_eq!(wrong.matches("; ").count(), 2, "{wrong}");
+
+    // The end of the slow reservation, just before the failure.
+    let close = IncidentReport {
+        first_failure_at: "2026-11-17T14:00:09.671Z".to_owned(),
+        ..right.clone()
+    };
+    assert_eq!(
+        check_report(&close).unwrap_err(),
+        "the first failure was not at 2026-11-17T14:00:09.671Z"
+    );
 
     let vague = IncidentReport {
         first_failure_at: "about two".to_owned(),
@@ -311,6 +468,8 @@ fn the_report_is_compared_with_the_answer_key() {
     );
 }
 
+const FIRST_RESERVATION: &str = "2026-11-17T13:53:33.028Z INFO  reserved request=r-5787 sku=3123";
+
 #[test]
 fn a_citation_has_to_be_on_its_line() {
     let dir = Path::new(super::fixture::DIR);
@@ -318,7 +477,27 @@ fn a_citation_has_to_be_on_its_line() {
         let (file, quote) = (file.to_owned(), quote.to_owned());
         check_citation(dir, &Citation { file, line, quote })
     };
-    cite("deploys.txt", 1, "  all times UTC ").unwrap();
+    cite("deploys.txt", 1, "  all times UTC. A rollback is a deploy ").unwrap();
+    cite("inventory.log", 1, FIRST_RESERVATION).unwrap();
+    // A whole line will do however short it is, and part of one will not.
+    let short = std::env::temp_dir().join(format!("task-board-{}", std::process::id()));
+    std::fs::create_dir_all(&short).unwrap();
+    std::fs::write(short.join("a.txt"), "  it is down \n").unwrap();
+    let whole = |quote: &str| {
+        let (file, quote) = ("a.txt".to_owned(), quote.to_owned());
+        check_citation(
+            &short,
+            &Citation {
+                file,
+                line: 1,
+                quote,
+            },
+        )
+    };
+    let (all, part) = (whole("it is down"), whole("is down"));
+    std::fs::remove_dir_all(&short).unwrap();
+    all.unwrap();
+    assert!(part.unwrap_err().contains("too short"));
     for (file, line, quote, problem) in [
         (
             "deploys.txt",
@@ -329,6 +508,14 @@ fn a_citation_has_to_be_on_its_line() {
         ("deploys.txt", 0, "all times UTC", "has no line 0"),
         ("deploys.txt", 999, "all times UTC", "has no line 999"),
         ("deploys.txt", 1, "  ", "is empty"),
+        ("gateway.log", 1, "0", "too short to show anything"),
+        ("gateway.log", 1, "INFO", "too short to show anything"),
+        (
+            "inventory.log",
+            1,
+            FIRST_RESERVATION.split_at(30).0,
+            "give the whole line, or at least 32 characters of it",
+        ),
         ("missing.log", 1, "x", "cannot read missing.log"),
         (
             "../checks.rs",

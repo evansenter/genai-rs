@@ -6,6 +6,8 @@
 //!                          ^             |                 |
 //!                          +-------------+-----------------+
 //!                 release, lease expiry        send back
+//!
+//!  A review that is released or expires leaves the task InReview.
 //! ```
 //!
 //! A task that comes back after its last attempt is `Failed` instead of
@@ -19,7 +21,8 @@
 //! The board is one mutex, held for one operation and never across an
 //! `await`. Expired leases are swept at the start of each operation, so no
 //! caller ever sees one. Every transition is appended to a log, which
-//! [`Board::events_after`] waits on.
+//! [`Board::events_after`] waits on. So is every renewal, so that the log
+//! alone shows when each lease had to end.
 
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -197,10 +200,11 @@ pub struct Verdict {
     pub notes: String,
 }
 
-/// One transition, as it happened.
+/// One transition or renewal, as it happened.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Event {
-    /// Time since the board was made.
+    /// Time since the board was made. For an expiry it is when the lease ran
+    /// out, not when the board noticed.
     pub at: Duration,
     pub task: TaskId,
     /// Who caused it; `None` when the board itself did.
@@ -210,17 +214,53 @@ pub struct Event {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum EventKind {
-    Filed { title: String, deps: Vec<TaskId> },
+    Filed {
+        title: String,
+        deps: Vec<TaskId>,
+    },
     Ready,
-    Claimed { token: u64, attempt: u32 },
-    Submitted { token: u64 },
-    Released { token: u64, reason: String },
-    ClaimExpired { token: u64, holder: AgentId },
-    ReviewStarted { token: u64 },
-    ReviewExpired { token: u64, holder: AgentId },
-    Accepted { token: u64, reason: String },
-    SentBack { token: u64, notes: String },
-    Failed { reason: String },
+    Claimed {
+        token: u64,
+        attempt: u32,
+    },
+    /// A claim or a review was kept alive. It moves no task.
+    Renewed {
+        token: u64,
+    },
+    Submitted {
+        token: u64,
+        citations: usize,
+    },
+    Released {
+        token: u64,
+        reason: String,
+    },
+    ClaimExpired {
+        token: u64,
+        holder: AgentId,
+    },
+    ReviewStarted {
+        token: u64,
+    },
+    ReviewReleased {
+        token: u64,
+        reason: String,
+    },
+    ReviewExpired {
+        token: u64,
+        holder: AgentId,
+    },
+    Accepted {
+        token: u64,
+        reason: String,
+    },
+    SentBack {
+        token: u64,
+        notes: String,
+    },
+    Failed {
+        reason: String,
+    },
 }
 
 /// Why the board refused an operation. A refusal changes nothing, and its
@@ -247,6 +287,12 @@ pub enum Refusal {
     OwnWork(TaskId),
     #[error("you no longer hold {0}: your lease expired, or you already handed it over")]
     StaleTicket(TaskId),
+    #[error("what you hold on {task} is a {held}, and this takes a {needed}")]
+    WrongTicket {
+        task: TaskId,
+        held: &'static str,
+        needed: &'static str,
+    },
     #[error("a finding needs at least one citation")]
     NoEvidence,
 }
@@ -346,7 +392,6 @@ impl Board {
     }
 
     /// Keeps a claim or a review alive for another [`Limits::lease`].
-    /// Renewals are not logged: they move no task.
     pub fn renew(&self, ticket: &Ticket) -> Result<(), Refusal> {
         self.update(|board| {
             let until = board.now + board.limits.lease;
@@ -354,6 +399,8 @@ impl Board {
             match board.known(ticket.task).state.lease_mut() {
                 Some(lease) if lease.token == ticket.token => {
                     lease.until = until;
+                    let (token, holder) = (ticket.token, lease.holder.clone());
+                    board.record(ticket.task, Some(&holder), EventKind::Renewed { token });
                     Ok(())
                 }
                 _ => Err(Refusal::StaleTicket(ticket.task)),
@@ -373,6 +420,10 @@ impl Board {
             if evidence.is_empty() {
                 return Err(Refusal::NoEvidence);
             }
+            let submitted = EventKind::Submitted {
+                token: ticket.token,
+                citations: evidence.len(),
+            };
             let task = board.known(ticket.task);
             task.submissions.push(Submission {
                 by: author.clone(),
@@ -384,15 +435,27 @@ impl Board {
                 author: author.clone(),
                 review: None,
             };
-            let token = ticket.token;
-            board.record(ticket.task, Some(&author), EventKind::Submitted { token });
+            board.record(ticket.task, Some(&author), submitted);
             Ok(())
         })
     }
 
-    /// Gives a claim up. The attempt still counts.
+    /// Gives a claim or a review up. A claim still counts as an attempt; a
+    /// submission goes back to waiting for a reviewer.
     pub fn release(&self, ticket: &Ticket, reason: &str) -> Result<(), Refusal> {
         self.update(|board| {
+            if let Ok((author, reviewer)) = board.reviewer(ticket) {
+                let released = EventKind::ReviewReleased {
+                    token: ticket.token,
+                    reason: reason.to_owned(),
+                };
+                board.record(ticket.task, Some(&reviewer), released);
+                board.known(ticket.task).state = State::InReview {
+                    author,
+                    review: None,
+                };
+                return Ok(());
+            }
             let holder = board.claimant(ticket)?;
             let released = EventKind::Released {
                 token: ticket.token,
@@ -478,10 +541,16 @@ impl Board {
 
     /// Every event so far.
     pub fn log(&self) -> Vec<Event> {
-        self.current().log.clone()
+        self.log_after(0)
     }
 
-    /// Waits until the log is longer than `seen`, and returns what follows.
+    /// The events after the first `seen`, without waiting for any.
+    pub fn log_after(&self, seen: usize) -> Vec<Event> {
+        self.current().log.iter().skip(seen).cloned().collect()
+    }
+
+    /// Waits until the log is longer than `seen`, and returns what follows,
+    /// which may be nothing but renewals.
     ///
     /// Start from 0 and add the length of each result to miss nothing. A
     /// lease that runs out while everyone is only waiting still ends the
@@ -605,7 +674,19 @@ impl Inner {
     fn claimant(&self, ticket: &Ticket) -> Result<AgentId, Refusal> {
         match &self.task(ticket.task)?.state {
             State::Claimed(lease) if lease.token == ticket.token => Ok(lease.holder.clone()),
-            _ => Err(Refusal::StaleTicket(ticket.task)),
+            state => Err(refused(ticket, state, "review", "claim")),
+        }
+    }
+
+    /// The author of the submission this ticket is to review, and the
+    /// reviewer, if it still is one.
+    fn reviewer(&self, ticket: &Ticket) -> Result<(AgentId, AgentId), Refusal> {
+        match &self.task(ticket.task)?.state {
+            State::InReview {
+                author,
+                review: Some(lease),
+            } if lease.token == ticket.token => Ok((author.clone(), lease.holder.clone())),
+            state => Err(refused(ticket, state, "claim", "review")),
         }
     }
 
@@ -617,13 +698,7 @@ impl Inner {
         accepted: bool,
         notes: &str,
     ) -> Result<(AgentId, AgentId), Refusal> {
-        let (author, reviewer) = match &self.task(ticket.task)?.state {
-            State::InReview {
-                author,
-                review: Some(lease),
-            } if lease.token == ticket.token => (author.clone(), lease.holder.clone()),
-            _ => return Err(Refusal::StaleTicket(ticket.task)),
-        };
+        let (author, reviewer) = self.reviewer(ticket)?;
         if let Some(submission) = self.known(ticket.task).submissions.last_mut() {
             submission.verdict = Some(Verdict {
                 by: reviewer.clone(),
@@ -635,15 +710,20 @@ impl Inner {
     }
 
     /// Ends every lease that has run out, and says whether there was one.
+    /// Each is ended, and logged, as of the moment it ran out.
     fn expire_leases(&mut self) -> bool {
-        let expired: Vec<(TaskId, Lease)> = self
+        let now = self.now;
+        let mut expired: Vec<(TaskId, Lease)> = self
             .tasks
             .iter()
             .filter_map(|task| Some((task.id, task.state.lease()?.clone())))
-            .filter(|(_, lease)| lease.until <= self.now)
+            .filter(|(_, lease)| lease.until <= now)
             .collect();
+        expired.sort_by_key(|(_, lease)| lease.until);
         let any = !expired.is_empty();
-        for (id, Lease { holder, token, .. }) in expired {
+        for (id, lease) in expired {
+            self.now = lease.until;
+            let (token, holder) = (lease.token, lease.holder);
             if let State::InReview { review, .. } = &mut self.known(id).state {
                 // The submission stands; only its reviewer is gone.
                 *review = None;
@@ -653,6 +733,7 @@ impl Inner {
                 self.reopen(id);
             }
         }
+        self.now = now;
         any
     }
 
@@ -700,5 +781,15 @@ impl Inner {
             self.known(id).state = State::Ready;
             self.record(id, None, EventKind::Ready);
         }
+    }
+}
+
+/// Why a ticket is no good for this: its lease is over, or is for the other
+/// kind of work.
+fn refused(ticket: &Ticket, state: &State, held: &'static str, needed: &'static str) -> Refusal {
+    let task = ticket.task;
+    match state.lease() {
+        Some(lease) if lease.token == ticket.token => Refusal::WrongTicket { task, held, needed },
+        _ => Refusal::StaleTicket(task),
     }
 }

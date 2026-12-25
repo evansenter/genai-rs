@@ -2,11 +2,14 @@
 //!
 //! - [`check_report`] compares the lead's report with the answer key. The key
 //!   is here because the agents can read `fixture/` and nothing beside it.
-//! - [`check_citation`] looks a quote up in the file it names.
+//! - [`check_citation`] looks a quote up in the file it names, and wants
+//!   enough of the line to mean something.
 //! - [`replay`] rebuilds the whole run from the event log and stops at the
 //!   first event the rules do not allow. It takes the log's types from
 //!   `board.rs` and none of its logic: a rule broken there is caught here
-//!   instead of being repeated.
+//!   instead of being repeated. Renewals are in the log, so that includes a
+//!   lease that ended too early, too late or never. What a log cannot show
+//!   is a call the board should not have refused.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -22,8 +25,13 @@ const ROOT_DEPLOY: &str = "d-2291";
 /// When the gateway answered the first checkout that failed because of it. A
 /// checkout that failed earlier had another cause.
 const FIRST_FAILURE: &str = "2026-11-17T14:00:10.060Z";
-/// Each service logs the same failure a few milliseconds apart.
-const TOLERANCE_MS: i64 = 1_000;
+/// Each service logs the same failure a few milliseconds apart. Much more
+/// would accept the end of the slow reservation that came before it, which is
+/// not a failure.
+const TOLERANCE_MS: i64 = 100;
+/// The shortest quote that counts, unless it is a whole line. A log line's
+/// time and level are shorter, and say nothing by themselves.
+const MIN_QUOTE: usize = 32;
 
 /// The lead's conclusion.
 #[derive(Clone, Debug, serde::Deserialize)]
@@ -60,13 +68,14 @@ pub fn check_report(report: &IncidentReport) -> Result<(), String> {
 }
 
 /// Checks that a citation's quote is on the line it names, in a file directly
-/// inside `dir`. The error tells the agent how to correct it.
+/// inside `dir`, and is the whole line or a good part of it. The error tells the agent how to correct it.
 pub fn check_citation(dir: &Path, citation: &Citation) -> Result<(), String> {
     let Citation { file, line, quote } = citation;
+    let quote = quote.trim();
     if Path::new(file).file_name() != Some(file.as_ref()) {
         return Err(format!("{file:?} is not a plain file name"));
     }
-    if quote.trim().is_empty() {
+    if quote.is_empty() {
         return Err(format!("the quote from {file}:{line} is empty"));
     }
     let text =
@@ -75,13 +84,18 @@ pub fn check_citation(dir: &Path, citation: &Citation) -> Result<(), String> {
         .checked_sub(1)
         .and_then(|index| text.lines().nth(index))
         .ok_or_else(|| format!("{file} has no line {line}"))?;
-    if actual.contains(quote.trim()) {
-        Ok(())
-    } else {
-        Err(format!(
+    if !actual.contains(quote) {
+        return Err(format!(
             "{file}:{line} does not say that; it reads: {actual}"
-        ))
+        ));
     }
+    if quote != actual.trim() && quote.chars().count() < MIN_QUOTE {
+        return Err(format!(
+            "the quote from {file}:{line} is too short to show anything; \
+             give the whole line, or at least {MIN_QUOTE} characters of it"
+        ));
+    }
+    Ok(())
 }
 
 /// Where the log broke the rules.
@@ -98,7 +112,9 @@ pub struct Violation {
 #[derive(Debug, Default)]
 pub struct Replay {
     pub tasks: BTreeMap<TaskId, History>,
-    /// The most claims held at one moment.
+    /// The most claims held at one moment, counting only those that were
+    /// submitted or released. The holder of one that expired may have been
+    /// dead all along, and one still open may yet expire.
     pub peak_claims: usize,
     /// Time spent holding claims and reviews, summed over all agents.
     pub busy: Duration,
@@ -142,6 +158,10 @@ pub struct Hold {
     by: AgentId,
     token: u64,
     since: Duration,
+    /// When the lease runs out, unless it is renewed.
+    until: Duration,
+    /// The place in the log of the event that began it.
+    opened: usize,
 }
 
 impl Replay {
@@ -168,20 +188,24 @@ impl Replay {
 
 /// Replays a log under the rules, and fails at the first event they forbid.
 ///
-/// Renewals are not logged, so an expiry is only known to be wrong when it
-/// comes sooner than one full lease after the claim.
+/// A lease has to end exactly when it runs out, and until it has, nothing
+/// later may happen. A log that stops while one is held is legal.
 pub fn replay(log: &[Event], limits: &Limits) -> Result<Replay, Violation> {
     let mut replayer = Replayer {
         limits,
         state: Replay::default(),
         last_token: 0,
         last_at: Duration::ZERO,
+        index: 0,
+        worked: Vec::new(),
     };
     for (index, event) in log.iter().enumerate() {
+        replayer.index = index;
         replayer
             .apply(event)
             .map_err(|problem| Violation { index, problem })?;
     }
+    replayer.state.peak_claims = replayer.peak_claims();
     match replayer.owed().first() {
         None => Ok(replayer.state),
         Some((task, owed)) => Err(Violation {
@@ -212,10 +236,23 @@ struct Replayer<'a> {
     state: Replay,
     last_token: u64,
     last_at: Duration,
+    /// The place in the log of the event being applied.
+    index: usize,
+    /// The claims whose holder ended them: the events that began and ended
+    /// each.
+    worked: Vec<(usize, usize)>,
 }
 
 fn ensure(holds: bool, problem: impl FnOnce() -> String) -> Result<(), String> {
     if holds { Ok(()) } else { Err(problem()) }
+}
+
+/// Whether a lease that expired at `at` had run out. One that should have
+/// ended earlier was already caught.
+fn ran_out(id: TaskId, at: Duration, hold: &Hold) -> Result<(), String> {
+    ensure(at >= hold.until, || {
+        format!("the lease on {id} expired early")
+    })
 }
 
 impl Replayer<'_> {
@@ -231,6 +268,14 @@ impl Replayer<'_> {
             "the log goes back in time".to_owned()
         })?;
         self.last_at = at;
+        // At the very moment a lease runs out, the board may still be ending
+        // others, but no agent gets anything done before it has.
+        for (held, hold) in self.holds() {
+            let over = hold.until < at || (hold.until == at && by.is_some());
+            ensure(!over, || {
+                format!("the lease on {held} should have ended at {:?}", hold.until)
+            })?;
+        }
 
         // What the board owes comes before anything else may happen.
         let owed = self.owed();
@@ -275,25 +320,34 @@ impl Replayer<'_> {
         match kind {
             EventKind::Filed { deps, .. } => self.filed(id, at, deps),
             EventKind::Claimed { token, attempt } => self.claimed(id, at, agent, *token, *attempt),
-            EventKind::Submitted { token } => {
-                self.end_claim(id, at, agent, *token)?;
+            EventKind::Renewed { token } => self.renewed(id, at, agent, *token),
+            EventKind::Submitted { token, citations } => {
+                self.finish_claim(id, at, agent, *token)?;
+                ensure(*citations > 0, || {
+                    format!("{agent} submitted {id} without evidence")
+                })?;
                 self.history(id)?.stage = Stage::Waiting(agent.clone());
                 Ok(())
             }
             EventKind::Released { token, .. } => {
-                self.end_claim(id, at, agent, *token)?;
+                self.finish_claim(id, at, agent, *token)?;
                 self.comes_back(id)
             }
             EventKind::ClaimExpired { token, .. } => {
-                let since = self.end_claim(id, at, agent, *token)?;
-                self.ran_a_full_lease(id, at, since)?;
+                let hold = self.end_claim(id, at, agent, *token)?;
+                ran_out(id, at, &hold)?;
                 self.history(id)?.lost_by.insert(agent.clone());
                 self.comes_back(id)
             }
             EventKind::ReviewStarted { token } => self.review_started(id, at, agent, *token),
             EventKind::ReviewExpired { token, .. } => {
-                let (author, since) = self.end_review(id, at, agent, *token)?;
-                self.ran_a_full_lease(id, at, since)?;
+                let (author, hold) = self.end_review(id, at, agent, *token)?;
+                ran_out(id, at, &hold)?;
+                self.history(id)?.stage = Stage::Waiting(author);
+                Ok(())
+            }
+            EventKind::ReviewReleased { token, .. } => {
+                let (author, _) = self.end_review(id, at, agent, *token)?;
                 self.history(id)?.stage = Stage::Waiting(author);
                 Ok(())
             }
@@ -368,9 +422,27 @@ impl Replayer<'_> {
             format!("{by} claimed {id} as attempt {attempt}")
         })?;
         task.stage = Stage::Claimed(hold);
-        let claims = self.count(|stage| matches!(stage, Stage::Claimed(_)));
-        self.state.peak_claims = self.state.peak_claims.max(claims);
         Ok(())
+    }
+
+    /// Moves the end of the lease that `by` holds under `token`.
+    fn renewed(
+        &mut self,
+        id: TaskId,
+        at: Duration,
+        by: &AgentId,
+        token: u64,
+    ) -> Result<(), String> {
+        let until = at + self.limits.lease;
+        match &mut self.history(id)?.stage {
+            Stage::Claimed(hold) | Stage::Reviewing { hold, .. }
+                if hold.by == *by && hold.token == token =>
+            {
+                hold.until = until;
+                Ok(())
+            }
+            _ => Err(format!("{by} renewed #{token} on {id} without holding it")),
+        }
     }
 
     fn review_started(
@@ -393,19 +465,32 @@ impl Replayer<'_> {
         Ok(())
     }
 
-    /// Ends the claim that `by` holds under `token`, and returns its start.
+    /// Ends a claim at its holder's own doing, which shows it was working.
+    fn finish_claim(
+        &mut self,
+        id: TaskId,
+        at: Duration,
+        by: &AgentId,
+        token: u64,
+    ) -> Result<(), String> {
+        let hold = self.end_claim(id, at, by, token)?;
+        self.worked.push((hold.opened, self.index));
+        Ok(())
+    }
+
+    /// Ends the claim that `by` holds under `token`, and returns it.
     fn end_claim(
         &mut self,
         id: TaskId,
         at: Duration,
         by: &AgentId,
         token: u64,
-    ) -> Result<Duration, String> {
+    ) -> Result<Hold, String> {
         match &self.history(id)?.stage {
             Stage::Claimed(hold) if hold.by == *by && hold.token == token => {
-                let since = hold.since;
-                self.state.busy += at - since;
-                Ok(since)
+                let hold = hold.clone();
+                self.state.busy += at - hold.since;
+                Ok(hold)
             }
             _ => Err(format!(
                 "{by} used claim #{token} on {id} without holding it"
@@ -414,19 +499,19 @@ impl Replayer<'_> {
     }
 
     /// Ends the review that `by` holds under `token`, and returns the
-    /// submission's author and the review's start.
+    /// submission's author and the review.
     fn end_review(
         &mut self,
         id: TaskId,
         at: Duration,
         by: &AgentId,
         token: u64,
-    ) -> Result<(AgentId, Duration), String> {
+    ) -> Result<(AgentId, Hold), String> {
         match &self.history(id)?.stage {
             Stage::Reviewing { author, hold } if hold.by == *by && hold.token == token => {
-                let (author, since) = (author.clone(), hold.since);
-                self.state.busy += at - since;
-                Ok((author, since))
+                let (author, hold) = (author.clone(), hold.clone());
+                self.state.busy += at - hold.since;
+                Ok((author, hold))
             }
             _ => Err(format!(
                 "{by} used review #{token} on {id} without holding it"
@@ -439,22 +524,42 @@ impl Replayer<'_> {
             format!("token #{token} was reused")
         })?;
         self.last_token = token;
-        let holding = self.count(|stage| match stage {
-            Stage::Claimed(hold) | Stage::Reviewing { hold, .. } => hold.by == *by,
-            _ => false,
-        });
-        ensure(holding == 0, || format!("{by} held two things at once"))?;
+        ensure(self.holds().all(|(_, hold)| hold.by != *by), || {
+            format!("{by} held two things at once")
+        })?;
         Ok(Hold {
             by: by.clone(),
             token,
             since,
+            until: since + self.limits.lease,
+            opened: self.index,
         })
     }
 
-    fn ran_a_full_lease(&self, id: TaskId, at: Duration, since: Duration) -> Result<(), String> {
-        ensure(at >= since + self.limits.lease, || {
-            format!("the lease on {id} expired early")
-        })
+    /// Every claim and review held now.
+    fn holds(&self) -> impl Iterator<Item = (TaskId, &Hold)> {
+        self.state
+            .tasks
+            .iter()
+            .filter_map(|(id, task)| match &task.stage {
+                Stage::Claimed(hold) | Stage::Reviewing { hold, .. } => Some((*id, hold)),
+                Stage::Blocked
+                | Stage::Ready
+                | Stage::Waiting(_)
+                | Stage::Done { .. }
+                | Stage::Spent
+                | Stage::Failed => None,
+            })
+    }
+
+    fn peak_claims(&self) -> usize {
+        // The number held only ever grows when a claim begins.
+        let held_at = |event| {
+            let held = |(began, ended): &&(usize, usize)| (*began..*ended).contains(&event);
+            self.worked.iter().filter(held).count()
+        };
+        let began = self.worked.iter().map(|(began, _)| held_at(*began));
+        began.max().unwrap_or(0)
     }
 
     fn comes_back(&mut self, id: TaskId) -> Result<(), String> {

@@ -139,16 +139,77 @@ async fn every_illegal_transition_is_refused_and_changes_nothing() {
 fn a_claim_is_not_a_review_and_a_review_is_not_a_claim() {
     let board = board_with(&[&[], &[]]);
     let claim = board.claim(&agent("ann"), T1).unwrap();
-    assert_eq!(board.accept(&claim, ""), Err(Refusal::StaleTicket(T1)));
-    assert_eq!(board.send_back(&claim, ""), Err(Refusal::StaleTicket(T1)));
+    let wrong = |task, held, needed| Err(Refusal::WrongTicket { task, held, needed });
+    assert_eq!(board.accept(&claim, ""), wrong(T1, "claim", "review"));
+    assert_eq!(board.send_back(&claim, ""), wrong(T1, "claim", "review"));
 
     submit(&board, "bob", T2);
     let ticket = review(&board, "cat", T2);
     assert_eq!(
         board.submit(&ticket, "mine", evidence()),
-        Err(Refusal::StaleTicket(T2))
+        wrong(T2, "review", "claim")
     );
-    assert_eq!(board.release(&ticket, ""), Err(Refusal::StaleTicket(T2)));
+    assert_eq!(
+        board
+            .submit(&ticket, "mine", evidence())
+            .unwrap_err()
+            .to_string(),
+        "what you hold on T2 is a review, and this takes a claim"
+    );
+}
+
+#[test]
+fn a_review_given_up_goes_to_another_reviewer() {
+    let board = board_with(&[&[], &[]]);
+    submit(&board, "ann", T1);
+    let ticket = review(&board, "bob", T1);
+    // What the refusal tells an agent to do has to work.
+    assert_eq!(
+        board.claim(&agent("bob"), T2).unwrap_err().to_string(),
+        "you already hold T1; finish it or give it up first"
+    );
+    board.release(&ticket, "cannot tell").unwrap();
+    assert_eq!(state(&board, T1), "waiting for review");
+    let released = EventKind::ReviewReleased {
+        token: ticket.token(),
+        reason: "cannot tell".to_owned(),
+    };
+    assert_eq!(board.log().last().unwrap().kind, released);
+    assert_eq!(
+        board.accept(&ticket, "after all"),
+        Err(Refusal::StaleTicket(T1))
+    );
+    board.claim(&agent("bob"), T2).unwrap();
+    board.accept(&review(&board, "cat", T1), "").unwrap();
+    let task = board.task(T1).unwrap();
+    assert_eq!((task.attempts, task.submissions.len()), (1, 1));
+    replayed(&board);
+}
+
+/// However late the board notices, the log has each lease ending when it ran
+/// out, in that order.
+#[tokio::test(start_paused = true)]
+async fn an_expiry_is_logged_at_the_moment_the_lease_ran_out() {
+    let board = Board::new(Limits {
+        attempts: 1,
+        ..Limits::default()
+    });
+    for _ in 0..2 {
+        board.file_task(&agent("lead"), "a task", "", &[]).unwrap();
+    }
+    board.claim(&agent("ann"), T2).unwrap();
+    advance(Duration::from_secs(5)).await;
+    board.claim(&agent("bob"), T1).unwrap();
+    advance(LEASE * 3).await;
+    let ended: Vec<(TaskId, u64)> = board
+        .log()
+        .iter()
+        .filter(|event| event.at >= LEASE)
+        .map(|event| (event.task, event.at.as_secs()))
+        .collect();
+    // Each expiry, then the failure it leads to.
+    assert_eq!(ended, [(T2, 45), (T2, 45), (T1, 50), (T1, 50)]);
+    replayed(&board);
 }
 
 #[test]
@@ -451,10 +512,13 @@ async fn waiting_ends_when_a_renewed_lease_runs_out() {
     let start = Instant::now();
     let renewed_after = Duration::from_secs(30);
     let seen = board.log().len();
-    let (events, ()) = tokio::join!(board.events_after(seen), async {
+    let (renewed, ()) = tokio::join!(board.events_after(seen), async {
         tokio::time::sleep(renewed_after).await;
         board.renew(&claim).unwrap();
     });
+    let token = claim.token();
+    assert_eq!(renewed[0].kind, EventKind::Renewed { token });
+    let events = board.events_after(seen + 1).await;
     let expired = EventKind::ClaimExpired {
         token: claim.token(),
         holder: agent("ann"),

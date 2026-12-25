@@ -73,7 +73,6 @@ fn the_logs_tell_one_story() {
     }
     let started = by_request("orders.log", "checkout started");
     let reserved = by_request("inventory.log", "reserved");
-    let paying = by_request("orders.log", "authorizing payment");
     let paid = by_request("payments.log", "request=");
     let ended = by_request("orders.log", "order placed")
         .into_iter()
@@ -83,11 +82,11 @@ fn the_logs_tell_one_story() {
     let answered = by_request("gateway.log", "POST /checkout");
 
     assert!(started.len() > 50);
-    for steps in [&reserved, &paying, &paid, &ended, &answered] {
+    for steps in [&reserved, &paid, &ended, &answered] {
         assert!(steps.keys().eq(started.keys()), "a checkout skips a step");
     }
     for (request, start) in &started {
-        let steps = [&reserved, &paying, &paid, &ended, &answered].map(|step| &step[request]);
+        let steps = [&reserved, &paid, &ended, &answered].map(|step| &step[request]);
         let times = std::iter::once(start).chain(steps).map(|line| line.at);
         assert!(times.is_sorted(), "{request} is out of order");
         assert_eq!(start.field("sku"), reserved[request].field("sku"));
@@ -105,7 +104,12 @@ fn the_logs_tell_one_story() {
 #[test]
 fn the_planted_cause_explains_the_outage() {
     let failed: Vec<(String, Line)> = by_request("gateway.log", "504 POST").into_iter().collect();
+    let started = by_request("orders.log", "checkout started");
     let reserved = by_request("inventory.log", "reserved");
+    // No file says how long a reservation took: that takes two of them.
+    let reservation_ms = |request: &str| {
+        reserved[request].at.as_millisecond() - started[request].at.as_millisecond()
+    };
     let audits: Vec<Line> = log("inventory.log")
         .into_iter()
         .filter(|line| line.text.starts_with("audit batch"))
@@ -119,7 +123,7 @@ fn the_planted_cause_explains_the_outage() {
         assert!(batch.took_ms() < 300 || batch.took_ms() > 4_000);
     }
     // A reservation is slow exactly when the audit is busy with its product.
-    for line in reserved.values() {
+    for (request, line) in &reserved {
         let sku: u32 = line.field("sku").unwrap().parse().unwrap();
         let waited_for_audit = audits.iter().any(|batch| {
             let (low, high) = batch.field("skus").unwrap().split_once('-').unwrap();
@@ -128,13 +132,14 @@ fn the_planted_cause_explains_the_outage() {
             let gap = line.at.as_millisecond() - batch.at.as_millisecond();
             range.contains(&sku) && (0..50).contains(&gap) && batch.at > change
         });
-        assert_eq!(line.took_ms() > 1_000, waited_for_audit, "{}", line.text);
+        let slow = reservation_ms(request) > 1_000;
+        assert_eq!(slow, waited_for_audit, "{}", line.text);
     }
 
     // All but one failure waited for the audit first.
     let (outage, other): (Vec<_>, Vec<_>) = failed
         .iter()
-        .partition(|(request, _)| reserved[request].took_ms() > 4_000);
+        .partition(|(request, _)| reservation_ms(request) > 4_000);
     assert_eq!(other.len(), 1);
     assert!(other[0].1.at < change, "the unrelated failure comes first");
     let mut times: Vec<_> = outage.iter().map(|(_, line)| line.at).collect();
@@ -161,7 +166,36 @@ fn the_planted_cause_explains_the_outage() {
     );
 }
 
-/// The answer has three parts. For each file: which parts it cannot give.
+/// The gateway answers 404 for the skus that d-2287 retired and for nothing
+/// else, as much before the outage as during it, so it is no second symptom.
+#[test]
+fn a_retired_sku_is_the_only_404() {
+    let change = deployed("d-2291");
+    let path = |line: &Line| line.text.split(' ').nth(2).unwrap().to_owned();
+    let (gone, found): (Vec<_>, Vec<_>) = by_request("gateway.log", " GET /products")
+        .into_values()
+        .partition(|line| line.text.starts_with("404"));
+    let retired: BTreeSet<String> = gone.iter().map(path).collect();
+    for product in &retired {
+        let sku = product
+            .strip_prefix("/products/")
+            .expect("a 404 for a list");
+        let sold = by_request("inventory.log", &format!("sku={sku}"));
+        assert!(sold.is_empty(), "{sku} is retired but was sold");
+    }
+    assert!(found.iter().all(|line| !retired.contains(&path(line))));
+
+    let before = |lines: &[Line]| lines.iter().filter(|line| line.at < change).count();
+    let (gone_before, found_before) = (before(&gone), before(&found));
+    let (gone_after, found_after) = (gone.len() - gone_before, found.len() - found_before);
+    assert!(gone_before > 0 && gone_after > 0);
+    // No likelier after the deploy than before it.
+    assert!(gone_after * found_before <= gone_before * found_after);
+}
+
+/// The answer has three parts, and no log gives more than one: the callers
+/// know when it failed but not whose fault it was, inventory the reverse, and
+/// only the deploy list has ids.
 #[test]
 fn no_single_file_gives_the_answer() {
     let ids = |text: &str| -> BTreeSet<String> {
@@ -195,7 +229,8 @@ fn no_single_file_gives_the_answer() {
         |line: &&Line| line.field("upstream") == Some("inventory") && line.took_ms() > 50;
     assert_eq!(gateway.iter().filter(slow_inventory).count(), 0);
 
-    // Orders blames payments, in the same words each time.
+    // Orders blames payments, in the same words each time. It logs a checkout's
+    // start and its end, so it cannot say which step took the time.
     let orders = log("orders.log");
     assert!(
         orders
@@ -203,16 +238,36 @@ fn no_single_file_gives_the_answer() {
             .filter(|line| line.level == "ERROR")
             .all(|line| line.text.ends_with(": payments: deadline exceeded"))
     );
+    assert_eq!(
+        orders.len(),
+        2 * by_request("orders.log", "checkout started").len()
+    );
+    assert!(orders.iter().all(|line| line.field("took_ms").is_none()));
     // Neither side of the payment mentions the service at fault.
-    assert!(!read("orders.log").contains("inventory"));
-    assert!(!read("payments.log").contains("inventory"));
+    for file in ["orders.log", "payments.log"] {
+        for word in ["inventory", "stock", "reserv"] {
+            assert!(!read(file).contains(word), "{file} says {word}");
+        }
+    }
 
-    // Inventory shows what is slow, and that nothing it did ever failed.
+    // Inventory shows an audit that got slow, and that nothing it did ever
+    // failed. It does not time a reservation, and none of its times would
+    // pass for the first failure's.
     let inventory = log("inventory.log");
     assert!(inventory.iter().all(|line| line.level == "INFO"));
     let text = read("inventory.log");
     for word in ["fail", "error", "timeout", "deadline", "checkout"] {
         assert!(!text.contains(word), "inventory.log says {word}");
+    }
+    for line in &inventory {
+        assert!(!(line.text.starts_with("reserved") && line.field("took_ms").is_some()));
+        let guess = super::checks::IncidentReport {
+            root_service: "inventory".to_owned(),
+            deploy_id: "d-2291".to_owned(),
+            first_failure_at: line.at.to_string(),
+        };
+        let wrong = super::checks::check_report(&guess).unwrap_err();
+        assert!(wrong.starts_with("the first failure was not at"), "{wrong}");
     }
 }
 
