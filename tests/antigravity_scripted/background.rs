@@ -371,6 +371,55 @@ async fn test_scripted_two_subagents_whose_tools_need_each_other_finish() {
     agent.shutdown().await.expect("shutdown");
 }
 
+/// A subagent that reports with `send_message` wakes the agent under its own
+/// id. The reply is the delegating chat's, not a turn of the agent's own.
+#[tokio::test]
+#[ignore = "Requires localharness binary"]
+async fn test_scripted_a_subagents_message_is_answered_in_the_chat_that_delegated() {
+    let fake = FakeGemini::routed(|request, _| {
+        let request = request.json();
+        let first = request["contents"][0].to_string();
+        let last = last_content(&request);
+        if first.contains("delegate-7301") {
+            return if last.contains("report-7303") {
+                ModelTurn::text("answer-7304")
+            } else if last.contains("functionResponse") {
+                ModelTurn::text("interim-7305")
+            } else {
+                delegate(&[("reporter", "part-7302")])
+            };
+        }
+        if last.contains("functionResponse") {
+            return ModelTurn::text("sub-done-7306").delayed(Duration::from_secs(1));
+        }
+        // The prompt arrives as the parent's message, which names it.
+        let parent = first
+            .split_once("sender=")
+            .and_then(|(_, rest)| rest.split_whitespace().next())
+            .expect("the prompt names its sender")
+            .to_string();
+        ModelTurn::call(
+            "send_message",
+            json!({
+                "Recipient": parent, "Message": "report-7303",
+                "toolSummary": "Report", "toolAction": "Reporting"
+            }),
+        )
+    })
+    .await;
+    let agent = scripted_agent(&fake)
+        .with_capabilities(Capabilities::all())
+        .add_policy(policy::allow_all())
+        .spawn()
+        .await
+        .expect("spawn");
+    let mut turns = agent.background_turns();
+    let response = agent.chat("delegate-7301").await.expect("chat");
+    assert_eq!(response.text(), "answer-7304");
+    agent.shutdown().await.expect("shutdown");
+    assert!(turns.next().await.is_none(), "no turn of the agent's own");
+}
+
 /// A background command and a subagent pending together: the chat waits for
 /// the subagent, whatever the command does, and not for the command.
 #[cfg(unix)]

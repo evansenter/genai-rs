@@ -4463,7 +4463,8 @@ because one tool ran at a time.
 - Turns are cut on the step in which the harness echoes an input, not on
   `RUNNING` and `IDLE`, which a wake can share or skip. A user step opens the
   oldest message sent; a system step names its `sender`, and a trigger's or a
-  task's opens a background turn. A subagent's belongs to the turn that
+  task's opens a background turn. A subagent's (`system` when it goes idle,
+  its own id when it calls `send_message`) belongs to the turn that
   delegated. An unknown sender opens a background turn whose origin keeps it.
 - One message is in flight at a time. A trigger's message followed at once by
   a user's ended the session in 51 of 60 probe runs.

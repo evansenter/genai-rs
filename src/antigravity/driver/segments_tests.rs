@@ -322,6 +322,47 @@ fn test_a_wake_sharing_a_reply_leaves_it_to_the_chat() {
 }
 
 #[test]
+fn test_a_subagents_message_stays_in_the_turn_that_delegated() {
+    // A subagent that calls `send_message` wakes the agent under its own id
+    // (seen live 2026-12-25, harness 0.1.24), not `system`.
+    let mut session = Session::at_work();
+    session.receive(OutputPayload::TrajectoryStateUpdate(
+        serde_json::from_value(json!({
+            "trajectoryId": "sub", "parentTrajectoryId": "root", "depth": 1,
+            "state": "STATE_RUNNING"
+        }))
+        .unwrap(),
+    ));
+    session.step(json!({
+        "trajectoryId": "root", "stepIndex": 1, "state": "STATE_DONE",
+        "source": "SOURCE_MODEL", "target": "TARGET_USER", "text": "delegated"
+    }));
+    session.main("STATE_WAITING_FOR_SUBAGENTS");
+    session.main("STATE_RUNNING");
+    session.step(json!({
+        "trajectoryId": "root", "stepIndex": 2, "state": "STATE_DONE",
+        "source": "SOURCE_SYSTEM", "target": "TARGET_MODEL",
+        "text": "[Message] timestamp=2026-12-25T14:25:07Z sender=sub \
+                 priority=MESSAGE_PRIORITY_HIGH content=a report"
+    }));
+    assert!(session.background.is_empty(), "{:?}", session.background);
+    assert!(session.end(1).is_none(), "its answer is still to come");
+    session.receive(OutputPayload::TrajectoryStateUpdate(
+        serde_json::from_value(json!({
+            "trajectoryId": "sub", "parentTrajectoryId": "root", "depth": 1,
+            "state": "STATE_FULLY_IDLE"
+        }))
+        .unwrap(),
+    ));
+    session.step(json!({
+        "trajectoryId": "root", "stepIndex": 3, "state": "STATE_DONE",
+        "source": "SOURCE_MODEL", "target": "TARGET_USER", "text": "answer"
+    }));
+    session.main("STATE_FULLY_IDLE");
+    assert_eq!(session.response(1).text(), "answer");
+}
+
+#[test]
 fn test_a_subagents_wake_stays_in_the_turn_that_delegated() {
     // Chat 1 delegates and answers P1 while the subagent works; chat 2 is
     // asked and answered (P3) meanwhile; then the subagent reports, and P4

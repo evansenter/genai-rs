@@ -236,8 +236,10 @@ impl Segments {
                 }
             }
             Echo::System { sender, text } => {
-                if sender == "system" {
-                    self.subagent_reported(&text, index, now);
+                // "system" when a subagent went idle, naming it in the text,
+                // and the subagent's own id when it called `send_message`.
+                if sender == "system" || self.subagents.contains_key(&sender) {
+                    self.subagent_reported(sender, &text, index, now);
                     return;
                 }
                 let origin = TurnOrigin::from_sender(sender);
@@ -314,24 +316,23 @@ impl Segments {
         true
     }
 
-    /// A subagent went idle, and the harness told the model: the reply
-    /// belongs to the turn that delegated.
-    fn subagent_reported(&mut self, text: &str, index: u32, now: Instant) {
+    /// The model hears of a subagent: that it went idle, or a message it
+    /// sent. The reply belongs to the turn that delegated.
+    fn subagent_reported(&mut self, sender: String, text: &str, index: u32, now: Instant) {
         let owner = self
             .subagents
-            .iter()
-            .find(|(id, _)| text.contains(id.as_str()))
-            .and_then(|(_, subagent)| subagent.owner)
+            .get(&sender)
+            .or_else(|| {
+                self.subagents
+                    .iter()
+                    .find(|(id, _)| text.contains(id.as_str()))
+                    .map(|(_, subagent)| subagent)
+            })
+            .and_then(|subagent| subagent.owner)
             .filter(|id| self.turns.contains_key(id))
             .or(self.current);
         let Some(owner) = owner else {
-            self.wake(
-                TurnOrigin::Unknown {
-                    sender: "system".to_string(),
-                },
-                index,
-                now,
-            );
+            self.wake(TurnOrigin::Unknown { sender }, index, now);
             return;
         };
         if let Some(current) = self.current.filter(|current| *current != owner) {
