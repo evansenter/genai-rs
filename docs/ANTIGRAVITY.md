@@ -91,7 +91,7 @@ yourself:
 ```rust,no_run
 use genai_rs::antigravity::SUPPORTED_HARNESS_VERSION;
 
-# async fn run(mut agent: genai_rs::antigravity::AntigravityAgent) -> Result<(), Box<dyn std::error::Error>> {
+# async fn run(agent: genai_rs::antigravity::AntigravityAgent) -> Result<(), Box<dyn std::error::Error>> {
 if agent.harness_version() != Some(SUPPORTED_HARNESS_VERSION) {
     agent.shutdown().await?;
     return Err("unsupported localharness version".into());
@@ -204,7 +204,7 @@ primitives):
 ```rust,no_run
 use genai_rs::antigravity::{Media, Prompt, SlashCommand};
 
-# async fn run(mut agent: genai_rs::antigravity::AntigravityAgent) -> Result<(), Box<dyn std::error::Error>> {
+# async fn run(agent: genai_rs::antigravity::AntigravityAgent) -> Result<(), Box<dyn std::error::Error>> {
 let prompt = Prompt::new()
     .add_slash_command(SlashCommand::Plan)
     .add_text("What does this chart show, and what should we change?")
@@ -1285,6 +1285,128 @@ sender this crate does not recognize.
 
 `examples/antigravity/proactive_agent` reads them beside `chat`.
 
+## Several agents
+
+A program can run a team: each agent is a harness process of its own, with
+its own conversation, tools, policies and turns, and nothing is shared
+between two of them but what your code shares. Give them a way to work
+together through their tools:
+
+```rust,no_run
+use futures_util::StreamExt;
+use genai_rs::antigravity::{AntigravityAgent, Capabilities, policy};
+use genai_rs::{
+    CallableFunction, FunctionDeclaration, FunctionError, FunctionFuture, ToolService,
+};
+use serde_json::{Value, json};
+use std::sync::Arc;
+use tokio::sync::mpsc;
+
+/// One agent's tools. Whose they are is set here, not said by the model.
+struct TeamTools {
+    member: &'static str,
+    reviews: mpsc::UnboundedSender<String>,
+}
+
+impl ToolService for TeamTools {
+    fn tools(&self) -> Vec<Arc<dyn CallableFunction>> {
+        vec![Arc::new(RequestReview {
+            member: self.member,
+            reviews: self.reviews.clone(),
+        })]
+    }
+}
+
+struct RequestReview {
+    member: &'static str,
+    reviews: mpsc::UnboundedSender<String>,
+}
+
+impl CallableFunction for RequestReview {
+    fn declaration(&self) -> FunctionDeclaration {
+        FunctionDeclaration::builder("request_review")
+            .with_description("Queues a finding for the reviewer. Returns at once.")
+            .add_parameter("finding", json!({"type": "string"}))
+            .with_required(vec!["finding".to_string()])
+            .build()
+    }
+
+    fn call(&self, args: Value) -> FunctionFuture<'_> {
+        Box::pin(async move {
+            let finding = args["finding"]
+                .as_str()
+                .ok_or_else(|| FunctionError::ArgumentMismatch("missing 'finding'".into()))?;
+            // Queue it: awaiting the reviewer's `chat` here would hold this
+            // agent's turn for the whole of the reviewer's.
+            self.reviews
+                .send(format!("{} asks you to review: {finding}", self.member))
+                .map_err(|error| FunctionError::ExecutionError(error.into()))?;
+            Ok(json!({"queued": true}))
+        })
+    }
+}
+
+# async fn run() -> Result<(), Box<dyn std::error::Error>> {
+let (reviews, mut inbox) = mpsc::unbounded_channel::<String>();
+
+let investigator = |member| {
+    AntigravityAgent::builder()
+        .add_workspace("/path/to/logs")
+        .add_policy(policy::deny_all())
+        .add_policy(policy::allow("view_file"))
+        .add_policy(policy::allow("request_review"))
+        .add_tool_service(TeamTools { member, reviews: reviews.clone() })
+        // ...
+};
+let (orders, payments, reviewer) = tokio::try_join!(
+    investigator("orders").spawn(),
+    investigator("payments").spawn(),
+    AntigravityAgent::builder()
+        .with_capabilities(Capabilities::none())
+        // Each queued request is a turn of the reviewer's own.
+        .add_custom_trigger(move |ctx| async move {
+            while let Some(request) = inbox.recv().await {
+                ctx.send(request).await?;
+            }
+            Ok(())
+        })
+        .spawn(),
+)?;
+
+let mut verdicts = reviewer.background_turns();
+let (a, b) = tokio::try_join!(
+    orders.chat("Find the first failure in orders.log and request a review."),
+    payments.chat("Find the first failure in payments.log and request a review."),
+)?;
+println!("{}\n{}", a.text(), b.text());
+if let Some(turn) = verdicts.next().await {
+    println!("{}", turn.response().await?.text());
+}
+# Ok(())
+# }
+```
+
+- **One `ToolService` per agent holds its identity.** Every agent's
+  `request_review` looks the same to the model, and the tool knows whose it
+  is. A name taken as an argument is whatever the model writes, so one agent
+  could act as another.
+- **A tool should queue work for another agent, not await its `chat`.** The
+  caller's turn would last as long as the other's, under its own turn
+  timeout. And an agent answers one message at a time: if the other agent's
+  tool calls back, each waits for the other until a timeout ends one. Let the
+  tool put the work on a queue and return; a [custom trigger](#triggers) on
+  the receiving agent, or a task of yours that calls its `chat`, takes it
+  from there.
+- **Shared state is an `Arc` you put in each service.** Tools of different
+  agents run at the same time, so change it under a lock, and do not hold a
+  lock across an `.await`.
+- **Each agent is accounted for on its own.** `total_usage()`, `Budget`,
+  `is_alive()`, a cancel and `shutdown()` are all one agent's. When one's
+  session ends, the others go on.
+
+A [subagent](#subagents) is the lighter choice when one agent delegates and
+waits: it shares the agent's process, its tools and its gates.
+
 ## Session persistence and resume
 
 ```rust,no_run
@@ -1542,7 +1664,7 @@ arrives as an `AgentEvent::Error` instead; see
 
 ## Current limitations (follow-ups)
 
-The [parity table](ANTIGRAVITY_BRIDGE_DESIGN.md#python-sdk-parity-google-antigravity-0123)
+The [parity table](ANTIGRAVITY_BRIDGE_DESIGN.md#python-sdk-parity-google-antigravity-0124)
 lists every Python SDK option this crate does not model, with the reason.
 The ones a user is likeliest to look for:
 

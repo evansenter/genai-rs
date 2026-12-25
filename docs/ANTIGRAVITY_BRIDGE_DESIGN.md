@@ -12,7 +12,7 @@ user guide `docs/ANTIGRAVITY.md`.
 > `src/antigravity/` and its rustdoc, and the user guide
 > `docs/ANTIGRAVITY.md`; trust those over this file. What *is* kept current here is the record: the harness upgrade
 > table and its findings, the [Python SDK parity
-> table](#python-sdk-parity-google-antigravity-0123), the
+> table](#python-sdk-parity-google-antigravity-0124), the
 > [#494 decision](#interactions-mode-transport-494-decision), and the
 > lessons near the end. Dated harness findings live here, keyed by harness
 > version (D-032); the guide and the rustdoc name the version only.
@@ -39,7 +39,7 @@ Deviations from this design in phase 1:
   `with_workspace_containment`, on by default.
 - One task per agent, the driver, owns the connection and never stops
   reading it; custom tools, hooks and policies run beside it. Turns are cut
-  on the echo steps the harness reports for each input (D-083). A mockable
+  on the echo steps the harness reports for each input (D-085). A mockable
   transport trait was deferred — protocol logic is unit-tested at the serde
   layer, by replaying captured frames, and against the real binary instead.
 - Turns the agent starts itself (a trigger's, a timer's, a background
@@ -227,7 +227,8 @@ src/antigravity/
   builder/         AgentBuilder: mod.rs (setters, spawn), hooks.rs (hook
                    setters), options.rs (model, subagent and harness option
                    setters), workspaces.rs (workspace setters), validate.rs
-                   (spawn-time checks), wire.rs (the HarnessConfig it sends)
+                   (spawn-time checks), policy_targets.rs (a
+                   policy's tool names), wire.rs (the HarnessConfig it sends)
   config.rs        Capabilities, BuiltinTool, ModelTarget, workspaces
   instructions.rs  SystemInstructions: appended, edited or custom prompt
   prompt.rs        Prompt, Media, SlashCommand: what a turn sends
@@ -240,13 +241,14 @@ src/antigravity/
                    (harness precedence, evaluated client-side; D-022)
   lifecycle.rs     Answers to the lifecycle hooks (turn, stop, tool error,
                    compaction, session start/end)
-  turn.rs          One turn's state: step routing, deltas, its response
+  turn.rs          One turn's state: step routing, deltas, ChatResponse
   turn_requests.rs Tool calls, pre/post-tool hooks, auto-policy decision
                    requests, confirmations and questions
   hook_mapping.rs  Harness step/action to ToolInvocation mapping
-  streaming.rs     AgentEvent, ToolAction, ChatResponse
+  streaming.rs     AgentEvent, ToolAction, TrajectoryRef
+  usage.rs         The session's usage and each turn's share of it
   triggers.rs      Interval, custom and file-change triggers; TriggerContext
-  tools.rs         Custom tool dispatch onto FunctionRegistry / ToolService
+  tools.rs         Dispatch to the tools and ToolServices the agent was given
   session.rs       WebSocket transport: connect, send/receive, wire inspection
   handshake.rs     Binary-proto InputConfig/OutputConfig encode/decode
   process.rs       Discovery, spawn, ordered shutdown
@@ -357,10 +359,10 @@ transports feed one canonical debugging surface:
   through policies, containment both ways, cancellation, a trigger turn,
   backend and tool errors, the turn deadline over a hung async tool, a
   blocking sync tool and a blocking hook, the key-free harness environment
-  under a custom host, the process-tree kill, and every Python SDK option
+  under a custom host, the process-tree kill, turns the agent starts itself, and every Python SDK option
   the bridge models (`tests/antigravity_scripted/`: options, limits,
   skills, subagents, hooks, lifecycle, MCP, policies, triggers,
-  cancellation, and the parity-table guard). This replaced
+  background turns, `schedule`, cancellation, and the parity-table guard). This replaced
   the planned mockable transport trait: it tests the bridge *and* the
   harness behavior it depends on, which a mock of the socket could not. CI runs it in the
   required `Test Suite (antigravity)` job with the key blanked, forks
@@ -485,7 +487,7 @@ Process lifecycle findings (0.1.23, 2026-11-04, same technique):
   `GEMINI_API_KEY` to that host. So `with_gemini_base_url` requires a
   non-blank `with_api_key`. Commands the harness runs inherit its
   environment, so whenever a key is configured the bridge starts the harness
-  without `GEMINI_API_KEY` and `GOOGLE_API_KEY` (D-084).
+  without `GEMINI_API_KEY` and `GOOGLE_API_KEY` (D-086).
 
 Policy, subagent and sandbox findings (0.1.23, 2026-11-05, against a scripted
 model; the sandbox one on CI's runners):
@@ -765,7 +767,7 @@ own:
 | `Conversation.wait_for_wakeup` | `background_turns()` | A stream of the turns the agent starts on its own. |
 | `Conversation.history`, `Conversation.clear_history`, `Conversation.turn_count`, `Conversation.compaction_indices` | Not modeled | The SDK's own bookkeeping over the steps it has received. genai-rs keeps none, so there is nothing to clear: keep the `start_turn` events you need, and take compaction step indices from `on_compaction`. A resumed conversation's history is `initial_history()`. |
 | `Conversation.total_usage`, `Conversation.trajectory_usages` | `AntigravityAgent::total_usage`, `usage_by_trajectory` | Both can be read at any time, also after a failure. |
-| `Conversation.is_idle`, `Conversation.wait_for_idle` | Not modeled | A turn borrows the agent mutably, so nothing else can run on it mid-turn; `chat` returns once the agent is idle. |
+| `Conversation.is_idle`, `Conversation.wait_for_idle` | Not modeled | A message sent while the agent is at work waits for it, so there is nothing to check first. `chat` returns once the agent has answered, `ChatResponse::has_pending_tasks` says whether timers or commands are left, and `is_alive()` whether the session is. |
 | `Conversation.connection` | Not modeled | The SDK's transport object; genai-rs's session is internal. |
 
 ### Capabilities and builtins
@@ -779,7 +781,7 @@ own:
 | `BuiltinTools.LIST_DIR`, `BuiltinTools.SEARCH_DIR`, `BuiltinTools.FIND_FILE`, `BuiltinTools.VIEW_FILE`, `BuiltinTools.CREATE_FILE`, `BuiltinTools.EDIT_FILE`, `BuiltinTools.RUN_COMMAND`, `BuiltinTools.ASK_QUESTION`, `BuiltinTools.INVOKE_SUBAGENT`, `BuiltinTools.GENERATE_IMAGE`, `BuiltinTools.SEARCH_WEB`, `BuiltinTools.READ_URL_CONTENT`, `BuiltinTools.FINISH` | `BuiltinTool::*` | Same wire names. |
 | `BuiltinTools.START_SUBAGENT` | `policy::*("start_subagent")` | A policy alias for `invoke_subagent`, as Python keeps the enum alias. |
 | `types.normalize_builtin_tool_name` | Not modeled | Maps the deprecated `start_subagent` to `invoke_subagent`; genai-rs's policies take either name. |
-| `BuiltinTools.SCHEDULE` | `BuiltinTool::Schedule` | Write-capable, so the safety gate asks for a policy. A timer that fires starts a turn that `background_turns()` yields (D-083). |
+| `BuiltinTools.SCHEDULE` | `BuiltinTool::Schedule` | Write-capable, so the safety gate asks for a policy. A timer that fires starts a turn that `background_turns()` yields (D-085). |
 | `BuiltinTools.read_only`, `BuiltinTools.none`, `BuiltinTools.all_tools` | `Capabilities::read_only`, `none`, `all` | genai-rs's read-only set keeps the three finders and leaves out `read_url_content` (egress) and `schedule`. |
 | `BuiltinTools.default`, `BuiltinTools.deprecated`, `BuiltinTools.file_tools`, `BuiltinTools.minimal`, `BuiltinTools.nondestructive` | Not modeled (presets) | Tool lists; build them with `Capabilities::none().enable(..)`. |
 | `CapabilitiesConfig.run_command_config`, `SubagentCapabilities.run_command_config`, `RunCommandConfig.timeout_seconds`, `RunCommandConfig.enable_daemons`, `RunCommandConfig.enable_sandbox` | `Capabilities::with_run_command(RunCommandOptions)` | Timeout kills the command; daemons add `IsDaemon` to the schema. |
@@ -996,6 +998,6 @@ Against a scripted model:
 ### Still open
 
 - **`harness fetch`** (download + extract the matching wheel binary).
-- The not-modeled rows of the [parity table](#python-sdk-parity-google-antigravity-0123)
+- The not-modeled rows of the [parity table](#python-sdk-parity-google-antigravity-0124)
   that are product decisions: Vertex AI, the OpenAI-compatible and LiteRT
   backends, and workflows.

@@ -1583,7 +1583,7 @@ gone.
 
 ## D-041 — The next turn halts an abandoned Antigravity turn; dropping it sends nothing (2026-11-07)
 
-**Superseded by D-083 (2026-12-25)**: dropping a turn cancels it at once.
+**Superseded by D-085 (2026-12-25)**: dropping a turn cancels it at once.
 
 **Context.** Dropping a `chat` future or a `send_streaming` stream mid-turn
 abandons the turn on this side only. The harness stays inside it, waiting
@@ -3320,7 +3320,7 @@ source, not `Timeout` (the J-10 amendment). And the first `chat` or
 drain's one `haltRequest` before it refuses (the K-3 amendment): a halt
 into a session that has ended is harmless, and is accepted.
 
-**Amended 2026-12-25 (D-083).** The driver sees every session end as it
+**Amended 2026-12-25 (D-085).** The driver sees every session end as it
 happens, so nothing is drained to find one: every pending turn fails with
 why, every later one with `ConnectionClosed`, unsent, and `is_alive()` turns
 false. No halt goes out first. `TurnFailure::Hook` is gone: a hook that cannot
@@ -3433,7 +3433,7 @@ amendment of that date (#578).
 
 ## D-065 — The Antigravity session's start and end move to `agent/session_lifecycle.rs` (2026-11-09)
 
-**Superseded by D-083 (2026-12-25)**: the start is in `agent/opening.rs` and the
+**Superseded by D-085 (2026-12-25)**: the start is in `agent/opening.rs` and the
 session-end hooks are in `driver/mod.rs`.
 
 **Context.** `src/antigravity/agent.rs` held 798 of D-014's 800 lines,
@@ -3548,6 +3548,12 @@ Paused-clock tests in `agent_tests.rs` hold a reply's send for 45 s
 inside a two-minute turn and past a one-minute one, hold `turn_sync` past
 a 10 s turn for `chat()` and `send_streaming()`, hold the halt before a
 3 s turn past its deadline, and run a turn with `Duration::MAX`.
+
+**Amended 2026-12-25 (D-085).** One task writes everything, so `turn_sync` and
+the halt-and-drain are gone, and the deadline still starts with the call. It
+now also counts the wait behind earlier turns, and a turn the agent starts
+itself has one, from when it begins. A turn whose deadline passes fails at
+once, and its halt goes out behind it. The send bounds are unchanged.
 
 ## D-067 — `Debug` redacts the secrets `LOUD_WIRE` redacts, outside unmodeled JSON (2026-11-09)
 
@@ -4434,7 +4440,7 @@ unchanged. Per D-011:
 
 ## D-082 — The trigger turn code has its own file (2026-12-25)
 
-**Superseded by D-083 (2026-12-25)**: `agent/trigger_turn.rs` is gone.
+**Superseded by D-085 (2026-12-25)**: `agent/trigger_turn.rs` is gone.
 
 **Decision.** Halting an abandoned turn in `next_trigger_turn` (#537) put
 `src/antigravity/agent.rs` over D-014's 800 lines, so the trigger turn code
@@ -4444,7 +4450,7 @@ moved out. Its public path is unchanged. Per D-011:
 |--------|--------|
 | `next_trigger_turn`, `trigger_delivery`, `src/antigravity/agent.rs` | `src/antigravity/agent/trigger_turn.rs` |
 
-## D-083 — A driver task owns the Antigravity connection, and turns are cut on echo steps (2026-12-25)
+## D-085 — A driver task owns the Antigravity connection, and turns are cut on echo steps (2026-12-25)
 
 **Context.** #535. The agent read the harness only inside a call, through
 `&mut self`. Probes on harness 0.1.24 showed what that costs: a connection
@@ -4495,12 +4501,13 @@ and `tests/antigravity_scripted/background.rs` the bugs above. Per D-011:
 | Was in | Now in |
 |--------|--------|
 | the turn loop and halt-and-drain, `src/antigravity/agent.rs` | `src/antigravity/driver/` |
-| `CancelHandle`, `src/antigravity/agent.rs`; the event stream | `src/antigravity/agent_turn.rs` |
+| `CancelHandle`, `src/antigravity/agent.rs` | `src/antigravity/agent_turn.rs` |
+| `AgentEventStream`, `src/antigravity/streaming.rs` | removed; `AgentTurn`, `src/antigravity/agent_turn.rs` |
 | `initialize`, `start_session`, `src/antigravity/agent/session_lifecycle.rs` | `src/antigravity/agent/opening.rs` |
 | `end_session`, `src/antigravity/agent/session_lifecycle.rs` | `src/antigravity/driver/mod.rs` |
 | `next_trigger_turn`, `trigger_delivery`, `src/antigravity/agent/trigger_turn.rs` | removed |
 
-## D-084 — Antigravity settings that would do nothing fail at spawn, and usage is per turn (2026-12-25)
+## D-086 — Antigravity settings that would do nothing fail at spawn, and usage is per turn (2026-12-25)
 
 **Context.** #535. Several Antigravity settings failed in silence or behind a
 `warn!`: a policy for `run_comand` never matched, a subagent nobody could
@@ -4532,7 +4539,7 @@ ran to read.
 - `ToolInvocation::path()` and `command_line()` return `None` when a call names
   the argument twice in different case. The harness takes the last, and a gate
   must not be shown the other.
-- `schedule` is offered, now that its turns are background turns (D-083). It
+- `schedule` is offered, now that its turns are background turns (D-085). It
   is write-capable, since it starts turns nobody asked for, which
   `on_pre_turn` does not see.
 

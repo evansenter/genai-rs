@@ -21,7 +21,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   picks a window of a clip; `with_content_layers()` on
   `VideoProcessing::segment()` picks a video's frames, sound or transcript.
   `with_resolution()` now works on documents too.
-
 - `AntigravityAgent::is_alive()` says whether the session can run another
   turn, `ChatResponse::has_pending_tasks()` whether the agent has timers or
   background commands running, and `ChatResponse::shared_with()` which wakes
@@ -60,9 +59,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `agent.send_streaming(x).await?` is `agent.start_turn(x)`. It returns an
     `AgentTurn`: a stream of events, with `response().await`, `cancel()`,
     `cancel_handle()`, `origin()` and `detach()`.
-  - `agent.cancel_handle()` is `turn.cancel_handle()`, and `cancel()` is no
-    longer async and returns nothing. A cancel belongs to its turn: it no
-    longer reaches a later one. `ChatResponse::was_cancelled()` reports it.
+  - `agent.cancel()` and `agent.cancel_handle()` are `turn.cancel()` and
+    `turn.cancel_handle()`, and `cancel()` is no longer async and returns
+    nothing. A cancel belongs to its turn: it no longer reaches a later one.
+    `ChatResponse::was_cancelled()` reports it.
   - Dropping a `chat` future or a turn cancels it at once, rather than at the
     next `chat`. Call `turn.detach()` to let it run on.
   - `agent.next_trigger_turn(wait)` is `agent.background_turns()`, a stream
@@ -71,7 +71,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `AgentEvent::TextDelta(t)` and `ThinkingDelta(t)` are
     `TextDelta { text, .. }` and `ThinkingDelta { text, .. }`. `ToolAction`'s
     `trajectory_id` is `trajectory`, a `TrajectoryRef`, which every event of
-    a trajectory now has.
+    a trajectory now has: end a pattern on `ToolCallDispatched` or `Error`
+    with `..`. The type `AgentEventStream` is `AgentTurn`.
+  - `chat` no longer waits for a background command the agent started. It
+    returns once the agent has answered, with `has_pending_tasks()` true, and
+    what the agent does when the command ends is one of `background_turns()`.
   - The turn timeout counts the wait behind earlier turns.
   - `TurnFailure::Hook` is gone: a hook that cannot run is handled as one
     that panics.

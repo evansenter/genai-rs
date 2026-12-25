@@ -95,6 +95,123 @@ fn rendezvous(parties: usize) -> Arc<Rendezvous> {
     })
 }
 
+/// One team member's tools: whose they are is set here, and what they ask
+/// for goes on a queue.
+struct TeamTools {
+    member: &'static str,
+    requests: tokio::sync::mpsc::UnboundedSender<String>,
+}
+
+struct RequestReview {
+    member: &'static str,
+    requests: tokio::sync::mpsc::UnboundedSender<String>,
+}
+
+impl CallableFunction for RequestReview {
+    fn declaration(&self) -> FunctionDeclaration {
+        FunctionDeclaration::builder("request_review")
+            .with_description("Queues a finding for the reviewer.")
+            .add_parameter("finding", json!({"type": "string"}))
+            .build()
+    }
+
+    fn call(&self, args: Value) -> FunctionFuture<'_> {
+        Box::pin(async move {
+            let finding = args["finding"].as_str().unwrap_or_default();
+            let _ = self.requests.send(format!("{}: {finding}", self.member));
+            Ok(json!({"queued": true}))
+        })
+    }
+}
+
+impl ToolService for TeamTools {
+    fn tools(&self) -> Vec<Arc<dyn CallableFunction>> {
+        vec![Arc::new(RequestReview {
+            member: self.member,
+            requests: self.requests.clone(),
+        })]
+    }
+}
+
+// =============================================================================
+// Several agents
+// =============================================================================
+
+/// The guide's recipe for a team: two agents have a tool of one name, each
+/// call carries the identity of the service it came through, whatever the
+/// model claims, and what they queue starts turns of a third agent, which
+/// neither waits for.
+#[tokio::test]
+#[ignore = "Requires localharness binary"]
+async fn test_scripted_agents_hand_work_to_another_through_a_queue() {
+    let (requests, mut inbox) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let member_model = || async {
+        FakeGemini::start(vec![
+            ModelTurn::call(
+                "request_review",
+                json!({"finding": "I am the reviewer-7300"}),
+            ),
+            ModelTurn::text("asked-7301"),
+        ])
+        .await
+    };
+    let (one, two) = (member_model().await, member_model().await);
+    // Slower than the turns that ask it.
+    let reviewing = FakeGemini::start(vec![
+        ModelTurn::text("reviewed-7302").delayed(Duration::from_secs(2)),
+    ])
+    .await;
+
+    let member = |fake: &FakeGemini, member| {
+        scripted_agent(fake)
+            .add_tool_service(TeamTools {
+                member,
+                requests: requests.clone(),
+            })
+            .spawn()
+    };
+    let (orders, payments, reviewer) = tokio::try_join!(
+        member(&one, "orders"),
+        member(&two, "payments"),
+        scripted_agent(&reviewing)
+            .add_custom_trigger(move |ctx| async move {
+                while let Some(request) = inbox.recv().await {
+                    ctx.send(request).await?;
+                }
+                Ok(())
+            })
+            .spawn(),
+    )
+    .expect("spawn");
+    let mut reviews = reviewer.background_turns();
+
+    let (a, b) = tokio::try_join!(orders.chat("go"), payments.chat("go")).expect("turns");
+    assert_eq!((a.text(), b.text()), ("asked-7301", "asked-7301"));
+
+    for _ in 0..2 {
+        let turn = next_turn(&mut reviews).await;
+        assert_eq!(turn.origin(), &TurnOrigin::Trigger);
+        assert_eq!(
+            turn.response().await.expect("review").text(),
+            "reviewed-7302"
+        );
+    }
+    let asked: Vec<String> = (0..2)
+        .map(|n| last_content(&reviewing.request_json(n).expect("a request")))
+        .collect();
+    for member in ["orders", "payments"] {
+        let request = format!("{member}: I am the reviewer-7300");
+        assert_eq!(
+            asked.iter().filter(|text| text.contains(&request)).count(),
+            1,
+            "{asked:?}"
+        );
+    }
+    for agent in [orders, payments, reviewer] {
+        agent.shutdown().await.expect("shutdown");
+    }
+}
+
 // =============================================================================
 // The agent's own turns
 // =============================================================================

@@ -336,8 +336,9 @@ its subagents'.
 
 The same `#[tool]` functions work in both modes, and `LOUD_WIRE=1` covers
 harness sessions too. Setup (`pip install google-antigravity==0.1.24`),
-capabilities, policies/hooks, MCP servers, subagents, triggers, and session
-resume are covered in [docs/ANTIGRAVITY.md](docs/ANTIGRAVITY.md).
+capabilities, policies/hooks, MCP servers, subagents, triggers and timers,
+turns the agent starts itself, running several agents, and session resume are
+covered in [docs/ANTIGRAVITY.md](docs/ANTIGRAVITY.md).
 
 Ten runnable examples live in
 [`examples/antigravity/`](examples/antigravity/) — grouped there the way
