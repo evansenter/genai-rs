@@ -720,6 +720,146 @@ async fn test_scripted_a_message_a_halt_catches_ends_as_cancelled() {
     agent.shutdown().await.expect("shutdown");
 }
 
+/// The harness keeps a subagent's report through a halt, and tells the next
+/// run of it, ahead of the message that started that run. The report was
+/// taken for the stopped turn at work again, and the next chat was halted.
+#[tokio::test]
+#[ignore = "Requires localharness binary"]
+async fn test_scripted_a_stopped_turns_report_leaves_the_next_chat_alone() {
+    let started = Started::default();
+    let fake = FakeGemini::routed(|request, _| {
+        let request = request.json();
+        let last = last_content(&request);
+        if last.contains("next-7602") {
+            ModelTurn::text("reply-7603")
+        } else if !request["contents"][0].to_string().contains("delegate-7601") {
+            ModelTurn::text("sub-7604").delayed(Duration::from_millis(500))
+        } else if last.contains("delegate-7601") {
+            delegate(&[("helper", "part-7605")])
+        } else {
+            ModelTurn::call("hanging_tool", json!({}))
+        }
+    })
+    .await;
+    let inspector = Arc::new(WireCapture::default());
+    let agent = scripted_agent(&fake)
+        .with_capabilities(Capabilities::all())
+        .add_policy(policy::allow_all())
+        .add_tool_service(HangingService(started.clone()))
+        .add_wire_inspector(inspector.clone())
+        .spawn()
+        .await
+        .expect("spawn");
+    let mut first = agent.start_turn("delegate-7601");
+    let mut idle = false;
+    while !idle || started.at().is_none() {
+        let event = tokio::time::timeout(Duration::from_millis(50), first.next()).await;
+        if let Ok(event) = event {
+            idle |= matches!(
+                event.expect("under way").expect("event"),
+                AgentEvent::SubagentState {
+                    state: TrajectoryState::Idle,
+                    ..
+                }
+            );
+        }
+    }
+    first.cancel();
+    assert!(first.response().await.expect("first").was_cancelled());
+
+    let next = tokio::time::timeout(LIMIT, agent.chat("next-7602"))
+        .await
+        .expect("the session goes on")
+        .expect("next");
+    assert!(!next.was_cancelled(), "nobody cancelled it: {next:?}");
+    assert_eq!(next.text(), "reply-7603");
+    assert!(next.shared_with().is_empty());
+    assert_eq!(inspector.count("haltRequest"), 1);
+    // The run did hear the report, so the order under test took place.
+    let requests = fake.requests();
+    let heard = requests.last().expect("a request").json().to_string();
+    assert!(heard.contains("has gone idle"), "{heard}");
+    agent.shutdown().await.expect("shutdown");
+}
+
+/// The harness's process id, from its spawn event.
+#[cfg(unix)]
+#[derive(Default)]
+struct HarnessPid(Mutex<Option<u32>>);
+
+#[cfg(unix)]
+impl genai_rs::wire::WireInspector for HarnessPid {
+    fn on_event(&self, event: &genai_rs::wire::WireEvent) {
+        if let genai_rs::wire::WireEvent::HarnessSpawn { pid, .. } = event {
+            *self.0.lock().unwrap() = *pid;
+        }
+    }
+}
+
+#[cfg(unix)]
+impl HarnessPid {
+    fn signal(&self, signal: &str) {
+        let pid = self.0.lock().unwrap().expect("the harness was spawned");
+        let status = std::process::Command::new("kill")
+            .args([signal, &pid.to_string()])
+            .status()
+            .expect("run kill");
+        assert!(status.success(), "kill {signal} {pid}");
+    }
+}
+
+/// A harness that takes long to act on a halt: the cancelled turn ends after
+/// five seconds, but the next message waits for the halt, since one that
+/// reaches a run still being halted ends the session.
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "Requires localharness binary"]
+async fn test_scripted_a_slow_halt_holds_the_next_message() {
+    let started = Started::default();
+    let fake = FakeGemini::routed(|request, _| {
+        if last_content(&request.json()).contains("next-7702") {
+            ModelTurn::text("reply-7703")
+        } else {
+            ModelTurn::call("hanging_tool", json!({}))
+        }
+    })
+    .await;
+    let inspector = Arc::new(WireCapture::default());
+    let harness = Arc::new(HarnessPid::default());
+    let agent = scripted_agent(&fake)
+        .add_tool_service(HangingService(started.clone()))
+        .add_wire_inspector(inspector.clone())
+        .add_wire_inspector(harness.clone())
+        .spawn()
+        .await
+        .expect("spawn");
+    let first = agent.start_turn("first-7701");
+    while started.at().is_none() {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    harness.signal("-STOP");
+    first.cancel();
+    let next = agent.start_turn("next-7702");
+    let first = tokio::time::timeout(LIMIT, first.response())
+        .await
+        .expect("a stopped harness does not hold the caller")
+        .expect("first");
+    assert!(first.was_cancelled());
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(inspector.count("haltRequest"), 1);
+    assert_eq!(inspector.count("userInput"), 1, "the harness is not idle");
+
+    harness.signal("-CONT");
+    let next = tokio::time::timeout(LIMIT, next.response())
+        .await
+        .expect("the session goes on")
+        .expect("next");
+    assert_eq!(next.text(), "reply-7703");
+    assert!(!next.was_cancelled());
+    agent.shutdown().await.expect("shutdown");
+}
+
 /// A halt stops the tools of every turn it cuts short, not only of the one
 /// that was cancelled.
 #[tokio::test]

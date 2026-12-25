@@ -4503,7 +4503,9 @@ because one tool ran at a time.
   oldest message sent; a system step names its `sender`, and a trigger's or a
   task's opens a background turn. A subagent's (`system` when it goes idle,
   its own id when it calls `send_message`) belongs to the turn that
-  delegated. An unknown sender opens a background turn whose origin keeps it.
+  delegated. That turn is open until the model has heard from its last
+  subagent, not until the subagent is idle: another message can come between
+  the two. An unknown sender opens a background turn whose origin keeps it.
 - One message is in flight at a time. A trigger's message followed at once by
   a user's ended the session in 51 of 60 probe runs.
 - A cancel, a drop and the turn timeout all end a turn one way: its tools are
@@ -4511,19 +4513,26 @@ because one tool ran at a time.
   D-041, whose reason for doing nothing on drop (a halt sent from a spawned
   task could land in the next turn) does not hold once one task sends
   everything.
-- After a halt the driver waits for the harness to go idle before it sends
-  the next message, for five seconds; then it goes on, since a harness that
-  never answers a halt would otherwise hold every later turn. The run it gave
-  up on may still be going, so what that run asks is refused until the
-  harness is seen idle or a new message reaches the model, and what a stopped
-  turn or its subagents ask is refused for the rest of the session.
+- After a halt nothing is sent until the harness is seen idle, since an input
+  into a run being halted ends the session. The stopped turns' callers wait
+  for that idle for five seconds. After 30 more the session ends, with a
+  reason: going on would risk the same end with none. Until the idle every
+  request is refused, and what a stopped turn or its subagents ask is refused
+  for the rest of the session.
+- The idle after a halt may be of a run that ended by itself, with the halt
+  still unread. So a turn that ends unanswered is a cancelled one until the
+  harness takes up an input sent after the halt.
+- A stopped turn's subagent may report in a later run, ahead of the input that
+  started it. Such a report halts nothing by itself: only the model going on
+  with it does, with no other input on its way.
 - A message counts as delivered from the moment any of it is in the socket.
   Before that a stop withdraws it. After it, the message stays owed an echo
   whatever became of its turn, and nothing else is sent until the echo comes
   and is halted. Echoes carry no id, so going on without one would give the
   next caller another message's reply: a harness that never echoes ends the
   session instead, as does one that leaves a message half-read past its
-  bound.
+  bound. A trigger's message is bound the same way, by the turn timeout and 30
+  seconds more.
 - A halt is session-wide, so every turn it stops ends as the cancelled one
   does, its tools aborted, a message sent but not echoed included. That
   message is not sent again: the caller may have acted on the cancel, and
@@ -4542,7 +4551,11 @@ harness's halt is session-wide, so stopping a turn also stops the agent's
 timers and background commands, and the guide says so. A second
 `background_turns()` call takes over from the first, rather than failing.
 Replays of captured frames (`tests/fixtures/antigravity/`) hold the cutting,
-and `tests/antigravity_scripted/background.rs` the bugs above. Per D-011:
+and `tests/antigravity_scripted/background.rs` the bugs above. The orders of
+events are too many to list, so a property test
+(`driver/segments/model_tests.rs`) runs the turns against a simulated harness
+through random sessions and checks what callers are promised. Change the
+simulated rules only with a harness observation that shows it. Per D-011:
 
 | Was in | Now in |
 |--------|--------|

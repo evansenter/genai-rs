@@ -546,7 +546,24 @@ A halt and a message sent just before it (0.1.24, 2026-12-25, scripted model,
 trajectory in `STATE_WAITING_FOR_SUBAGENTS`, a `userInput` followed at once by
 a `haltRequest` is echoed after `STATE_RUNNING`, and `STATE_FULLY_IDLE` follows
 with no model call for it. A halt stops the subagents too, and the harness is
-idle within milliseconds.
+idle within milliseconds. A trigger's message in the same place is echoed and
+then answered by the model before the idle (25 of 25 runs).
+
+A subagent's end, and how the model hears of it (0.1.24, 2026-12-25, scripted
+model, about 500 runs). `src/antigravity/driver/segments/model_tests.rs`
+simulates a harness with these rules:
+
+- The model hears by a system step, "Subagent `<id>` has gone idle", which
+  comes before or after the subagent's own `STATE_FULLY_IDLE`. The main
+  trajectory never rested or went idle between the two.
+- With a message sent close to the end, the steps can be the subagent's idle,
+  the message's echo, then the report, with one reply to both (12 of 40 runs).
+- A subagent that has sent the agent a `send_message` gets no such report: the
+  main trajectory goes on, or idle. Two such messages arrived after its idle.
+- A halt that stops a working subagent is followed by its idle and by no
+  report. A report already due when the halt arrives is kept: the next run,
+  whatever starts it, echoes it just before the input that started the run.
+- With a pre-turn hook set, a subagent's start did not reach the hook.
 
 Subagent tools and model errors (0.1.23, 2026-11-07, scripted model):
 

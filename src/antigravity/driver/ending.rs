@@ -102,7 +102,7 @@ impl Driver {
                 | Effect::AbortWork(_)
                 | Effect::Answer { .. }
                 | Effect::SessionOver(_)
-                | Effect::EchoLost => {}
+                | Effect::GiveUp(_) => {}
             }
         }
         for id in waiting {

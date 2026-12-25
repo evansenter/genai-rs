@@ -422,6 +422,11 @@ impl AgentBuilder {
     /// traffic, harness stderr). The `LOUD_WIRE` environment variable
     /// additionally installs the standard stderr printer, exactly like the
     /// Interactions client.
+    ///
+    /// The inspector must not block: it runs on the task that reads the
+    /// harness, and one that holds it up for about five seconds loses the
+    /// session, since the harness closes a connection nobody reads. Hand
+    /// slow work to a channel.
     #[must_use]
     pub fn add_wire_inspector(mut self, inspector: Arc<dyn WireInspector>) -> Self {
         self.inspectors.push(inspector);

@@ -970,7 +970,9 @@ is not: `response.has_pending_tasks()` says there is one, and what it leads
 to is a turn of its own (see [Background turns](#background-turns)). When
 such a wake arrives together with your message, the model answers both in one
 reply. Your turn gets it, and `response.shared_with()` names what it was
-shared with.
+shared with. So it is when a subagent finishes just as another message
+arrives: one reply covers the subagent's result and that message, and both
+turns say that they shared it.
 
 ### Cancelling
 
@@ -1021,13 +1023,16 @@ thread of its own, so one that blocks holds up neither the turn nor your
 runtime's workers. Dropping the runtime (the end of `#[tokio::main]`) does
 wait for a blocking tool body, so bound such a tool yourself.
 
-The next message waits until the harness has settled after a halt, five
-seconds at most. It also waits for the harness to take up a message whose
-turn was stopped, since the two replies could not be told apart otherwise. A
-harness that is not working and leaves such a message for 30 seconds ends the
-session: what is pending fails with `ConnectionClosed`. The key-free tests in `tests/antigravity_scripted/cancel.rs`
-stop a turn each way, with a tool hanging, a pre-tool hook pending or the
-model slow, and check that the next two chats get their own replies.
+A cancelled turn ends when the harness has stopped, or after five seconds if
+it has not. The next message always waits for it to stop, since one that
+reaches a run being halted ends the session. It also waits for the harness to
+take up a message whose turn was stopped, since the two replies could not be
+told apart otherwise. A harness that does not stop within 35 seconds, or is
+not working and leaves such a message for 30, ends the session: what is
+pending fails with `ConnectionClosed`, which says why. The key-free tests in
+`tests/antigravity_scripted/cancel.rs` stop a turn each way, with a tool
+hanging, a pre-tool hook pending or the model slow, and check that the next
+two chats get their own replies.
 
 On the wire, every harness from 0.1.10 through the pinned 0.1.24 answers a
 halt with `STATE_FULLY_IDLE`, the state of a natural end, not

@@ -45,7 +45,7 @@ struct Session {
     withdrawn: Vec<Sender>,
     /// Leaves each input's write pending, with nothing in the socket.
     slow_socket: bool,
-    echo_lost: bool,
+    given_up: Option<&'static str>,
     halts: Vec<TurnId>,
     aborted: Vec<TurnId>,
     /// Each request's turn, and whether it was refused.
@@ -73,7 +73,7 @@ impl Session {
             sent: Vec::new(),
             withdrawn: Vec::new(),
             slow_socket: false,
-            echo_lost: false,
+            given_up: None,
             halts: Vec::new(),
             aborted: Vec::new(),
             asked: Vec::new(),
@@ -110,7 +110,7 @@ impl Session {
                     self.asked.push((turn, refused.is_some()));
                 }
                 Effect::SessionOver(kind) => self.over.push(kind),
-                Effect::EchoLost => self.echo_lost = true,
+                Effect::GiveUp(why) => self.given_up = Some(why),
             }
         }
         // As the driver does, with a socket that takes each message at once.
@@ -135,6 +135,12 @@ impl Session {
 
     fn cancel(&mut self, id: TurnId) {
         self.segments.cancel(id, self.now);
+        self.drain();
+    }
+
+    fn pass(&mut self, time: Duration) {
+        self.now += time;
+        self.segments.tick(self.now);
         self.drain();
     }
 
@@ -326,6 +332,7 @@ fn test_a_wake_sharing_a_reply_leaves_it_to_the_chat() {
         written: true,
         give_up: None,
         pre_turn: None,
+        halted: false,
     });
     session.play_all();
 
@@ -654,7 +661,7 @@ fn test_a_cancel_during_a_tool_stops_it_and_refuses_the_rest() {
 }
 
 #[test]
-fn test_a_halt_the_harness_ignores_is_given_up_on() {
+fn test_a_slow_halt_frees_its_caller_and_holds_the_next_message() {
     let mut session = Session::at_work();
     session.answer(1, "so far");
     session.main("STATE_RUNNING");
@@ -664,12 +671,31 @@ fn test_a_halt_the_harness_ignores_is_given_up_on() {
         session.segments.next_deadline(),
         Some(session.now + SETTLE_TIMEOUT)
     );
-    session.now += SETTLE_TIMEOUT;
-    session.segments.tick(session.now);
-    session.drain();
+    session.pass(SETTLE_TIMEOUT);
     assert!(session.response(1).was_cancelled());
     assert_eq!(session.response(1).text(), "so far");
+    assert_eq!(
+        session.sent,
+        [Sender::Turn(1)],
+        "a message into a halted run ends the session"
+    );
+    session.main("STATE_FULLY_IDLE");
     assert_eq!(session.sent, [Sender::Turn(1), Sender::Turn(2)]);
+    session.pass(GIVE_UP_TIMEOUT);
+    assert_eq!(session.given_up, None);
+}
+
+#[test]
+fn test_a_halt_the_harness_ignores_ends_the_session() {
+    let mut session = Session::at_work();
+    session.cancel(1);
+    session.chat(2);
+    session.pass(SETTLE_TIMEOUT);
+    session.pass(GIVE_UP_TIMEOUT - Duration::from_millis(1));
+    assert_eq!(session.given_up, None);
+    session.pass(Duration::from_millis(1));
+    assert_eq!(session.given_up, Some(HALT_LOST));
+    assert_eq!(session.sent, [Sender::Turn(1)]);
 }
 
 #[test]
@@ -858,6 +884,111 @@ fn test_a_subagents_report_takes_the_reply_from_the_agents_own_turn() {
     assert_eq!(session.response(1).shared_with(), [TurnOrigin::Trigger]);
     assert_eq!(session.response(100).text(), "");
     assert_eq!(session.response(100).shared_with(), [TurnOrigin::User]);
+}
+
+#[test]
+fn test_a_report_on_its_way_keeps_its_turn_open() {
+    // The subagent ends as chat 2's message arrives: the harness echoes the
+    // message first, and one model call answers both.
+    let mut session = Session::at_work();
+    session.sub("sub", "STATE_RUNNING");
+    session.answer(1, "interim");
+    session.main("STATE_WAITING_FOR_SUBAGENTS");
+    session.chat(2);
+    session.main("STATE_RUNNING");
+    session.sub("sub", "STATE_FULLY_IDLE");
+    session.user_echo(2);
+    assert!(session.end(1).is_none(), "the model has not heard");
+    session.wake(3, "system", "Subagent sub has gone idle.");
+    session.answer(4, "both");
+    session.main("STATE_FULLY_IDLE");
+    assert_eq!(session.response(1).shared_with(), [TurnOrigin::User]);
+    assert_eq!(session.response(2).text(), "both");
+    assert_eq!(session.response(2).shared_with(), [TurnOrigin::User]);
+}
+
+#[test]
+fn test_a_report_may_come_before_the_subagents_end() {
+    let mut session = Session::at_work();
+    session.sub("sub", "STATE_RUNNING");
+    session.answer(1, "interim");
+    session.main("STATE_WAITING_FOR_SUBAGENTS");
+    session.main("STATE_RUNNING");
+    session.wake(2, "system", "Subagent sub has gone idle.");
+    session.sub("sub", "STATE_FULLY_IDLE");
+    session.answer(3, "final");
+    session.main("STATE_WAITING_FOR_TASKS");
+    assert_eq!(session.response(1).text(), "final");
+}
+
+#[test]
+fn test_a_subagent_that_wrote_to_the_agent_does_not_report_its_end() {
+    // The harness (0.1.24) goes on past such a subagent's end in silence.
+    let mut session = Session::at_work();
+    session.sub("sub", "STATE_RUNNING");
+    session.answer(1, "interim");
+    session.main("STATE_WAITING_FOR_SUBAGENTS");
+    session.main("STATE_RUNNING");
+    session.wake(2, "sub", "found it");
+    session.answer(3, "final");
+    session.main("STATE_WAITING_FOR_SUBAGENTS");
+    assert!(session.end(1).is_none(), "it may write again");
+    session.sub("sub", "STATE_FULLY_IDLE");
+    session.main("STATE_WAITING_FOR_TASKS");
+    assert_eq!(session.response(1).text(), "final");
+}
+
+#[test]
+fn test_a_subagent_given_more_work_first_reports_to_the_turn_before() {
+    let mut session = Session::at_work();
+    session.sub("sub", "STATE_RUNNING");
+    session.answer(1, "interim");
+    session.main("STATE_WAITING_FOR_SUBAGENTS");
+    session.chat(2);
+    session.main("STATE_RUNNING");
+    session.user_echo(2);
+    session.sub("sub", "STATE_FULLY_IDLE");
+    // Chat 2 delegates to it before the model has heard for chat 1.
+    session.sub("sub", "STATE_RUNNING");
+    session.answer(3, "waiting");
+    session.wake(4, "system", "Subagent sub has gone idle.");
+    session.answer(5, "one");
+    session.main("STATE_WAITING_FOR_SUBAGENTS");
+    assert_eq!(session.response(1).text(), "one");
+    assert!(session.end(2).is_none(), "its own report is to come");
+    session.sub("sub", "STATE_FULLY_IDLE");
+    session.main("STATE_RUNNING");
+    session.wake(6, "system", "Subagent sub has gone idle.");
+    session.answer(7, "two");
+    session.main("STATE_FULLY_IDLE");
+    assert_eq!(session.response(2).text(), "two");
+    assert!(session.response(2).shared_with().is_empty());
+}
+
+#[test]
+fn test_a_reused_subagents_next_message_may_be_for_either_turn() {
+    // It has written for chat 1 and may have again, when chat 2 takes it on.
+    let mut session = Session::at_work();
+    session.sub("sub", "STATE_RUNNING");
+    session.main("STATE_WAITING_FOR_SUBAGENTS");
+    session.main("STATE_RUNNING");
+    session.wake(1, "sub", "a word");
+    session.answer(2, "one");
+    session.main("STATE_WAITING_FOR_SUBAGENTS");
+    session.chat(2);
+    session.main("STATE_RUNNING");
+    session.user_echo(3);
+    session.sub("sub", "STATE_FULLY_IDLE");
+    session.sub("sub", "STATE_RUNNING");
+    session.wake(4, "sub", "another word");
+    session.answer(5, "two");
+    session.sub("sub", "STATE_FULLY_IDLE");
+    session.main("STATE_FULLY_IDLE");
+    assert_eq!(session.response(1).text(), "one");
+    assert_eq!(session.response(2).text(), "two");
+    for id in [1, 2] {
+        assert_eq!(session.response(id).shared_with(), [TurnOrigin::User]);
+    }
 }
 
 #[test]

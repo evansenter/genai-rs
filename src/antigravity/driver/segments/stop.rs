@@ -12,8 +12,8 @@ use std::sync::atomic::Ordering;
 use tokio::time::Instant;
 
 use super::{
-    Abandoned, Awaiting, Dead, ECHO_TIMEOUT, Effect, REFUSED, Run, SETTLE_TIMEOUT, Segments,
-    Sender, TurnId,
+    Awaiting, Dead, ECHO_LOST, Effect, GIVE_UP_TIMEOUT, HALT_LOST, Halted, REFUSED, Run,
+    SETTLE_TIMEOUT, Segments, Sender, TurnId,
 };
 use crate::antigravity::AntigravityError;
 use crate::antigravity::turn_requests::Request;
@@ -102,7 +102,7 @@ impl Segments {
             && awaiting.written
             && self.turns.get(&id).is_none_or(|turn| turn.dead.is_some())
         {
-            awaiting.give_up.get_or_insert(now + ECHO_TIMEOUT);
+            awaiting.give_up.get_or_insert(now + GIVE_UP_TIMEOUT);
         }
     }
 
@@ -150,20 +150,16 @@ impl Segments {
     /// drops it unechoed would leave the turn waiting.
     pub(super) fn halt(&mut self, id: TurnId, now: Instant) {
         if self.run == Run::Idle {
-            self.settle(None, now);
+            self.settle(None);
             return;
         }
-        self.abandoned = Some(Abandoned {
-            turn: id,
-            resumed: false,
-        });
-        if self.halting.is_some() {
+        if self.halted.is_some() {
             return;
         }
         let working: Vec<TurnId> = self
             .open_turns()
-            .filter(|(id, turn)| turn.answer_at.is_none() || self.has_live_subagents(**id))
             .map(|(id, _)| *id)
+            .filter(|id| self.is_unfinished(*id))
             .collect();
         for id in working {
             self.cut_short(id);
@@ -176,7 +172,15 @@ impl Segments {
         {
             self.stop_sent(sent, None, now);
         }
-        self.halting = Some(now + SETTLE_TIMEOUT);
+        if let Some(awaiting) = &mut self.awaiting {
+            awaiting.halted = true;
+        }
+        self.halted = Some(Halted {
+            turn: id,
+            due: now + SETTLE_TIMEOUT,
+            overdue: false,
+        });
+        self.halt_unread = true;
         self.effects.push(Effect::Halt(id));
     }
 
@@ -197,14 +201,45 @@ impl Segments {
         }
     }
 
+    /// The harness has taken up the message on its way, and so has read
+    /// every halt that went out before it.
+    pub(super) fn taken_up(&mut self) {
+        if self.awaiting.as_ref().is_some_and(|sent| !sent.halted) {
+            self.halt_unread = false;
+        }
+    }
+
+    /// Ends the turns of a halted run for their callers, before the run has
+    /// ended. The harness may still be at it, so nothing else goes on.
+    fn halt_overdue(&mut self) {
+        tracing::warn!(
+            "The harness did not come to rest within {SETTLE_TIMEOUT:?} of a halt; holding the \
+             agent's other messages until it does."
+        );
+        let open: Vec<(TurnId, bool)> = self
+            .open_turns()
+            .map(|(id, turn)| (*id, turn.is_stopped()))
+            .collect();
+        self.flush_events();
+        for (id, stopped) in open {
+            if stopped {
+                self.end_with(id, None);
+            } else {
+                self.finish(id, false);
+            }
+        }
+    }
+
     /// Goes on without what the harness should have reported by now.
     pub(in crate::antigravity::driver) fn tick(&mut self, now: Instant) {
-        if self.halting.is_some_and(|until| until <= now) {
-            tracing::warn!(
-                "The harness did not come to rest within {SETTLE_TIMEOUT:?} of a halt; going on."
-            );
-            // `abandoned` stays: the run may still be going.
-            self.settle(None, now);
+        if let Some(halted) = self.halted.as_mut().filter(|halted| halted.due <= now) {
+            if halted.overdue {
+                self.effects.push(Effect::GiveUp(HALT_LOST));
+                return;
+            }
+            halted.overdue = true;
+            halted.due = now + GIVE_UP_TIMEOUT;
+            self.halt_overdue();
         }
         if self.denying.is_some_and(|until| until <= now) {
             self.denying = None;
@@ -214,13 +249,9 @@ impl Segments {
         {
             if self.run == Run::Running {
                 // It joins the run at the next model call.
-                awaiting.give_up = Some(now + ECHO_TIMEOUT);
-            } else if matches!(awaiting.sender, Sender::Trigger(_)) {
-                // Its echo names a trigger, so it is known however late.
-                tracing::warn!("The harness never took up a trigger's message; going on.");
-                self.awaiting = None;
+                awaiting.give_up = Some(now + GIVE_UP_TIMEOUT);
             } else {
-                self.effects.push(Effect::EchoLost);
+                self.effects.push(Effect::GiveUp(ECHO_LOST));
             }
         }
     }

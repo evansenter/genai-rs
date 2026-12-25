@@ -531,11 +531,7 @@ impl Driver {
                 let why = format!("an earlier turn ended the session ({kind}); spawn a new agent");
                 self.end_session(&why, &why, None).await;
             }
-            Effect::EchoLost => {
-                let why = "the harness never took up a message whose turn was stopped, so its \
-                           next reply could be that message's; spawn a new agent";
-                self.end_session(why, why, None).await;
-            }
+            Effect::GiveUp(why) => self.end_session(why, why, None).await,
         }
     }
 

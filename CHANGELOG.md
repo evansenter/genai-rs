@@ -47,8 +47,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `GenaiError::InvalidInput`. See `docs/STREAMING_API.md`.
 - `AntigravityAgent::is_alive()` says whether the session can run another
   turn, `ChatResponse::has_pending_tasks()` whether the agent has timers or
-  background commands running, and `ChatResponse::shared_with()` which wakes
-  a reply also answered.
+  background commands running, and `ChatResponse::shared_with()` which other
+  inputs a reply also answered.
 - `AgentEvent::SubagentState` reports a subagent's state as it changes, and
   the arguments of Antigravity hooks carry the `trajectory_id` of the call.
 - **An Antigravity agent can set timers and cron jobs**: enable

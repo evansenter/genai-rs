@@ -115,7 +115,10 @@ impl ChatResponse {
     /// agent just as a message arrives gets one reply with it. The message's
     /// turn keeps that reply and names the wake here. If the wake had opened
     /// a background turn, that turn ends without the reply and names
-    /// [`TurnOrigin::User`]. Empty when the reply answered this turn alone.
+    /// [`TurnOrigin::User`]. A subagent's result that reaches the model
+    /// together with a later message is shared too: that message's turn gets
+    /// the reply, and the turn that delegated ends with what it had said
+    /// before. Empty when the reply answered this turn alone.
     #[must_use]
     pub fn shared_with(&self) -> &[TurnOrigin] {
         &self.shared_with

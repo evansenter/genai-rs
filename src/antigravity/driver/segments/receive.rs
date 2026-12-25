@@ -7,7 +7,7 @@ use std::sync::atomic::Ordering;
 
 use tokio::time::Instant;
 
-use super::{Dead, Effect, REFUSED, Run, SETTLE_TIMEOUT, Segments, Sender, Subagent, Turn, TurnId};
+use super::{Dead, Effect, Heard, REFUSED, Run, Segments, Sender, Subagent, Turn, TurnId};
 use crate::antigravity::driver::echo::{Echo, echo_of};
 use crate::antigravity::protocol::{
     CallHookRequest, OutputPayload, StepSource, StepState, StepTarget, StepUpdate, TrajectoryState,
@@ -27,7 +27,7 @@ impl Segments {
     pub(in crate::antigravity::driver) fn receive(&mut self, payload: OutputPayload, now: Instant) {
         match payload {
             OutputPayload::StepUpdate(step) => self.step(*step, now),
-            OutputPayload::TrajectoryStateUpdate(update) => self.trajectory(&update, now),
+            OutputPayload::TrajectoryStateUpdate(update) => self.trajectory(&update),
             OutputPayload::ToolCall(call) => {
                 let turn = self.owner(call.trajectory_id.as_deref(), None);
                 self.ask(turn, Request::Tool(call), now);
@@ -104,7 +104,23 @@ impl Segments {
             self.owner(trajectory_id.as_deref(), parent.as_deref())
         };
         self.record(turn, &step, trajectory_id.as_deref(), is_main, now);
+        if is_main && step.source == Some(StepSource::Model) && turn == self.current {
+            self.model_went_on(now);
+        }
         self.answer_wait(turn, step, now);
+    }
+
+    /// Halts a run in which the model goes on with a turn that was stopped,
+    /// unless a message on its way, or another turn, would be stopped too.
+    /// What the run asks of this client is refused either way.
+    fn model_went_on(&mut self, now: Instant) {
+        if let Some(id) = self.current
+            && !self.turns.contains_key(&id)
+            && self.awaiting.is_none()
+            && self.open_turns().next().is_none()
+        {
+            self.halt(id, now);
+        }
     }
 
     /// Records a step in its turn.
@@ -194,9 +210,11 @@ impl Segments {
         if request.pre_turn_args.is_some()
             && is_main
             && let Some(id) = self.awaited()
-            && let Some(awaiting) = &mut self.awaiting
         {
-            if self.turns.get(&id).is_some_and(|turn| turn.dead.is_none()) {
+            self.taken_up();
+            if self.turns.get(&id).is_some_and(|turn| turn.dead.is_none())
+                && let Some(awaiting) = &mut self.awaiting
+            {
                 awaiting.pre_turn = Some(request.clone());
             }
             self.ask(Some(id), Request::Hook(request), now);
@@ -210,7 +228,7 @@ impl Segments {
     /// request: not for a turn that was cancelled, dropped or timed out, or
     /// cut short by such a one's halt, nor for anything while a halt is out.
     fn ask(&mut self, turn: Option<TurnId>, request: Request, now: Instant) {
-        let refused = self.halting.is_some() || turn.is_some_and(|id| self.stopped.contains(&id));
+        let refused = self.halted.is_some() || turn.is_some_and(|id| self.stopped.contains(&id));
         // The rest of a refused message is known at once: no echo follows.
         let denied = refused
             && matches!(&request, Request::Hook(hook) if hook.pre_turn_args.is_some())
@@ -236,10 +254,11 @@ impl Segments {
         match echo {
             Echo::User => {
                 if let Some(id) = self.awaited() {
+                    self.taken_up();
                     self.awaiting = None;
                     self.make_room(true, &TurnOrigin::User, Some(id), false);
                     self.open(id, index, now);
-                } else if self.current.is_none() {
+                } else if self.current().is_none() {
                     // Nothing this client sent: another writer's.
                     self.wake(
                         TurnOrigin::Unknown {
@@ -264,6 +283,7 @@ impl Segments {
                         .as_ref()
                         .is_some_and(|a| matches!(a.sender, Sender::Trigger(_)))
                 {
+                    self.taken_up();
                     self.awaiting = None;
                 }
                 self.wake(origin, index, now);
@@ -292,10 +312,8 @@ impl Segments {
         if self.turns.get(&id).is_some_and(|turn| turn.dead.is_some()) {
             // Cancelled between its sending and its echo.
             self.halt(id, now);
-        } else if self.halting.is_some() {
+        } else if self.halted.is_some() {
             self.cut_short(id);
-        } else if let Some(old) = &mut self.abandoned {
-            old.resumed = true;
         }
     }
 
@@ -317,7 +335,7 @@ impl Segments {
         let Some(id) = self.current else {
             return true;
         };
-        let delegating = self.has_live_subagents(id);
+        let delegating = self.is_delegating(id);
         let new_is_dead = new
             .and_then(|new| self.turns.get(&new))
             .is_some_and(|new| new.dead.is_some());
@@ -332,7 +350,7 @@ impl Segments {
             self.current = None;
         } else if turn.answer_at.is_some() {
             self.finish(id, task_ended);
-        } else if new_is_dead || (from_user && delegating) {
+        } else if new_is_dead {
             // A message whose turn is over gets no reply to share: its halt
             // cuts this turn short.
             self.current = None;
@@ -342,7 +360,11 @@ impl Segments {
             if let Some(new) = new.and_then(|new| self.turns.get_mut(&new)) {
                 new.shared_with.push(replaced);
             }
-            self.finish(id, false);
+            if delegating {
+                self.current = None;
+            } else {
+                self.finish(id, false);
+            }
         } else {
             turn.shared_with.push(origin.clone());
             return false;
@@ -353,25 +375,26 @@ impl Segments {
     /// The model hears of a subagent: that it went idle, or a message it
     /// sent. The reply belongs to the turn that delegated.
     fn subagent_reported(&mut self, sender: String, text: &str, index: u32, now: Instant) {
-        let delegated = self
-            .subagents
-            .get(&sender)
-            .or_else(|| {
-                self.subagents
-                    .iter()
-                    .find(|(id, _)| text.contains(id.as_str()))
-                    .map(|(_, subagent)| subagent)
-            })
-            .and_then(|subagent| subagent.owner);
+        let delegated = self.heard_from(&sender, text);
         let owner = delegated
             .filter(|id| self.turns.contains_key(id))
             .or(self.current);
-        let Some(owner) = owner else {
-            if let Some(stopped) = delegated.filter(|id| self.stopped.contains(id)) {
-                // The model goes on with a turn that was stopped.
-                self.halt(stopped, now);
-                return;
+        if let Some(stopped) =
+            delegated.filter(|id| self.stopped.contains(id) && !self.turns.contains_key(id))
+        {
+            // The harness keeps a report through a halt, and the next run
+            // hears it just before what started it (0.1.24). A turn at work
+            // keeps its reply. Otherwise the run is the stopped turn's until
+            // another input's echo.
+            let at_work = self.current.and_then(|id| self.turns.get(&id));
+            if at_work.is_none_or(|turn| turn.answer_at.is_some() || turn.is_stopped()) {
+                self.make_room(false, &TurnOrigin::User, None, false);
+                self.current = Some(stopped);
+                self.cuts.push((index, stopped));
             }
+            return;
+        }
+        let Some(owner) = owner else {
             self.wake(TurnOrigin::Unknown { sender }, index, now);
             return;
         };
@@ -404,7 +427,7 @@ impl Segments {
                 if let Some(origin) = origin {
                     self.share(current, origin);
                 }
-                if !self.has_live_subagents(owner) {
+                if !self.is_delegating(owner) {
                     self.finish(owner, false);
                 }
                 return;
@@ -418,6 +441,29 @@ impl Segments {
         self.cuts.push((index, owner));
     }
 
+    /// The turn that delegated to the subagent the model hears of.
+    fn heard_from(&mut self, sender: &str, text: &str) -> Option<TurnId> {
+        let wrote = self.subagents.contains_key(sender);
+        let id = if wrote {
+            sender.to_string()
+        } else {
+            // Its answer follows its id, and may name another.
+            let named = self.subagents.keys();
+            let named = named.filter_map(|id| Some((text.find(id.as_str())?, id)));
+            named.min()?.1.clone()
+        };
+        if let Some(earlier) = self.unheard.iter().position(|(of, _)| *of == id) {
+            return Some(self.unheard.remove(earlier).1);
+        }
+        let subagent = self.subagents.get_mut(&id)?;
+        subagent.heard = if wrote && !subagent.has_ended() {
+            Heard::Message
+        } else {
+            Heard::All
+        };
+        subagent.owner
+    }
+
     fn share(&mut self, id: TurnId, origin: TurnOrigin) {
         if let Some(turn) = self.turns.get_mut(&id) {
             turn.shared_with.push(origin);
@@ -428,12 +474,12 @@ impl Segments {
     // Trajectory states
     // ---------------------------------------------------------------------
 
-    fn trajectory(&mut self, update: &TrajectoryStateUpdate, now: Instant) {
+    fn trajectory(&mut self, update: &TrajectoryStateUpdate) {
         let id = non_blank(update.trajectory_id.as_deref());
         let parent = non_blank(update.parent_trajectory_id.as_deref());
         self.observe(id, parent);
         if parent.is_none() && (id.is_none() || id == self.main.as_deref()) {
-            self.main_state(update, now);
+            self.main_state(update);
         } else if let Some(id) = id
             && (parent.is_some() || self.subagents.contains_key(id))
         {
@@ -449,19 +495,36 @@ impl Segments {
         let subagent = self
             .subagents
             .entry(id.to_string())
-            .or_insert_with(|| Subagent {
-                owner: working_for,
-                state: None,
-            });
+            .or_insert_with(|| Subagent::new(working_for));
         if subagent.state.as_ref() == Some(&state) {
             return;
         }
-        if !subagent.is_live() && state == TrajectoryState::Running {
+        let mut unclear = None;
+        if subagent.has_ended() && state == TrajectoryState::Running {
             // Delegated to again, by whichever turn is at work now.
+            if let Some(owner) = subagent.owner.filter(|id| !self.stopped.contains(id)) {
+                match subagent.heard {
+                    Heard::Nothing => self.unheard.push((id.to_string(), owner)),
+                    Heard::Message => unclear = working_for.map(|new| (owner, new)),
+                    Heard::All => {}
+                }
+            }
             subagent.owner = working_for.or(subagent.owner);
+            subagent.heard = Heard::Nothing;
+        } else if state == TrajectoryState::Cancelled {
+            subagent.heard = Heard::All;
         }
         subagent.state = Some(state.clone());
         let owner = subagent.owner;
+        if let Some((before, now)) = unclear.filter(|(before, now)| before != now) {
+            // Whether another message of its last work is still to come, and
+            // so whose its next one is, nothing says. It may be for both.
+            let origin = |id| self.turns.get(&id).map(|turn| turn.origin.clone());
+            if let (Some(earlier), Some(later)) = (origin(before), origin(now)) {
+                self.share(before, later);
+                self.share(now, earlier);
+            }
+        }
         if let Some(turn) = owner.and_then(|id| self.turns.get_mut(&id)) {
             turn.state.events.push(AgentEvent::SubagentState {
                 id: id.to_string(),
@@ -472,7 +535,7 @@ impl Segments {
         }
     }
 
-    fn main_state(&mut self, update: &TrajectoryStateUpdate, now: Instant) {
+    fn main_state(&mut self, update: &TrajectoryStateUpdate) {
         let error = non_blank(update.error.as_deref());
         if error.is_some() && error == self.denial.as_deref() {
             // A refused message's, not the turn's at work.
@@ -491,7 +554,7 @@ impl Segments {
             Some(TrajectoryState::WaitingForTasks) => self.rest(true),
             Some(TrajectoryState::WaitingForSubagents) => self.rest(false),
             Some(TrajectoryState::Idle | TrajectoryState::Cancelled) => {
-                self.main_ended(update, now);
+                self.main_ended(update);
             }
             Some(TrajectoryState::Unspecified | TrajectoryState::Unknown { .. }) | None => {}
         }
@@ -501,9 +564,12 @@ impl Segments {
     /// is over, unless a subagent it started still works for it.
     fn rest(&mut self, for_tasks: bool) {
         self.run = Run::Waiting;
+        if for_tasks {
+            self.all_heard();
+        }
         let open: Vec<TurnId> = self.open_turns().map(|(id, _)| *id).collect();
         for id in open {
-            let delegating = self.has_live_subagents(id);
+            let delegating = self.is_delegating(id);
             // Waiting for subagents with none known means this client lost
             // track of whose they are: end nothing on that.
             let attributed = for_tasks
@@ -528,8 +594,21 @@ impl Segments {
         }
     }
 
+    /// No subagent is at work, and the run does not go on for a report: one
+    /// that went idle and was not reported will not be. A subagent that has
+    /// sent the agent a message ends so (harness 0.1.24). Only a stopped
+    /// turn's report can still come, in a later run, and no turn waits for it.
+    fn all_heard(&mut self) {
+        self.unheard.clear();
+        for subagent in self.subagents.values_mut() {
+            if subagent.has_ended() {
+                subagent.heard = Heard::All;
+            }
+        }
+    }
+
     /// The run ended: idle, or cancelled by the harness.
-    fn main_ended(&mut self, update: &TrajectoryStateUpdate, now: Instant) {
+    fn main_ended(&mut self, update: &TrajectoryStateUpdate) {
         let error = non_blank(update.error.as_deref()).map(str::to_owned);
         self.denying = None;
         if error.is_some() && error == self.denial {
@@ -538,38 +617,36 @@ impl Segments {
             if update.state == Some(TrajectoryState::Idle) {
                 self.denial = None;
             }
-            let delegating = self.turns.keys().any(|id| self.has_live_subagents(*id));
-            if delegating || self.halting.is_some() {
+            let delegating = self.turns.keys().any(|id| self.is_delegating(*id));
+            if delegating || self.halted.is_some() {
                 // An earlier turn still waits for these, or the halt's own
                 // end is still to come.
                 self.run = Run::Waiting;
             } else {
-                self.abandoned = None;
-                self.settle(None, now);
+                self.settle(None);
             }
             return;
         }
-        self.abandoned = None;
         // A message sent and not echoed is not this run's: the run may have
         // ended just before the message arrived. An error is, when nothing
         // else is open to carry it.
         let id = self
-            .current
-            .or_else(|| error.as_ref().and_then(|_| self.awaited()));
+            .current()
+            .filter(|id| error.is_some() || Some(*id) == self.current);
         let turn = id.and_then(|id| self.turns.get(&id));
         let error = error.or_else(|| turn.and_then(|turn| turn.state.trajectory_error.clone()));
         if update.state == Some(TrajectoryState::Cancelled) {
             // A halt of this client's reads as idle on every harness so
             // far; one that reads as cancelled is still the halt.
             let failure = self
-                .halting
+                .halted
                 .is_none()
                 .then(|| error.unwrap_or_else(|| "no reason given".to_string()));
-            self.settle(failure, now);
+            self.settle(failure);
             return;
         }
         let Some(error) = error else {
-            self.settle(None, now);
+            self.settle(None);
             return;
         };
         // An error ending the run after the model backend failed a call (a
@@ -586,18 +663,15 @@ impl Segments {
 
     /// Ends every open turn, as the run is over: with what each has, or as
     /// cancelled by the harness for the reason given.
-    pub(super) fn settle(&mut self, cancelled: Option<String>, now: Instant) {
+    pub(super) fn settle(&mut self, cancelled: Option<String>) {
         self.run = Run::Idle;
-        if self.halting.take().is_some()
-            && let Some(awaiting) = &mut self.awaiting
-            && matches!(awaiting.sender, Sender::Trigger(_))
-        {
-            // The halt may have swallowed it.
-            let soon = now + SETTLE_TIMEOUT;
-            awaiting.give_up = Some(awaiting.give_up.map_or(soon, |until| until.min(soon)));
-        }
+        self.halted = None;
         let open: Vec<TurnId> = self.open_turns().map(|(id, _)| *id).collect();
         for id in open {
+            if self.halt_unread && self.is_unfinished(id) {
+                // A halt stopped it that went out before it began.
+                self.cut_short(id);
+            }
             if let Some(reason) = &cancelled
                 && let Some(turn) = self.turns.get_mut(&id)
                 && turn.dead.is_none()
@@ -611,19 +685,21 @@ impl Segments {
             }
             self.finish(id, false);
         }
+        self.current = None;
+        self.all_heard();
         // Every turn the earlier steps belong to is closed.
         let last = self.cuts.pop();
         self.cuts.clear();
         self.cuts.extend(last);
         let stopped = &self.stopped;
         self.subagents.retain(|_, subagent| {
-            subagent.is_live() || subagent.owner.is_some_and(|id| stopped.contains(&id))
+            !subagent.has_ended() || subagent.owner.is_some_and(|id| stopped.contains(&id))
         });
     }
 
     /// Closes a turn. Its reader gets the response, unless it has had the
     /// outcome already.
-    fn finish(&mut self, id: TurnId, pending_tasks: bool) {
+    pub(super) fn finish(&mut self, id: TurnId, pending_tasks: bool) {
         self.flush_events();
         if self.current == Some(id) {
             self.current = None;
