@@ -19,6 +19,7 @@ use super::{
 };
 use crate::wire::WireInspector;
 use crate::{CallableFunction, ToolService};
+use futures_util::future::BoxFuture;
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -554,7 +555,14 @@ impl AgentBuilder {
     }
 
     /// Starts the harness and opens the conversation.
-    pub(super) async fn open(&mut self) -> Result<Opening, AntigravityError> {
+    ///
+    /// Boxed so that it is compiled here: an `async fn` is compiled again in
+    /// each crate that awaits it, and this one reaches most of the client.
+    pub(super) fn open(&mut self) -> BoxFuture<'_, Result<Opening, AntigravityError>> {
+        Box::pin(self.open_session())
+    }
+
+    async fn open_session(&mut self) -> Result<Opening, AntigravityError> {
         let dispatcher = ToolDispatcher::new(&self.tools, &self.tool_services);
         self.validate(&dispatcher)?;
         self.warn_hooks_not_consulted();
