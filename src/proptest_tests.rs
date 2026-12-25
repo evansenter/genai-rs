@@ -38,7 +38,7 @@ use super::streaming::{AutoFunctionResult, AutoFunctionStreamChunk, FunctionExec
 use super::tools::{
     AllowedTools, ExaAiSearchConfig, FunctionCallingMode, FunctionParameters, HybridSearchConfig,
     ParallelAiSearchConfig, RagFilter, RagRanking, RagResource, RagRetrievalConfig, RagStoreConfig,
-    RetrievalType, SearchType, Tool, ToolChoice, VertexAiSearchConfig,
+    RetrievalType, SearchType, Tool, ToolChoice, ToolSearchExecution, VertexAiSearchConfig,
 };
 use super::triggers::{TriggerExecutionStatus, TriggerStatus};
 use super::webhooks::{RevocationBehavior, WebhookConfig, WebhookEvent, WebhookState};

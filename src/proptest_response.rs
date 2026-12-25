@@ -617,6 +617,7 @@ fn recorded_seed_cancelled_agent_response_roundtrips() {
                     ("gfb__Wh".to_string(), "$Ⱥ\u{1b}?.�.\u{3}".to_string()),
                     ("KvCs1WI__t_K_F_lEh3".to_string(), random(3)),
                 ])),
+                defer_loading: None,
                 extra: Default::default(),
             },
             Tool::Unknown {
@@ -692,6 +693,7 @@ fn recorded_seed_requires_action_completed_chunk_roundtrips() {
                     ("e_".to_string(), random(6)),
                     ("CX_I_8Jb__c_4___V3NBiPxSC_6L".to_string(), random(7)),
                 ])),
+                defer_loading: None,
                 extra: Default::default(),
             },
             Tool::Unknown {

@@ -150,6 +150,7 @@ pub struct McpServerConfig {
     url: String,
     allowed_tools: Option<Vec<AllowedTools>>,
     headers: Option<HashMap<String, String>>,
+    defer_loading: Option<bool>,
 }
 
 // Header values are secrets, such as an `Authorization` token (D-067).
@@ -160,12 +161,14 @@ impl std::fmt::Debug for McpServerConfig {
             url,
             allowed_tools,
             headers,
+            defer_loading,
         } = self;
         f.debug_struct("McpServerConfig")
             .field("name", name)
             .field("url", url)
             .field("allowed_tools", allowed_tools)
             .field("headers", &headers.as_ref().map(redact::values))
+            .field("defer_loading", defer_loading)
             .finish()
     }
 }
@@ -179,6 +182,7 @@ impl McpServerConfig {
             url: url.into(),
             allowed_tools: None,
             headers: None,
+            defer_loading: None,
         }
     }
 
@@ -199,6 +203,15 @@ impl McpServerConfig {
         self
     }
 
+    /// Leaves the server's tools out of the prompt until tool search picks
+    /// them ([`with_tool_search`](crate::InteractionBuilder::with_tool_search),
+    /// without which the API refuses it).
+    #[must_use]
+    pub fn with_defer_loading(mut self, defer: bool) -> Self {
+        self.defer_loading = Some(defer);
+        self
+    }
+
     /// Sets authentication/configuration headers.
     #[must_use]
     pub fn with_headers(mut self, headers: HashMap<String, String>) -> Self {
@@ -214,6 +227,7 @@ impl From<McpServerConfig> for Tool {
             url: config.url,
             allowed_tools: config.allowed_tools,
             headers: config.headers,
+            defer_loading: config.defer_loading,
             extra: serde_json::Map::new(),
         }
     }

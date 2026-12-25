@@ -279,7 +279,7 @@ pub use tools::{
     FunctionDeclaration, FunctionDeclarationBuilder, FunctionParameters, GoogleMapsConfig,
     GoogleSearchConfig, HybridSearchConfig, McpServerConfig, ParallelAiSearchConfig, RagFilter,
     RagRanking, RagResource, RagRetrievalConfig, RagStoreConfig, RankService, RetrievalConfig,
-    RetrievalType, SearchType, Tool, ToolChoice, VertexAiSearchConfig,
+    RetrievalType, SearchType, Tool, ToolChoice, ToolSearchExecution, VertexAiSearchConfig,
 };
 
 // Wire streaming types (from API)

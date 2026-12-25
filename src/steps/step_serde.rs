@@ -2,7 +2,7 @@
 //!
 //! Every known variant writes its modeled fields and then its `extra` map,
 //! and reads with [`WireFields`], which leaves exactly the unread keys for
-//! `extra` (#491). The five call steps that flatten a nested `arguments`
+//! `extra` (#491). The six call steps that flatten a nested `arguments`
 //! object treat its unread keys the same way, in `arguments_extra`.
 
 use serde::{Deserialize, Serialize};
@@ -24,6 +24,14 @@ pub(super) fn queries_arguments(queries: &[String], extra: &Map<String, Value>) 
 /// `{"urls": [...]}` plus the extras.
 pub(super) fn urls_arguments(urls: &[String], extra: &Map<String, Value>) -> Value {
     Value::Object(merged_arguments([("urls", Some(Value::from(urls)))], extra))
+}
+
+/// `{"function_names": [...]}` plus the extras.
+pub(super) fn function_names_arguments(names: &[String], extra: &Map<String, Value>) -> Value {
+    Value::Object(merged_arguments(
+        [("function_names", Some(Value::from(names)))],
+        extra,
+    ))
 }
 
 /// `{"language": ..., "code": ...}` plus the extras. A `None` modeled value
@@ -316,6 +324,32 @@ impl Serialize for Step {
                 map.opt("signature", signature.as_ref())?;
                 extra
             }
+            Self::ToolSearchCall {
+                id,
+                function_names,
+                signature,
+                arguments_extra,
+                extra,
+            } => {
+                map.field("id", id)?;
+                map.field(
+                    "arguments",
+                    &function_names_arguments(function_names, arguments_extra),
+                )?;
+                map.opt("signature", signature.as_ref())?;
+                extra
+            }
+            Self::ToolSearchResult {
+                call_id,
+                result,
+                signature,
+                extra,
+            } => {
+                map.field("call_id", call_id)?;
+                map.field("result", result)?;
+                map.opt("signature", signature.as_ref())?;
+                extra
+            }
             Self::Unknown { data, .. } => {
                 return map.end(&unknown_fields(data));
             }
@@ -502,6 +536,24 @@ fn read_known(object: &Map<String, Value>) -> Result<Step, Fallback> {
         "retrieval_result" => Step::RetrievalResult {
             call_id: f.required("call_id")?,
             is_error: f.optional("is_error")?,
+            signature: f.optional("signature")?,
+            extra: f.extra(),
+        },
+        "tool_search_call" => {
+            let id = f.required("id")?;
+            let (function_names, arguments_extra) =
+                read_arguments(&mut f, |a| a.or_default("function_names"))?;
+            Step::ToolSearchCall {
+                id,
+                function_names,
+                signature: f.optional("signature")?,
+                arguments_extra,
+                extra: f.extra(),
+            }
+        }
+        "tool_search_result" => Step::ToolSearchResult {
+            call_id: f.required("call_id")?,
+            result: f.or_default("result")?,
             signature: f.optional("signature")?,
             extra: f.extra(),
         },

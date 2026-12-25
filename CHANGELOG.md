@@ -5,6 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Tool search**: mark functions `with_defer_loading(true)` and add
+  `with_tool_search()`, and the model searches them server-side and loads
+  only the declarations it needs, so a large tool set does not fill every
+  prompt. The search arrives as `Step::ToolSearchCall` and
+  `Step::ToolSearchResult`. See `docs/FUNCTION_CALLING.md` and the
+  `tool_search` example.
+
+### Changed
+
+- **Breaking: `Tool::Function` and `Tool::McpServer` have new fields**
+  (`defer_loading`, and `short_description` on a function). Migration: build
+  them with `FunctionDeclaration::builder()` and `McpServerConfig::new()`, or
+  set the new fields to `None`; end a pattern that lists every field with
+  `..`.
+
 ## [0.17.0] - 2026-12-24
 
 Tracks the Interactions API as of `google-genai` 3.12.0 (swept 2026-12-24;

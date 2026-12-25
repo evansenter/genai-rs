@@ -8,7 +8,8 @@ use crate::wire_fields::{Fallback, ModeledMap, WireFields};
 
 use super::StepDelta;
 use super::step_serde::{
-    code_arguments, payload, queries_arguments, read_arguments, unknown_fields, urls_arguments,
+    code_arguments, function_names_arguments, payload, queries_arguments, read_arguments,
+    unknown_fields, urls_arguments,
 };
 
 impl StepDelta {
@@ -41,6 +42,8 @@ impl StepDelta {
             Self::ProcessingResult { .. } => "processing_result",
             Self::RetrievalCall { .. } => "retrieval_call",
             Self::RetrievalResult { .. } => "retrieval_result",
+            Self::ToolSearchCall { .. } => "tool_search_call",
+            Self::ToolSearchResult { .. } => "tool_search_result",
             Self::Unknown { delta_type, .. } => delta_type,
         }
     }
@@ -238,6 +241,28 @@ impl Serialize for StepDelta {
                 extra,
             } => {
                 map.field_unless(result.is_empty(), "result", result)?;
+                map.opt("signature", signature.as_ref())?;
+                extra
+            }
+            Self::ToolSearchCall {
+                function_names,
+                signature,
+                arguments_extra,
+                extra,
+            } => {
+                map.field(
+                    "arguments",
+                    &function_names_arguments(function_names, arguments_extra),
+                )?;
+                map.opt("signature", signature.as_ref())?;
+                extra
+            }
+            Self::ToolSearchResult {
+                result,
+                signature,
+                extra,
+            } => {
+                map.field("result", result)?;
                 map.opt("signature", signature.as_ref())?;
                 extra
             }
@@ -446,6 +471,21 @@ fn read_known(object: &Map<String, Value>) -> Result<StepDelta, Fallback> {
         }
         "retrieval_result" => StepDelta::RetrievalResult {
             is_error: f.optional("is_error")?,
+            signature: f.optional("signature")?,
+            extra: f.extra(),
+        },
+        "tool_search_call" => {
+            let (function_names, arguments_extra) =
+                read_arguments(&mut f, |a| a.or_default("function_names"))?;
+            StepDelta::ToolSearchCall {
+                function_names,
+                signature: f.optional("signature")?,
+                arguments_extra,
+                extra: f.extra(),
+            }
+        }
+        "tool_search_result" => StepDelta::ToolSearchResult {
+            result: f.or_default("result")?,
             signature: f.optional("signature")?,
             extra: f.extra(),
         },

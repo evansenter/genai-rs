@@ -33,10 +33,6 @@ pub(super) const GAPS: &[Allowed] = &[
     ("DocumentContent.resolution", GAP_FIELD),
     ("interactions.Environment.custom_config", GAP_FIELD),
     ("interactions.Environment.mode", GAP_FIELD),
-    ("interactions.Function.defer_loading", GAP_FIELD),
-    ("Function.defer_loading", GAP_FIELD),
-    ("interactions.Function.short_description", GAP_FIELD),
-    ("Function.short_description", GAP_FIELD),
     (
         "interactions.GenerationConfig.stream_function_call_arguments",
         GAP_FIELD,
@@ -49,7 +45,6 @@ pub(super) const GAPS: &[Allowed] = &[
     ("interactions.ImageResponseFormat.background", GAP_FIELD),
     ("ImageResponseFormat.background", GAP_FIELD),
     ("interactions.ImageResponseFormat.gcs_uri", GAP_FIELD),
-    ("interactions.MCPServer.defer_loading", GAP_FIELD),
     ("interactions.SpeakerConfig.text_normalization", GAP_FIELD),
     (
         "interactions.StaticMediaProcessing.content_layers",
@@ -68,18 +63,6 @@ pub(super) const GAPS: &[Allowed] = &[
     ("ImageResponseFormat.image_size=8K", GAP_VALUE),
     ("interactions.SystemInputStep.type=system_input", GAP_VALUE),
     ("SystemInputStep.type=system_input", GAP_VALUE),
-    (
-        "interactions.ToolSearchCallStep.type=tool_search_call",
-        GAP_VALUE,
-    ),
-    ("ToolSearchCallStep.type=tool_search_call", GAP_VALUE),
-    (
-        "interactions.ToolSearchResultStep.type=tool_search_result",
-        GAP_VALUE,
-    ),
-    ("ToolSearchResultStep.type=tool_search_result", GAP_VALUE),
-    ("interactions.ToolSearch.type=tool_search", GAP_VALUE),
-    ("ToolSearch.type=tool_search", GAP_VALUE),
     ("interactions.Function.type=function", GAP_VALUE),
     (
         "interactions.ImageAnnotationDelta.type=image_annotation_delta",
@@ -93,16 +76,6 @@ pub(super) const GAPS: &[Allowed] = &[
         "interactions.InteractionSseEventInteraction.status=idle",
         GAP_VALUE,
     ),
-    (
-        "interactions.ToolSearchCallDelta.type=tool_search_call",
-        GAP_VALUE,
-    ),
-    ("ToolSearchCallDelta.type=tool_search_call", GAP_VALUE),
-    (
-        "interactions.ToolSearchResultDelta.type=tool_search_result",
-        GAP_VALUE,
-    ),
-    ("ToolSearchResultDelta.type=tool_search_result", GAP_VALUE),
     ("CreateAgentInteractionParams.response_format", GAP_FIELD),
     ("CreateAgentInteractionParams.response_format=8K", GAP_VALUE),
     ("EnvironmentConfig.custom_config", GAP_FIELD),
@@ -111,7 +84,6 @@ pub(super) const GAPS: &[Allowed] = &[
     ("Interaction.response_format", GAP_FIELD),
     ("Interaction.response_format=8K", GAP_VALUE),
     ("McpServer.credential", GAP_FIELD),
-    ("McpServer.defer_loading", GAP_FIELD),
     ("UrlCitation.image_url", GAP_FIELD),
     ("interactions.GenerationConfig.audio_config", LIVE_FIELD),
     (

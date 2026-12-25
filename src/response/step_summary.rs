@@ -102,6 +102,10 @@ pub struct StepSummary {
     pub retrieval_call_count: usize,
     /// Number of `retrieval_result` steps
     pub retrieval_result_count: usize,
+    /// Number of `tool_search_call` steps
+    pub tool_search_call_count: usize,
+    /// Number of `tool_search_result` steps
+    pub tool_search_result_count: usize,
     /// Number of unknown steps/content blocks
     pub unknown_count: usize,
     /// List of unique unknown type names encountered (sorted alphabetically)
@@ -112,7 +116,7 @@ impl fmt::Display for StepSummary {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut parts = Vec::new();
 
-        let fields: [(&str, usize); 27] = [
+        let fields: [(&str, usize); 29] = [
             ("user_input", self.user_input_count),
             ("model_output", self.model_output_count),
             ("text", self.text_count),
@@ -140,6 +144,8 @@ impl fmt::Display for StepSummary {
             ("processing_result", self.processing_result_count),
             ("retrieval_call", self.retrieval_call_count),
             ("retrieval_result", self.retrieval_result_count),
+            ("tool_search_call", self.tool_search_call_count),
+            ("tool_search_result", self.tool_search_result_count),
         ];
 
         for (name, count) in fields {
@@ -230,6 +236,8 @@ impl InteractionResponse {
                 Step::ProcessingResult { .. } => summary.processing_result_count += 1,
                 Step::RetrievalCall { .. } => summary.retrieval_call_count += 1,
                 Step::RetrievalResult { .. } => summary.retrieval_result_count += 1,
+                Step::ToolSearchCall { .. } => summary.tool_search_call_count += 1,
+                Step::ToolSearchResult { .. } => summary.tool_search_result_count += 1,
                 Step::Unknown { step_type, .. } => {
                     summary.unknown_count += 1;
                     unknown_types_set.insert(step_type.clone());

@@ -5,7 +5,7 @@ use super::content::{
     arb_annotation, arb_code_execution_language, arb_content, arb_google_maps_result_item,
     arb_google_search_result_item, arb_resolution, arb_url_context_result_item,
 };
-use super::tools::{arb_retrieval_type, arb_search_type};
+use super::tools::{arb_function_tool, arb_retrieval_type, arb_search_type};
 use super::*;
 
 // =============================================================================
@@ -305,6 +305,30 @@ pub(super) fn arb_known_step() -> impl Strategy<Value = Step> {
                 extra: Default::default(),
             }
         }),
+        // tool_search_call (wire: nested arguments {function_names}) / tool_search_result
+        (
+            arb_identifier(),
+            prop::collection::vec(arb_identifier(), 0..3),
+            proptest::option::of(arb_text()),
+        )
+            .prop_map(|(id, function_names, signature)| Step::ToolSearchCall {
+                id,
+                function_names,
+                signature,
+                arguments_extra: Default::default(),
+                extra: Default::default(),
+            }),
+        (
+            arb_identifier(),
+            prop::collection::vec(arb_function_tool(), 0..3),
+            proptest::option::of(arb_text()),
+        )
+            .prop_map(|(call_id, result, signature)| Step::ToolSearchResult {
+                call_id,
+                result,
+                signature,
+                extra: Default::default(),
+            }),
         // retrieval_call (wire: nested arguments {queries}) / retrieval_result
         (
             arb_identifier(),
@@ -615,6 +639,26 @@ pub(super) fn arb_step_delta() -> impl Strategy<Value = StepDelta> {
             signature,
             extra: Default::default()
         }),
+        // tool_search_call (wire: nested arguments {function_names}) / tool_search_result
+        (
+            prop::collection::vec(arb_identifier(), 0..3),
+            proptest::option::of(arb_text()),
+        )
+            .prop_map(|(function_names, signature)| StepDelta::ToolSearchCall {
+                function_names,
+                signature,
+                arguments_extra: Default::default(),
+                extra: Default::default(),
+            }),
+        (
+            prop::collection::vec(arb_function_tool(), 0..3),
+            proptest::option::of(arb_text()),
+        )
+            .prop_map(|(result, signature)| StepDelta::ToolSearchResult {
+                result,
+                signature,
+                extra: Default::default(),
+            }),
         // retrieval_call / retrieval_result
         (
             prop::collection::vec(arb_text(), 0..3),

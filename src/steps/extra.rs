@@ -31,7 +31,9 @@ macro_rules! known_variants {
             | Step::ProcessingCall { $field, .. }
             | Step::ProcessingResult { $field, .. }
             | Step::RetrievalCall { $field, .. }
-            | Step::RetrievalResult { $field, .. } => $body,
+            | Step::RetrievalResult { $field, .. }
+            | Step::ToolSearchCall { $field, .. }
+            | Step::ToolSearchResult { $field, .. } => $body,
             Step::Unknown { .. } => $default,
         }
     };
@@ -62,13 +64,15 @@ macro_rules! known_variants {
             | StepDelta::ProcessingCall { $field, .. }
             | StepDelta::ProcessingResult { $field, .. }
             | StepDelta::RetrievalCall { $field, .. }
-            | StepDelta::RetrievalResult { $field, .. } => $body,
+            | StepDelta::RetrievalResult { $field, .. }
+            | StepDelta::ToolSearchCall { $field, .. }
+            | StepDelta::ToolSearchResult { $field, .. } => $body,
             StepDelta::Unknown { .. } => $default,
         }
     };
 }
 
-/// Matches the five call variants of `$enum` that flatten a nested
+/// Matches the six call variants of `$enum` that flatten a nested
 /// `arguments` object, binding `arguments_extra`, else `$default`.
 macro_rules! reshaped_calls {
     ($enum:ident, $value:expr, $field:ident => $body:expr, else $default:expr) => {
@@ -77,7 +81,8 @@ macro_rules! reshaped_calls {
             | $enum::UrlContextCall { $field, .. }
             | $enum::GoogleSearchCall { $field, .. }
             | $enum::GoogleMapsCall { $field, .. }
-            | $enum::RetrievalCall { $field, .. } => $body,
+            | $enum::RetrievalCall { $field, .. }
+            | $enum::ToolSearchCall { $field, .. } => $body,
             _ => $default,
         }
     };
@@ -120,10 +125,10 @@ impl Step {
     }
 
     /// The keys of the wire `arguments` object that the crate does not
-    /// model, on the five call steps that flatten it: `code_execution_call`
+    /// model, on the six call steps that flatten it: `code_execution_call`
     /// (`language`, `code`), `url_context_call` (`urls`),
     /// `google_search_call`, `google_maps_call` and `retrieval_call`
-    /// (`queries`).
+    /// (`queries`), and `tool_search_call` (`function_names`).
     ///
     /// Serializing merges them back into `arguments` after the modeled
     /// keys, which win a collision. `None` for every other step.

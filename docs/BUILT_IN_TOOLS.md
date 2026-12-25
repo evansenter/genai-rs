@@ -9,6 +9,7 @@
 | File Search | Semantic search over file search stores | API |
 | Google Maps | Place and location data | API |
 | MCP Servers | Calls to a remote MCP server | API |
+| Tool Search | A search over your deferred functions ([guide](FUNCTION_CALLING.md#many-functions-tool-search)) | API |
 | Computer Use | Browser/desktop automation | **Your code**: the model emits `function_call` steps and your loop performs them |
 | Retrieval | Vertex AI Search, RAG Store, Exa.ai, Parallel.ai | **Vertex-only**: rejected by the Gemini API |
 
@@ -17,7 +18,7 @@ Apart from Computer Use, these run on Google's side, unlike
 functions.
 
 Enable a tool with its shortcut (`with_google_search()`, `with_code_execution()`,
-`with_url_context()`, `with_google_maps()`) or, for tools with options, with
+`with_url_context()`, `with_google_maps()`, `with_tool_search()`) or, for tools with options, with
 `add_tool(<Config>)`. Calling a shortcut again replaces that tool's earlier
 entry.
 
