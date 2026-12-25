@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Tool search**: mark functions `with_defer_loading(true)` and add
+  `with_tool_search()`, and the model searches them server-side and loads
+  only the declarations it needs, so a large tool set does not fill every
+  prompt. The search arrives as `Step::ToolSearchCall` and
+  `Step::ToolSearchResult`. See `docs/FUNCTION_CALLING.md` and the
+  `tool_search` example.
+
+### Changed
+
+- **Breaking: `Tool::Function` and `Tool::McpServer` have new fields**
+  (`defer_loading`, and `short_description` on a function). Migration: build
+  them with `FunctionDeclaration::builder()` and `McpServerConfig::new()`, or
+  set the new fields to `None`; end a pattern that lists every field with
+  `..`.
+
 ### Fixed
 
 - **A self-hosted environment's key stays out of logs.** Creating one returns

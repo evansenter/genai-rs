@@ -577,6 +577,8 @@ fn every_tool_arm(extra: &Map<String, Value>) -> Vec<Tool> {
             name: "get_weather".to_string(),
             description: None,
             parameters: None,
+            defer_loading: None,
+            short_description: None,
             extra: extra.clone(),
         },
         Tool::GoogleSearch {
@@ -607,6 +609,7 @@ fn every_tool_arm(extra: &Map<String, Value>) -> Vec<Tool> {
             url: "https://mcp.example.com".to_string(),
             allowed_tools: None,
             headers: None,
+            defer_loading: None,
             extra: extra.clone(),
         },
         Tool::FileSearch {
@@ -621,6 +624,13 @@ fn every_tool_arm(extra: &Map<String, Value>) -> Vec<Tool> {
             exa_ai_search_config: None,
             parallel_ai_search_config: None,
             rag_store_config: None,
+            extra: extra.clone(),
+        },
+        Tool::ToolSearch {
+            execution: None,
+            name: None,
+            description: None,
+            parameters: None,
             extra: extra.clone(),
         },
         Tool::Unknown {
@@ -643,6 +653,7 @@ fn tool_arm(tool: &Tool) -> &'static str {
         Tool::McpServer { .. } => "McpServer",
         Tool::FileSearch { .. } => "FileSearch",
         Tool::Retrieval { .. } => "Retrieval",
+        Tool::ToolSearch { .. } => "ToolSearch",
         Tool::Unknown { .. } => "Unknown",
     }
 }
@@ -722,7 +733,7 @@ fn an_unset_secret_prints_as_none() {
             "{:?}",
             Tool::from(McpServerConfig::new("server", "https://mcp.example.com"))
         ),
-        r#"McpServer { name: "server", url: "https://mcp.example.com", allowed_tools: None, headers: None, extra: {} }"#
+        r#"McpServer { name: "server", url: "https://mcp.example.com", allowed_tools: None, headers: None, defer_loading: None, extra: {} }"#
     );
     assert_eq!(
         format!("{:?}", Tool::code_execution()),

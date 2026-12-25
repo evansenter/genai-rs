@@ -740,3 +740,52 @@ fn a_string_delta_after_a_list_form_start_becomes_a_text_block() {
         other => panic!("expected a code execution result, got {other:?}"),
     }
 }
+
+/// `step.start` brings only a tool search step's type and id; its arguments,
+/// result and signature come in one delta.
+#[test]
+fn tool_search_steps_build_from_their_deltas() {
+    let mut acc = StepAccumulator::new();
+    for (index, start, delta) in [
+        (
+            0,
+            json!({"type": "tool_search_call", "id": "c1"}),
+            json!({
+                "type": "tool_search_call",
+                "arguments": {"function_names": ["get_weather"]},
+                "signature": "SIG",
+            }),
+        ),
+        (
+            1,
+            json!({"type": "tool_search_result", "call_id": "c1"}),
+            json!({
+                "type": "tool_search_result",
+                "result": [{"type": "function", "name": "default_api:get_weather"}],
+                "signature": "RES",
+            }),
+        ),
+    ] {
+        acc.start(index, serde_json::from_value(start).unwrap());
+        acc.apply_delta(index, &serde_json::from_value(delta).unwrap());
+        acc.stop(index);
+    }
+    let steps = serde_json::to_value(acc.finish()).unwrap();
+    assert_eq!(
+        steps,
+        json!([
+            {
+                "type": "tool_search_call",
+                "id": "c1",
+                "arguments": {"function_names": ["get_weather"]},
+                "signature": "SIG",
+            },
+            {
+                "type": "tool_search_result",
+                "call_id": "c1",
+                "result": [{"type": "function", "name": "default_api:get_weather"}],
+                "signature": "RES",
+            },
+        ])
+    );
+}

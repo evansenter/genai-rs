@@ -5,6 +5,7 @@ mod builtin;
 mod choice;
 mod function;
 mod retrieval;
+mod search;
 
 pub use builtin::{
     ComputerUseConfig, FileSearchConfig, GoogleMapsConfig, GoogleSearchConfig, McpServerConfig,
@@ -17,6 +18,7 @@ pub use retrieval::{
     RagResource, RagRetrievalConfig, RagStoreConfig, RankService, RetrievalConfig, RetrievalType,
     VertexAiSearchConfig,
 };
+pub use search::ToolSearchExecution;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -33,8 +35,8 @@ use crate::wire_fields::{Fallback, ModeledMap, WireFields};
 ///
 /// Build one with a config ([`GoogleSearchConfig`], [`McpServerConfig`],
 /// [`FunctionDeclaration::into_tool`], ...) or a constructor
-/// ([`Tool::code_execution`], [`Tool::url_context`]), which leave `extra`
-/// empty.
+/// ([`Tool::code_execution`], [`Tool::url_context`], [`Tool::tool_search`]),
+/// which leave `extra` empty.
 ///
 /// # Forward Compatibility (Evergreen Philosophy)
 ///
@@ -73,6 +75,11 @@ pub enum Tool {
         description: Option<String>,
         /// The JSON Schema of the function's arguments.
         parameters: Option<FunctionParameters>,
+        /// Leaves the declaration out of the prompt until tool search picks
+        /// it. The API refuses `true` without a [`Tool::ToolSearch`].
+        defer_loading: Option<bool>,
+        /// A shorter description, for a deferred function.
+        short_description: Option<String>,
         /// Unmodeled wire fields, kept for round trip ([`Tool::extra`]).
         extra: Map<String, Value>,
     },
@@ -145,6 +152,10 @@ pub enum Tool {
         /// Optional headers for authentication or configuration (not
         /// written when empty)
         headers: Option<HashMap<String, String>>,
+        /// Leaves the server's tools out of the prompt until tool search
+        /// picks them. The API refuses `true` without a
+        /// [`Tool::ToolSearch`].
+        defer_loading: Option<bool>,
         /// Unmodeled wire fields, kept for round trip ([`Tool::extra`]).
         extra: Map<String, Value>,
     },
@@ -189,6 +200,26 @@ pub enum Tool {
         /// Unmodeled wire fields, kept for round trip ([`Tool::extra`]).
         extra: Map<String, Value>,
     },
+    /// Built-in tool search ([`Tool::tool_search`]): the model searches the
+    /// tools marked `defer_loading` and loads only the ones it needs, so
+    /// the rest cost no input tokens.
+    ///
+    /// Send it on every turn, function results included: the API refuses a
+    /// turn that continues a tool search without it.
+    ToolSearch {
+        /// Where the search runs; unset, the server runs it. With
+        /// [`ToolSearchExecution::Client`] the model calls a function named
+        /// `name` instead, which the caller answers as any other.
+        execution: Option<ToolSearchExecution>,
+        /// The client-side search function's name.
+        name: Option<String>,
+        /// The client-side search function's description.
+        description: Option<String>,
+        /// The client-side search function's JSON Schema.
+        parameters: Option<FunctionParameters>,
+        /// Unmodeled wire fields, kept for round trip ([`Tool::extra`]).
+        extra: Map<String, Value>,
+    },
     /// Unknown tool type for forward compatibility.
     ///
     /// This variant captures tool types that the library doesn't recognize yet.
@@ -220,12 +251,16 @@ impl std::fmt::Debug for Tool {
                 name,
                 description,
                 parameters,
+                defer_loading,
+                short_description,
                 extra,
             } => f
                 .debug_struct("Function")
                 .field("name", name)
                 .field("description", description)
                 .field("parameters", parameters)
+                .field("defer_loading", defer_loading)
+                .field("short_description", short_description)
                 .field("extra", &redact::map(extra))
                 .finish(),
             Self::GoogleSearch {
@@ -281,6 +316,7 @@ impl std::fmt::Debug for Tool {
                 url,
                 allowed_tools,
                 headers,
+                defer_loading,
                 extra,
             } => f
                 .debug_struct("McpServer")
@@ -288,6 +324,7 @@ impl std::fmt::Debug for Tool {
                 .field("url", url)
                 .field("allowed_tools", allowed_tools)
                 .field("headers", &headers.as_ref().map(redact::values))
+                .field("defer_loading", defer_loading)
                 .field("extra", &redact::map(extra))
                 .finish(),
             Self::FileSearch {
@@ -318,6 +355,20 @@ impl std::fmt::Debug for Tool {
                 .field("rag_store_config", rag_store_config)
                 .field("extra", &redact::map(extra))
                 .finish(),
+            Self::ToolSearch {
+                execution,
+                name,
+                description,
+                parameters,
+                extra,
+            } => f
+                .debug_struct("ToolSearch")
+                .field("execution", execution)
+                .field("name", name)
+                .field("description", description)
+                .field("parameters", parameters)
+                .field("extra", &redact::map(extra))
+                .finish(),
             Self::Unknown { tool_type, data } => f
                 .debug_struct("Unknown")
                 .field("tool_type", tool_type)
@@ -335,12 +386,16 @@ impl Serialize for Tool {
                 name,
                 description,
                 parameters,
+                defer_loading,
+                short_description,
                 extra,
             } => {
                 let mut map = ModeledMap::tagged(serializer, "function")?;
                 map.field_unless(name.is_empty(), "name", name)?;
                 map.opt("description", description.as_ref())?;
                 map.opt("parameters", parameters.as_ref())?;
+                map.opt("defer_loading", defer_loading.as_ref())?;
+                map.opt("short_description", short_description.as_ref())?;
                 map.end(extra)
             }
             Self::GoogleSearch {
@@ -397,6 +452,7 @@ impl Serialize for Tool {
                 url,
                 allowed_tools,
                 headers,
+                defer_loading,
                 extra,
             } => {
                 let mut map = ModeledMap::tagged(serializer, "mcp_server")?;
@@ -408,6 +464,7 @@ impl Serialize for Tool {
                     allowed_tools,
                 )?;
                 map.field_unless(is_none_or_empty(headers), "headers", headers)?;
+                map.opt("defer_loading", defer_loading.as_ref())?;
                 map.end(extra)
             }
             Self::FileSearch {
@@ -449,6 +506,20 @@ impl Serialize for Tool {
                 map.opt("rag_store_config", rag_store_config.as_ref())?;
                 map.end(extra)
             }
+            Self::ToolSearch {
+                execution,
+                name,
+                description,
+                parameters,
+                extra,
+            } => {
+                let mut map = ModeledMap::tagged(serializer, "tool_search")?;
+                map.opt("execution", execution.as_ref())?;
+                map.opt("name", name.as_ref())?;
+                map.opt("description", description.as_ref())?;
+                map.opt("parameters", parameters.as_ref())?;
+                map.end(extra)
+            }
             Self::Unknown { tool_type, data } => {
                 crate::serde_util::serialize_unknown_merged(tool_type, data, serializer)
             }
@@ -469,6 +540,8 @@ fn read_known(object: &Map<String, Value>) -> Result<Tool, Fallback> {
             name: f.or_default("name")?,
             description: f.optional("description")?,
             parameters: f.optional("parameters")?,
+            defer_loading: f.optional("defer_loading")?,
+            short_description: f.optional("short_description")?,
             extra: f.extra(),
         },
         "google_search" => Tool::GoogleSearch {
@@ -495,6 +568,7 @@ fn read_known(object: &Map<String, Value>) -> Result<Tool, Fallback> {
             url: f.or_default("url")?,
             allowed_tools: f.optional("allowed_tools")?,
             headers: f.optional("headers")?,
+            defer_loading: f.optional("defer_loading")?,
             extra: f.extra(),
         },
         "file_search" => Tool::FileSearch {
@@ -509,6 +583,13 @@ fn read_known(object: &Map<String, Value>) -> Result<Tool, Fallback> {
             exa_ai_search_config: f.optional("exa_ai_search_config")?,
             parallel_ai_search_config: f.optional("parallel_ai_search_config")?,
             rag_store_config: f.optional("rag_store_config")?,
+            extra: f.extra(),
+        },
+        "tool_search" => Tool::ToolSearch {
+            execution: f.optional("execution")?,
+            name: f.optional("name")?,
+            description: f.optional("description")?,
+            parameters: f.optional("parameters")?,
             extra: f.extra(),
         },
         _ => return Err(Fallback::UnknownType),
@@ -555,6 +636,18 @@ impl Tool {
         Self::UrlContext { extra: Map::new() }
     }
 
+    /// The built-in tool search, run by the server.
+    #[must_use]
+    pub fn tool_search() -> Self {
+        Self::ToolSearch {
+            execution: None,
+            name: None,
+            description: None,
+            parameters: None,
+            extra: Map::new(),
+        }
+    }
+
     /// The fields of this tool that the crate does not model, kept so they
     /// round-trip (#491), as on [`Content::extra`](crate::Content::extra).
     /// `None` for [`Tool::Unknown`], whose `data` holds everything.
@@ -569,7 +662,8 @@ impl Tool {
             | Self::ComputerUse { extra, .. }
             | Self::McpServer { extra, .. }
             | Self::FileSearch { extra, .. }
-            | Self::Retrieval { extra, .. } => Some(extra),
+            | Self::Retrieval { extra, .. }
+            | Self::ToolSearch { extra, .. } => Some(extra),
             Self::Unknown { .. } => None,
         }
     }
@@ -586,7 +680,8 @@ impl Tool {
             | Self::ComputerUse { extra, .. }
             | Self::McpServer { extra, .. }
             | Self::FileSearch { extra, .. }
-            | Self::Retrieval { extra, .. } => Some(extra),
+            | Self::Retrieval { extra, .. }
+            | Self::ToolSearch { extra, .. } => Some(extra),
             Self::Unknown { .. } => None,
         }
     }

@@ -170,7 +170,7 @@ proptest! {
 // =============================================================================
 
 /// Number of known `Step` variants; [`step_ordinal`] numbers them.
-const STEP_VARIANTS: usize = 22;
+const STEP_VARIANTS: usize = 24;
 
 /// Exhaustive by construction: a new variant does not compile until it gets
 /// an ordinal here, and the next ordinal is `STEP_VARIANTS`.
@@ -198,12 +198,14 @@ fn step_ordinal(step: &Step) -> Option<usize> {
         Step::ProcessingResult { .. } => 19,
         Step::RetrievalCall { .. } => 20,
         Step::RetrievalResult { .. } => 21,
+        Step::ToolSearchCall { .. } => 22,
+        Step::ToolSearchResult { .. } => 23,
         Step::Unknown { .. } => return None,
     })
 }
 
 /// Number of known `StepDelta` variants; [`delta_ordinal`] numbers them.
-const DELTA_VARIANTS: usize = 26;
+const DELTA_VARIANTS: usize = 28;
 
 /// Exhaustive by construction, like [`step_ordinal`].
 fn delta_ordinal(delta: &StepDelta) -> Option<usize> {
@@ -234,6 +236,8 @@ fn delta_ordinal(delta: &StepDelta) -> Option<usize> {
         StepDelta::ProcessingResult { .. } => 23,
         StepDelta::RetrievalCall { .. } => 24,
         StepDelta::RetrievalResult { .. } => 25,
+        StepDelta::ToolSearchCall { .. } => 26,
+        StepDelta::ToolSearchResult { .. } => 27,
         StepDelta::Unknown { .. } => return None,
     })
 }
@@ -268,7 +272,7 @@ fn annotation_ordinal(annotation: &Annotation) -> Option<usize> {
 }
 
 /// Number of known `Tool` variants; [`tool_ordinal`] numbers them.
-const TOOL_VARIANTS: usize = 9;
+const TOOL_VARIANTS: usize = 10;
 
 fn tool_ordinal(tool: &Tool) -> Option<usize> {
     Some(match tool {
@@ -281,6 +285,7 @@ fn tool_ordinal(tool: &Tool) -> Option<usize> {
         Tool::McpServer { .. } => 6,
         Tool::FileSearch { .. } => 7,
         Tool::Retrieval { .. } => 8,
+        Tool::ToolSearch { .. } => 9,
         Tool::Unknown { .. } => return None,
     })
 }

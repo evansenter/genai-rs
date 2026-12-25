@@ -265,7 +265,7 @@ const WITHOUT_UNKNOWN: &[(&str, &str)] = &[
          value sends the whole step to `Step::Unknown`",
     ),
     (
-        "src/steps/mod.rs:FunctionResultPayload",
+        "src/steps/payload.rs:FunctionResultPayload",
         "its `Json` arm is the catch-all, keeping whole any value that is not \
          a string or a content-block list",
     ),

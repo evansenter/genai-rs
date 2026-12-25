@@ -371,6 +371,46 @@ impl<'a> InteractionBuilder<'a> {
         self
     }
 
+    /// Enables server-side tool search: the model looks through the tools
+    /// marked with `with_defer_loading(true)` and loads only the ones it
+    /// needs, so a large tool set does not fill every prompt.
+    ///
+    /// Replaces an earlier tool of the same kind. Like the other tools it is
+    /// not inherited, and the API refuses a turn that continues a tool
+    /// search without it: send it, and the same deferred tools, every turn.
+    ///
+    /// Add the deferred functions yourself, `#[tool]` ones included. Like any
+    /// tool set on the builder, this one stops the auto-function loop from
+    /// declaring the `#[tool]` registry on its own, and a declaration is
+    /// deferred only when marked so.
+    ///
+    /// # Example
+    ///
+    /// ```no_run
+    /// use genai_rs::{Client, FunctionDeclaration};
+    ///
+    /// # async fn example(client: Client, tools: Vec<FunctionDeclaration>) -> Result<(), genai_rs::GenaiError> {
+    /// let response = client
+    ///     .interaction()
+    ///     .with_model(genai_rs::DEFAULT_MODEL)
+    ///     .with_text("What is the weather in Paris?")
+    ///     .with_tool_search()
+    ///     .add_functions(tools.into_iter().map(|tool| tool.with_defer_loading(true)))
+    ///     .create()
+    ///     .await?;
+    ///
+    /// for call in response.function_calls() {
+    ///     println!("{}", call.name);
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn with_tool_search(mut self) -> Self {
+        self.replace_tool(InternalTool::tool_search());
+        self
+    }
+
     /// Sets the function calling mode.
     ///
     /// Controls how the model uses function calling capabilities.

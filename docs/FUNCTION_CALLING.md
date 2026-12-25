@@ -342,6 +342,57 @@ assert_eq!(declaration.name(), "search_products");
 Each `add_parameter()` value is a JSON-schema fragment, so nested objects and
 arrays work as in JSON Schema.
 
+## Many functions: tool search
+
+Every declaration costs input tokens on every request. Mark functions
+`with_defer_loading(true)` and add `with_tool_search()`, and they stay out of
+the prompt: the model searches them server-side and loads only the ones it
+needs.
+
+```rust,no_run
+use genai_rs::{FunctionDeclaration, Step};
+
+# async fn run(client: genai_rs::Client, tools: Vec<FunctionDeclaration>) -> Result<(), genai_rs::GenaiError> {
+let response = client
+    .interaction()
+    .with_model(genai_rs::DEFAULT_MODEL)
+    .with_text("What's the weather in Tokyo?")
+    .with_tool_search()
+    .add_functions(tools.into_iter().map(|tool| tool.with_defer_loading(true)))
+    .create()
+    .await?;
+
+for step in &response.steps {
+    if let Step::ToolSearchCall { function_names, .. } = step {
+        println!("loaded {function_names:?}");
+    }
+}
+for call in response.function_calls() {
+    println!("call {}", call.name);
+}
+# Ok(())
+# }
+```
+
+The calls that follow are ordinary function calls, answered by your loop or
+by `create_with_auto_functions()`. Three rules:
+
+- Add the deferred functions yourself, `#[tool]` ones included:
+  `.add_function(GetWeatherCallable.declaration().with_defer_loading(true))`.
+  Setting any tool, this one included, stops the auto-function loop from
+  declaring the `#[tool]` registry on its own. A `ToolService`'s functions are
+  still declared, deferred only if their own declaration says so.
+- Send `with_tool_search()` and the same functions on **every** turn. The API
+  refuses a turn that continues a search without them.
+- In stateless history, replay the `ToolSearchCall` and `ToolSearchResult`
+  steps unchanged, as `output_steps()` does.
+
+An MCP server's tools can be deferred with
+`McpServerConfig::with_defer_loading(true)`. To run the search in your own
+code, add a `Tool::ToolSearch` with `ToolSearchExecution::Client` and a name:
+the model calls that function, and you answer with an ordinary
+`Step::function_result()`.
+
 ## Function calling modes
 
 | Mode | Model behavior | Wire value |
@@ -410,6 +461,7 @@ exactly as it does after `create()`. See [Streaming API](STREAMING_API.md).
 | `tool_service` | Stateful functions, dependency injection |
 | `manual_function_calling` | Manual loop, parallel calls via `join_all`, dependent calls across rounds |
 | `streaming_auto_functions` | Streaming with auto execution |
+| `tool_search` | Deferred functions, loaded by a server-side search |
 
 ```bash
 cargo run --example <name>

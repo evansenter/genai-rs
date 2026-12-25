@@ -8,7 +8,7 @@ use super::super::content::{
     arb_url_context_result_item,
 };
 use super::super::steps::arb_function_result_payload;
-use super::super::tools::{arb_retrieval_type, arb_search_type};
+use super::super::tools::{arb_function_tool, arb_retrieval_type, arb_search_type};
 use super::*;
 
 pub(super) fn arb_code_execution_call() -> impl Strategy<Value = Streamed> {
@@ -493,6 +493,76 @@ pub(super) fn arb_google_maps_result() -> impl Strategy<Value = Streamed> {
                     .into_iter()
                     .map(
                         |(result, _, signature, extra)| StepDelta::GoogleMapsResult {
+                            result,
+                            signature,
+                            extra,
+                        },
+                    )
+                    .collect(),
+            }
+        })
+}
+
+pub(super) fn arb_tool_search_call() -> impl Strategy<Value = Streamed> {
+    (arb_call_parts(), arb_picks()).prop_map(|(parts, mut picks)| {
+        let ((signature, arguments_extra, extra), events) = call_events(&parts, &mut picks);
+        let (id, function_names, expected_signature, expected_args, expected_extra) = parts;
+        Streamed {
+            expected: Step::ToolSearchCall {
+                id: id.clone(),
+                function_names,
+                signature: expected_signature,
+                arguments_extra: expected_args,
+                extra: expected_extra,
+            },
+            start: Some(Step::ToolSearchCall {
+                id,
+                function_names: Vec::new(),
+                signature,
+                arguments_extra,
+                extra,
+            }),
+            deltas: events
+                .into_iter()
+                .map(|(function_names, signature, arguments_extra, extra)| {
+                    StepDelta::ToolSearchCall {
+                        function_names,
+                        signature,
+                        arguments_extra,
+                        extra,
+                    }
+                })
+                .collect(),
+        }
+    })
+}
+
+pub(super) fn arb_tool_search_result() -> impl Strategy<Value = Streamed> {
+    (
+        arb_result_parts(),
+        prop::collection::vec(arb_function_tool(), 0..3),
+        arb_picks(),
+    )
+        .prop_map(|((call_id, _, signature, extra), result, mut picks)| {
+            let ((start_signature, start_extra), events) =
+                result_events(&result, None, signature.as_deref(), &extra, &mut picks);
+            Streamed {
+                expected: Step::ToolSearchResult {
+                    call_id: call_id.clone(),
+                    result,
+                    signature,
+                    extra,
+                },
+                start: Some(Step::ToolSearchResult {
+                    call_id,
+                    result: Vec::new(),
+                    signature: start_signature,
+                    extra: start_extra,
+                }),
+                deltas: events
+                    .into_iter()
+                    .map(
+                        |(result, _, signature, extra)| StepDelta::ToolSearchResult {
                             result,
                             signature,
                             extra,

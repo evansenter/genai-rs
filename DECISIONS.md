@@ -4404,3 +4404,13 @@ Its public path is unchanged. Per D-011:
 | Was in | Now in |
 |--------|--------|
 | `NetworkConfig`, `src/environments/spec.rs` | `src/environments/network.rs` |
+
+## D-081 — `StepError` and `FunctionResultPayload` have their own file (2026-12-24)
+
+**Decision.** The tool search steps put `src/steps/mod.rs` over D-014's 800
+lines, so the types a step carries moved out. Their public paths are
+unchanged. Per D-011:
+
+| Was in | Now in |
+|--------|--------|
+| `StepError`, `FunctionResultPayload`, `src/steps/mod.rs` | `src/steps/payload.rs` |

@@ -84,20 +84,49 @@ pub(super) fn arb_function_parameters() -> impl Strategy<Value = FunctionParamet
         })
 }
 
-pub(super) fn arb_tool() -> impl Strategy<Value = Tool> {
-    prop_oneof![
-        // Function tool
-        (
-            arb_identifier(),
-            proptest::option::of(arb_text()),
-            proptest::option::of(arb_function_parameters()),
-        )
-            .prop_map(|(name, description, parameters)| Tool::Function {
+/// A function tool, also what a `tool_search_result` lists.
+pub(super) fn arb_function_tool() -> impl Strategy<Value = Tool> {
+    (
+        arb_identifier(),
+        proptest::option::of(arb_text()),
+        proptest::option::of(arb_function_parameters()),
+        proptest::option::of(any::<bool>()),
+        proptest::option::of(arb_text()),
+    )
+        .prop_map(
+            |(name, description, parameters, defer_loading, short_description)| Tool::Function {
                 name,
                 description,
                 parameters,
-                extra: Default::default()
-            }),
+                defer_loading,
+                short_description,
+                extra: Default::default(),
+            },
+        )
+}
+
+pub(super) fn arb_tool() -> impl Strategy<Value = Tool> {
+    prop_oneof![
+        arb_function_tool(),
+        // Tool search
+        (
+            proptest::option::of(prop_oneof![
+                Just(ToolSearchExecution::Server),
+                Just(ToolSearchExecution::Client),
+            ]),
+            proptest::option::of(arb_identifier()),
+            proptest::option::of(arb_text()),
+            proptest::option::of(arb_function_parameters()),
+        )
+            .prop_map(
+                |(execution, name, description, parameters)| Tool::ToolSearch {
+                    execution,
+                    name,
+                    description,
+                    parameters,
+                    extra: Default::default(),
+                }
+            ),
         // Google Search (non-empty search_types when present)
         proptest::option::of(proptest::collection::vec(arb_search_type(), 1..3)).prop_map(
             |search_types| Tool::GoogleSearch {
@@ -165,13 +194,17 @@ pub(super) fn arb_tool() -> impl Strategy<Value = Tool> {
                 arb_text(),
                 1..3
             )),
+            proptest::option::of(any::<bool>()),
         )
-            .prop_map(|(name, url, allowed_tools, headers)| Tool::McpServer {
-                name,
-                url,
-                allowed_tools,
-                headers: headers.map(|m| m.into_iter().collect()),
-                extra: Default::default(),
+            .prop_map(|(name, url, allowed_tools, headers, defer_loading)| {
+                Tool::McpServer {
+                    name,
+                    url,
+                    allowed_tools,
+                    headers: headers.map(|m| m.into_iter().collect()),
+                    defer_loading,
+                    extra: Default::default(),
+                }
             }),
         // Retrieval tool (types non-empty when present since empty is skipped)
         (
@@ -427,6 +460,7 @@ fn recorded_seed_mcp_server_with_random_unicode_roundtrips() {
             ("LtE_99zu_F_4__LF__c".to_string(), first_header.to_string()),
             ("Uj_7mcVau6xL_L_Ot_Z".to_string(), second_header.to_string()),
         ])),
+        defer_loading: None,
         extra: Default::default(),
     };
     assert_value_roundtrip(&tool).unwrap();

@@ -445,6 +445,18 @@ impl StepAccumulator {
                 },
             )
             | (
+                StepDelta::ToolSearchCall {
+                    function_names: urls,
+                    signature,
+                    ..
+                },
+                Step::ToolSearchCall {
+                    function_names: existing,
+                    signature: sig,
+                    ..
+                },
+            )
+            | (
                 StepDelta::GoogleMapsCall {
                     queries: urls,
                     signature,
@@ -568,6 +580,19 @@ impl StepAccumulator {
                     result, signature, ..
                 },
                 Step::GoogleMapsResult {
+                    result: existing,
+                    signature: sig,
+                    ..
+                },
+            ) => {
+                existing.extend(result.iter().cloned());
+                replace_signature(sig, signature.as_deref());
+            }
+            (
+                StepDelta::ToolSearchResult {
+                    result, signature, ..
+                },
+                Step::ToolSearchResult {
                     result: existing,
                     signature: sig,
                     ..

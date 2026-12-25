@@ -60,6 +60,7 @@ clean exit means it worked. A cheap subset is smoke-run in CI
 | `google_maps` | Place data, `GoogleMapsConfig::with_widget()` |
 | `file_search` | Create a store, upload, wait for indexing, retrieve, clean up |
 | `computer_use` | `ComputerUseConfig`; the first requested browser action (executing actions needs your own browser harness) |
+| `tool_search` | Deferred functions found by a server-side search, then called and answered |
 
 ## Multimodal Input
 
