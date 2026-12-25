@@ -418,9 +418,35 @@ fn assert_not_found<T: std::fmt::Debug>(result: Result<T, GenaiError>, what: &st
     }
 }
 
+/// The agent reports the new file in its definition, and still has the
+/// environment it was created with, holding the old one.
+async fn assert_kept_environment(
+    client: &Client,
+    agent: &Agent,
+    created_with: Option<String>,
+    old_file: &str,
+    new_file: &str,
+) {
+    let definition = serde_json::to_value(&agent.base_environment).unwrap();
+    assert_eq!(
+        definition["sources"][0]["content"], new_file,
+        "{definition}"
+    );
+    assert!(created_with.is_some(), "{agent:?}");
+    assert_eq!(agent.environment_id, created_with);
+    let file = client
+        .environments()
+        .files()
+        .download(created_with.as_deref().unwrap(), "workspace/a.txt")
+        .await
+        .expect("environments.files.download");
+    assert_eq!(String::from_utf8_lossy(&file.data), old_file);
+}
+
 /// The whole template lifecycle: a template update moves the agent that
 /// follows `@latest` and leaves the pinned one where it was, until the
-/// pinned one is moved.
+/// pinned one is moved. Neither gets the new version's environment: the
+/// agent reports the new definition and keeps the old files.
 #[tokio::test]
 #[ignore = "Requires API key"]
 async fn test_agent_template_lifecycle_pins_and_follows() {
@@ -432,6 +458,10 @@ async fn test_agent_template_lifecycle_pins_and_follows() {
     let pinned_id = test_resource_name("pinned");
     let following_id = test_resource_name("following");
     let (first, second) = ("Answer in French.", "Answer in Spanish.");
+    let (old_file, new_file) = (test_source_content("a"), test_source_content("b"));
+    let environment = |content: &str| {
+        RemoteEnvironment::new().add_source(EnvironmentSource::inline("/workspace/a.txt", content))
+    };
 
     // Not retried: a retry after a lost response would 409 on the id.
     let v1 = client
@@ -443,12 +473,7 @@ async fn test_agent_template_lifecycle_pins_and_follows() {
                 .with_system_instruction(first)
                 .with_description("A template test")
                 .with_agent_config(genai_rs::AntigravityConfig::new().with_max_total_tokens(50_000))
-                .with_environment(
-                    RemoteEnvironment::new().add_source(EnvironmentSource::inline(
-                        "/workspace/a.txt",
-                        test_source_content("a"),
-                    )),
-                )
+                .with_environment(environment(&old_file))
                 .add_tool(Tool::code_execution()),
         )
         .await
@@ -495,7 +520,9 @@ async fn test_agent_template_lifecycle_pins_and_follows() {
             .templates()
             .update(
                 &template_id,
-                &AgentTemplateUpdate::new().with_system_instruction(second),
+                &AgentTemplateUpdate::new()
+                    .with_system_instruction(second)
+                    .with_environment(environment(&new_file)),
             )
             .await
             .expect("templates.update");
@@ -521,6 +548,7 @@ async fn test_agent_template_lifecycle_pins_and_follows() {
         assert_eq!(old, v1);
 
         // The point of the reference: one agent stayed, one moved.
+        let (pinned_env, following_env) = (pinned.environment_id, following.environment_id);
         let pinned = client.agents().get(&pinned_id).await.expect("agents.get");
         assert_eq!(pinned.system_instruction.as_deref(), Some(first));
         assert_eq!(pinned.template.as_ref().unwrap().version(), Some(1));
@@ -531,6 +559,7 @@ async fn test_agent_template_lifecycle_pins_and_follows() {
             .expect("agents.get");
         assert_eq!(following.system_instruction.as_deref(), Some(second));
         assert!(following.template.as_ref().unwrap().is_latest());
+        assert_kept_environment(&client, &following, following_env, &old_file, &new_file).await;
 
         // The template list holds the newest version only.
         let listed: Vec<_> = client
@@ -581,6 +610,7 @@ async fn test_agent_template_lifecycle_pins_and_follows() {
             .expect("agents.update (template)");
         assert_eq!(moved.system_instruction.as_deref(), Some(second));
         assert_eq!(moved.template, v2.pinned());
+        assert_kept_environment(&client, &moved, pinned_env, &old_file, &new_file).await;
 
         match client.agents().templates().delete(&template_id).await {
             Err(GenaiError::Api {

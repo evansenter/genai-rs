@@ -41,9 +41,12 @@ pub struct AgentTemplate {
     /// The tools available to the template's agents.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tools: Option<Vec<Tool>>,
-    /// The environment each of the template's agents gets its own of. It
-    /// reads back on the agent as
-    /// [`base_environment`](super::Agent::base_environment).
+    /// The environment each of the template's agents gets its own of when it
+    /// is created. It reads back on the agent as
+    /// [`base_environment`](super::Agent::base_environment), at the version
+    /// the agent uses, though an agent made from an earlier version still
+    /// runs in that one's. See
+    /// [A template's environment](crate::agents#a-templates-environment).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub environment: Option<EnvironmentSpec>,
     /// Output only. When this version was made.
@@ -240,7 +243,7 @@ pub struct AgentTemplateUpdate {
     /// an empty one as unset; clear the list through the mask.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tools: Option<Vec<Tool>>,
-    /// New environment.
+    /// New environment, for agents created from now on.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub environment: Option<EnvironmentSpec>,
     /// Comma-separated fields for the API to change, sent as the
@@ -301,7 +304,10 @@ impl AgentTemplateUpdate {
         self
     }
 
-    /// Sets a new environment.
+    /// Sets a new environment, for agents created from now on. The
+    /// template's existing agents keep the environment they were created
+    /// with, those that follow the newest version included. See
+    /// [A template's environment](crate::agents#a-templates-environment).
     #[must_use]
     pub fn with_environment(mut self, environment: RemoteEnvironment) -> Self {
         self.environment = Some(environment.into());
@@ -432,7 +438,9 @@ impl<'a> AgentTemplates<'a> {
     /// any, as the `update_mask` query parameter, and returns that version.
     ///
     /// Agents that follow the newest version change with it; pinned ones do
-    /// not.
+    /// not. The environment is the exception: no existing agent gets the new
+    /// one. See
+    /// [A template's environment](crate::agents#a-templates-environment).
     ///
     /// # Errors
     ///

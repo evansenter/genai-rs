@@ -442,6 +442,25 @@ from here rather than repeated.
   - The agent reports the template's fields as its own, an `environment_id`,
     and a `base_environment` holding the template's environment with
     `mode: on_demand`, which reads into `RemoteEnvironment::extra`.
+  - The environment is made once, at the agent's create. After a PATCH of
+    the template's `environment`, the agent on `@latest`, and one on `@v1`
+    moved to `@v2`, showed the new sources in `base_environment` with
+    `environment_id` unchanged, and that environment still held the old
+    file, which an interaction with either agent printed.
+  - To get the new environment without a new agent: DELETE the agent's
+    environment, after which the agent has no `environment_id` (and none
+    from a PATCH of `template`), and an interaction with no `environment` is
+    `400 Missing required field 'environment'`. An interaction with
+    `{"type": "remote"}` then makes one from the current definition, and its
+    ID appears in `base_environment.environment_id`. Later interactions,
+    with `{"type": "remote"}` or no `environment`, run in it, after another
+    template update too, and deleting the agent deletes it.
+  - Other routes: an upload with `overwrite` into the agent's environment
+    was read by its next interaction, and an interaction given another
+    environment's ID ran there. A PATCH of the agent's `environment_id` is
+    `400 'environment_id' cannot be updated.`, and an interaction whose
+    `environment` has `sources` a `400 Request contains an invalid
+    argument.`
   - `GET /agents?template=` filters: a bare ID lists every agent of the
     template, `ID@latest` and `ID@v2` those holding that reference, and an
     unknown one lists nothing.
@@ -451,7 +470,9 @@ from here rather than repeated.
   standalone one refuses `template` (`400 Cannot set 'template' on a
   standalone agent.`). `environment` is `400 'environment' cannot be
   updated.`, and an empty body `400 At least one field to update must be
-  provided.`
+  provided.` A standalone agent's new `base_environment` does take effect:
+  each interaction with `{"type": "remote"}` made an environment from the
+  definition current at the time.
 - **`update_mask` on agents and templates** (2026-12-25) is applied, where a
   webhook's is ignored: a field in the body but not in the mask is ignored,
   and one in the mask but not in the body is cleared, an empty body

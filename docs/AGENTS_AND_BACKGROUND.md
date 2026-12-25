@@ -152,7 +152,8 @@ let newest = AgentTemplateRef::latest("reviewer");
 client.agents().create(&Agent::from_template("reviewer-stable", stable)).await?;
 client.agents().create(&Agent::from_template("reviewer-canary", newest)).await?;
 
-// Version 2. The canary changes with it; the stable agent does not.
+// Version 2. The canary changes with it (all but its environment, see
+// below); the stable agent does not.
 let update = AgentTemplateUpdate::new().with_system_instruction("Review for bugs and style.");
 let v2 = templates.update("reviewer", &update).await?;
 
@@ -171,7 +172,16 @@ client.agents().update("reviewer-stable", &update).await?;
   move between versions of its template, not to another template, and a
   standalone agent cannot be given one.
 - Each templated agent gets an environment of its own, made from the
-  template's (`Agent::environment_id`) and deleted with the agent.
+  template's when it is created (`Agent::environment_id`) and deleted with
+  the agent.
+- **A template update does not reach the environment of an existing agent**,
+  one on `latest` included, and neither does moving a pinned agent.
+  `Agent::base_environment` shows the new definition while the agent still
+  runs with the old files. To get the new one, create a new agent. Or delete
+  the agent's environment, with what the agent wrote there, and run the agent
+  once with `RemoteEnvironment::new()`: it gets one made from the current
+  definition and keeps it. A single file can be replaced in place with
+  `client.environments().files().upload()`.
 - A template cannot be run, and cannot be deleted while an agent refers to
   it. `client.agents().list().with_template("reviewer")` lists those agents;
   given an `AgentTemplateRef`, it lists the ones holding that reference.

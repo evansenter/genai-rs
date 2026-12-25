@@ -24,6 +24,27 @@
 //! A template's ID on the wire carries its version (`reviewer@v2`).
 //! [`AgentTemplateRef`] holds the pair, and the template methods take the
 //! bare ID it gives ([`AgentTemplateRef::id`]).
+//!
+//! # A template's environment
+//!
+//! An agent made from a template gets its environment once, when it is
+//! created ([`Agent::environment_id`]). A later version of the template
+//! reaches the agent's other fields, whether it follows the newest version
+//! or is moved to it, but not that environment: the agent reports the new
+//! definition as its [`base_environment`](Agent::base_environment) and goes
+//! on running with the old files. For the new environment, either:
+//!
+//! - make a new agent; or
+//! - delete the environment
+//!   ([`Environments::delete`](crate::Environments::delete)), losing what
+//!   the agent wrote there, and run the agent with
+//!   [`RemoteEnvironment::new()`](crate::RemoteEnvironment::new). That
+//!   makes one from the current definition, which the agent then keeps. Its
+//!   ID is in `base_environment`, and `environment_id` stays unset. Until
+//!   that run, one that sets no environment is a `400`.
+//!
+//! To change files and keep the rest, write into the environment with
+//! [`EnvironmentFiles::upload`](crate::EnvironmentFiles::upload).
 
 mod template_ref;
 mod templates;
@@ -99,7 +120,10 @@ pub struct Agent {
     pub tools: Option<Vec<Tool>>,
     /// The environment configuration for the agent — a string environment ID
     /// or a typed remote environment. A templated agent's comes from its
-    /// template's [`environment`](AgentTemplate::environment).
+    /// template's [`environment`](AgentTemplate::environment), at the
+    /// version it uses now: it is not what the agent runs in once the
+    /// template's environment has changed. See
+    /// [A template's environment](crate::agents#a-templates-environment).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub base_environment: Option<EnvironmentSpec>,
     /// Create only: the environment to provision for this agent, set with
@@ -109,8 +133,10 @@ pub struct Agent {
     pub environment: Option<EnvironmentSpec>,
     /// Output only. The agent's own environment, provisioned when it was
     /// created with an [`environment`](Self::environment) or from a
-    /// template. The API ignores it on a create, and deletes the
-    /// environment with the agent.
+    /// template. A template update does not change or replace it (see
+    /// [A template's environment](crate::agents#a-templates-environment)).
+    /// The API ignores it on a create, and deletes the environment with the
+    /// agent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub environment_id: Option<String>,
     /// The template the agent was made from, and whether it is pinned to
@@ -168,6 +194,10 @@ impl Agent {
     /// templated agent may set: the rest is a
     /// `400 Templated agents cannot specify ...`. The API reports the
     /// template's values on the agent it returns.
+    ///
+    /// The agent gets its environment now and keeps it, even when it follows
+    /// the newest version. See
+    /// [A template's environment](crate::agents#a-templates-environment).
     ///
     /// ```
     /// use genai_rs::{Agent, AgentTemplateRef};
@@ -349,6 +379,10 @@ impl AgentUpdate {
     /// Moves a templated agent to another version of its template, or to
     /// following the newest. The template itself cannot change
     /// (`400 Cannot change template ID of an existing agent.`).
+    ///
+    /// The agent keeps the environment it was created with, even when the
+    /// new version defines another. See
+    /// [A template's environment](crate::agents#a-templates-environment).
     #[must_use]
     pub fn with_template(mut self, template: AgentTemplateRef) -> Self {
         self.template = Some(template);

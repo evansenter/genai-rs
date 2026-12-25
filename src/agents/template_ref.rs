@@ -4,7 +4,8 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 
 /// A template and which version of it: `reviewer@v2`, pinned, or
-/// `reviewer@latest`, which follows every new version.
+/// `reviewer@latest`, which follows every new version, all but its
+/// [environment](crate::agents#a-templates-environment).
 ///
 /// It is the [`template`](super::Agent::template) an agent is made from,
 /// and the [`id`](super::AgentTemplate::id) of a template the API returns,
