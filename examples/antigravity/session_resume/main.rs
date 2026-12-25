@@ -123,7 +123,7 @@ async fn run_one(
     save_path: &str,
     id_file: &Path,
 ) -> Result<String, Box<dyn std::error::Error>> {
-    let mut agent = AntigravityAgent::builder()
+    let agent = AntigravityAgent::builder()
         // Tighter than the 300s DEFAULT_TURN_TIMEOUT an unset budget now
         // resolves to. Set one deliberately either way: with no budget at
         // all — `without_turn_timeout()` — a turn that never ends (a
@@ -179,7 +179,7 @@ async fn run_two(
 ) -> Result<(), Box<dyn std::error::Error>> {
     println!("Resuming conversation: {conversation_id}");
 
-    let mut agent = AntigravityAgent::builder()
+    let agent = AntigravityAgent::builder()
         .with_turn_timeout(std::time::Duration::from_secs(120))
         .with_api_key(api_key.to_string())
         .with_model(genai_rs::DEFAULT_MODEL)

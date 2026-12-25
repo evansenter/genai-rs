@@ -1,72 +1,76 @@
 //! Answers to the lifecycle hooks beyond the tool hooks: session start and
 //! end, pre- and post-turn, tool errors, compaction and stop. Each runs the
-//! user's hook through [`run_hook`], so the turn deadline bounds it, and
-//! maps the result onto the hook's wire answer.
+//! user's hook through [`run_hook`] and maps the result onto the hook's wire
+//! answer. One that panics fails the way its kind can bear: a gate denies,
+//! and the others change nothing.
 
 use super::hooks::{
-    CompactionEvent, LifecycleHooks, StopDecision, StopRequest, ToolFailure, TurnDecision, TurnEnd,
-    TurnStart,
+    CompactionEvent, StopDecision, StopRequest, ToolFailure, TurnDecision, TurnEnd, TurnStart,
 };
 use super::protocol::{self, HookDecision, HookVerdict, LifecycleHook};
-use super::turn::TurnState;
-use super::turn_requests::run_hook;
-use super::{AntigravityAgent, AntigravityError};
+use super::turn_requests::{ClientCode, Note, Running, observe, run_hook};
 
-impl AntigravityAgent {
+impl ClientCode {
     /// Fills `response` for a hook request that is not a tool hook. A hook
     /// this client did not set (or a kind it does not know) gets an empty
     /// result, so the harness never waits.
     pub(super) async fn answer_lifecycle_hook(
-        &mut self,
+        &self,
         request: &protocol::CallHookRequest,
         response: &mut protocol::CallHookResponse,
-        turn: &mut TurnState,
-    ) -> Result<(), AntigravityError> {
-        // A turn being drained has no consumer, so its per-turn hooks get
-        // the answer they would with no hook set: user code neither sees
-        // nor steers a turn the caller abandoned (a stop hook's `Continue`
-        // would keep a halted turn running). Session hooks still run.
-        let hooks = if turn.draining {
-            LifecycleHooks {
-                session_start: self.lifecycle.session_start.clone(),
-                session_end: self.lifecycle.session_end.clone(),
-                ..LifecycleHooks::default()
-            }
-        } else {
-            self.lifecycle.clone()
-        };
+        running: &Running,
+    ) -> Note {
+        let hooks = &self.lifecycle;
         response.empty_result = Some(protocol::EmptyResult {});
 
         if let Some(args) = &request.pre_turn_args {
-            let decision = match hooks.pre_turn {
+            let decision = match hooks.pre_turn.clone() {
                 Some(hook) => {
                     let start = turn_start(args);
-                    turn.running = Some("the pre-turn hook".to_string());
-                    let decision = run_hook(move || hook(&start)).await?;
-                    turn.running = None;
-                    decision
+                    running.set("the pre-turn hook");
+                    run_hook(move || hook(&start))
+                        .await
+                        .unwrap_or_else(|failure| {
+                            tracing::warn!(
+                                "The pre-turn hook failed ({failure}); denying the turn."
+                            );
+                            TurnDecision::Deny {
+                                reason: format!(
+                                    "the pre-turn hook failed: {failure} (failing closed)"
+                                ),
+                            }
+                        })
                 }
                 None => TurnDecision::Allow,
             };
-            turn.pre_turn_denied = matches!(decision, TurnDecision::Deny { .. });
+            let denied = match &decision {
+                TurnDecision::Allow => None,
+                TurnDecision::Deny { reason } => Some(reason.clone()),
+            };
             response.empty_result = None;
             response.pre_turn_result = Some(pre_turn_verdict(decision));
+            return Note::PreTurn { denied };
         } else if let Some(args) = &request.post_turn_args {
-            if let Some(hook) = hooks.post_turn {
+            if let Some(hook) = hooks.post_turn.clone() {
                 let end = TurnEnd {
                     response_text: args.response_text.clone().unwrap_or_default(),
                     trajectory_id: args.trajectory_id.clone(),
                 };
-                turn.running = Some("the post-turn hook".to_string());
-                run_hook(move || hook(&end)).await?;
-                turn.running = None;
+                running.set("the post-turn hook");
+                observe("post-turn", move || hook(&end)).await;
             }
         } else if let Some(args) = &request.on_tool_error_args {
-            if let Some(hook) = hooks.tool_error {
+            if let Some(hook) = hooks.tool_error.clone() {
                 let failure = tool_failure(args);
-                turn.running = Some(format!("the tool-error hook for '{}'", failure.name));
-                let replacement = run_hook(move || hook(&failure)).await?;
-                turn.running = None;
+                running.set(format!("the tool-error hook for '{}'", failure.name));
+                let replacement = run_hook(move || hook(&failure))
+                    .await
+                    .unwrap_or_else(|why| {
+                        tracing::warn!(
+                            "The tool-error hook failed ({why}); keeping the tool's error."
+                        );
+                        None
+                    });
                 if let Some(message) = replacement.filter(|m| !m.trim().is_empty()) {
                     response.empty_result = None;
                     response.on_tool_error_result = Some(protocol::OnToolErrorResult {
@@ -75,24 +79,28 @@ impl AntigravityAgent {
                 }
             }
         } else if let Some(args) = &request.on_compaction_args {
-            if let Some(hook) = hooks.compaction {
+            if let Some(hook) = hooks.compaction.clone() {
                 let event = CompactionEvent {
                     summary: args.summary.clone().unwrap_or_default(),
                     trajectory_id: args.trajectory_id.clone(),
                     step_index: args.step_index,
                 };
-                turn.running = Some("the compaction hook".to_string());
-                run_hook(move || hook(&event)).await?;
-                turn.running = None;
+                running.set("the compaction hook");
+                observe("compaction", move || hook(&event)).await;
             }
         } else if let Some(args) = &request.stop_args {
-            let decision = match hooks.stop {
+            let decision = match hooks.stop.clone() {
                 Some(hook) => {
                     let stop = stop_request(args);
-                    turn.running = Some("the stop hook".to_string());
-                    let decision = run_hook(move || hook(&stop)).await?;
-                    turn.running = None;
-                    decision
+                    running.set("the stop hook");
+                    run_hook(move || hook(&stop))
+                        .await
+                        .unwrap_or_else(|failure| {
+                            tracing::warn!(
+                                "The stop hook failed ({failure}); letting the turn end."
+                            );
+                            StopDecision::Stop
+                        })
                 }
                 None => StopDecision::Stop,
             };
@@ -100,14 +108,13 @@ impl AntigravityAgent {
             response.stop_result = Some(stop_result(decision));
         } else {
             let hook = match request.hook_type {
-                Some(LifecycleHook::OnSessionStart) => hooks.session_start,
-                Some(LifecycleHook::OnSessionEnd) => hooks.session_end,
+                Some(LifecycleHook::OnSessionStart) => hooks.session_start.clone(),
+                Some(LifecycleHook::OnSessionEnd) => hooks.session_end.clone(),
                 _ => None,
             };
             if let Some(hook) = hook {
-                turn.running = Some("a session hook".to_string());
-                run_hook(move || hook()).await?;
-                turn.running = None;
+                running.set("a session hook");
+                observe("session", move || hook()).await;
             } else if !matches!(
                 request.hook_type,
                 Some(LifecycleHook::OnSessionStart | LifecycleHook::OnSessionEnd)
@@ -118,7 +125,7 @@ impl AntigravityAgent {
                 );
             }
         }
-        Ok(())
+        Note::None
     }
 }
 

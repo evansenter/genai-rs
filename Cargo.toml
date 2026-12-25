@@ -233,6 +233,7 @@ antigravity = [
     "dep:tokio-tungstenite",
     "dep:libc",
     "tokio/io-util",
+    "tokio/macros",
     "tokio/net",
     "tokio/process",
     "tokio/rt",

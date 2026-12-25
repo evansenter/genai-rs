@@ -1,15 +1,14 @@
-use super::agent::TurnGuard;
-use super::protocol::{
-    self, OutputEvent, OutputPayload, StepSource, StepState, StepTarget, StepUpdate,
-    TrajectoryState,
-};
+//! What one turn has produced so far: the events for its reader, and the
+//! [`ChatResponse`] they add up to. Which turn a harness message belongs to
+//! is decided in `segments.rs`.
+
+use super::protocol::{self, StepSource, StepState, StepTarget, StepUpdate, TrajectoryState};
 use super::{
-    AgentEvent, AntigravityAgent, AntigravityError, ErrorSeverity, ToolDecision, TurnFailure,
-    streaming,
+    AgentEvent, AntigravityError, ErrorSeverity, ToolDecision, TrajectoryRef, TurnFailure,
+    TurnOrigin, streaming,
 };
 use serde_json::Value;
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
-use std::time::Duration;
+use std::collections::{BTreeSet, HashSet};
 
 /// Model backend HTTP codes that abort the turn (bad request / auth
 /// failures cannot recover by retrying within the turn).
@@ -32,6 +31,9 @@ pub struct ChatResponse {
     structured_output: Option<Value>,
     errors: Vec<String>,
     stop_reason: Option<protocol::StopReason>,
+    pub(super) pending_tasks: bool,
+    pub(super) cancelled: bool,
+    pub(super) shared_with: Vec<TurnOrigin>,
 }
 
 impl ChatResponse {
@@ -42,20 +44,25 @@ impl ChatResponse {
         &self.text
     }
 
-    /// Concatenated thinking text from the turn's completed steps.
+    /// Concatenated thinking text from the agent's completed steps of the
+    /// turn. A subagent's thinking arrives only as
+    /// [`AgentEvent::ThinkingDelta`], which names its trajectory.
     #[must_use]
     pub fn thoughts(&self) -> &str {
         &self.thoughts
     }
 
-    /// Token usage reported for the turn (last report wins).
+    /// The tokens this turn used, its subagents' included. `None` when the
+    /// harness reported none. For the whole session, and for a turn that
+    /// failed, see
+    /// [`AntigravityAgent::total_usage`](super::AntigravityAgent::total_usage).
     #[must_use]
     pub fn usage(&self) -> Option<&protocol::UsageMetadata> {
         self.usage.as_ref()
     }
 
     /// Structured output from the agent's `finish` action, when a response
-    /// schema was configured.
+    /// schema was configured. A subagent's own `finish` is not it.
     #[must_use]
     pub fn structured_output(&self) -> Option<&Value> {
         self.structured_output.as_ref()
@@ -78,263 +85,47 @@ impl ChatResponse {
     pub fn stop_reason(&self) -> Option<&protocol::StopReason> {
         self.stop_reason.as_ref()
     }
-}
 
-impl AntigravityAgent {
-    pub(super) async fn process_event(
-        &mut self,
-        event: OutputEvent,
-        turn: &mut TurnState,
-    ) -> Result<(), AntigravityError> {
-        if let Some(usage) = event.usage_metadata {
-            turn.usage = Some(usage);
-        }
-        match event.payload {
-            Some(OutputPayload::StepUpdate(step)) => self.process_step(*step, turn).await?,
-            Some(OutputPayload::TrajectoryStateUpdate(update)) => {
-                Self::process_trajectory_update(&update, turn)?;
-            }
-            Some(OutputPayload::ToolCall(call)) => self.process_tool_call(call, turn).await?,
-            Some(OutputPayload::CallHookRequest(request)) => {
-                self.process_hook_request(*request, turn).await?;
-            }
-            Some(OutputPayload::PolicyDecisionRequest(request)) => {
-                self.process_policy_decision(request, turn).await?;
-            }
-            Some(OutputPayload::SessionEndResponse(_)) => {}
-            Some(OutputPayload::InitializeConversationResponse(_)) => {
-                tracing::warn!("Unexpected initializeConversationResponse mid-turn; ignoring.");
-            }
-            Some(OutputPayload::Unknown { event_type, data }) => {
-                tracing::warn!("Unknown harness event '{event_type}'; surfacing and continuing.");
-                turn.queue
-                    .push_back(AgentEvent::Unknown { event_type, data });
-            }
-            None => {}
-        }
-        Ok(())
+    /// Whether the agent still had timers or background commands pending
+    /// when it answered. Each starts a turn of its own when it fires or
+    /// ends (see
+    /// [`background_turns`](super::AntigravityAgent::background_turns)).
+    /// A command run as a daemon is not counted: the harness does not
+    /// report it as pending.
+    #[must_use]
+    pub const fn has_pending_tasks(&self) -> bool {
+        self.pending_tasks
     }
 
-    async fn process_step(
-        &mut self,
-        step: StepUpdate,
-        turn: &mut TurnState,
-    ) -> Result<(), AntigravityError> {
-        // Proto3 JSON omits default-valued scalars, so an absent
-        // `step_index` *is* index 0 (and an absent `trajectory_id` is the
-        // empty id) — mapping `None` to the default is the correct
-        // decoding, not a key collision between distinct steps.
-        let step_key = (
-            step.trajectory_id.clone().unwrap_or_default(),
-            step.step_index.unwrap_or_default(),
-        );
-        let is_subagent_step = non_blank(step.parent_trajectory_id.as_deref()).is_some();
-        turn.observe_trajectory(step.trajectory_id.as_deref(), is_subagent_step);
-        let is_main =
-            !is_subagent_step && turn.main_trajectory.as_deref() == step.trajectory_id.as_deref();
-
-        // Debounce bookkeeping: leaving the waiting state clears the
-        // handled-request markers for the step.
-        if step.state != Some(StepState::WaitingForUser) {
-            turn.handled_waits.remove(&step_key);
-        }
-
-        // Deltas stream through from every trajectory (subagents
-        // included), but only the model's own output — see `stream_deltas`.
-        let (thinking_delta, text_delta) = stream_deltas(&step);
-        if let Some(delta) = thinking_delta {
-            turn.queue
-                .push_back(AgentEvent::ThinkingDelta(delta.to_string()));
-        }
-        if let Some(delta) = text_delta {
-            turn.queue
-                .push_back(AgentEvent::TextDelta(delta.to_string()));
-        }
-
-        let is_terminal = matches!(step.state, Some(StepState::Done) | Some(StepState::Error));
-
-        // Completed tool actions surface once. A denied action was already
-        // announced (with its `Denied` decision) at its confirmation step,
-        // so `announced_actions` dedups it here. A call the pre-tool hook (or
-        // the auto policy's verdict) denied has no confirmation step: the
-        // harness turns it into an error step carrying the reason and no
-        // action, which `take_hook_denial` recognizes and names from what
-        // the hook was handed. Anything else reaching a terminal state
-        // executed.
-        if is_terminal {
-            if let Some(denial) = turn.take_hook_denial(&step) {
-                turn.announce_tool_action(
-                    &step_key,
-                    streaming::ToolAction::Denied {
-                        name: denial.name,
-                        args: denial.args,
-                    },
-                    ToolDecision::Denied {
-                        reason: denial.reason,
-                    },
-                    step.trajectory_id.clone(),
-                );
-            } else if let Some(action) = streaming::ToolAction::from_step(&step) {
-                turn.announce_tool_action(
-                    &step_key,
-                    action,
-                    ToolDecision::Allowed,
-                    step.trajectory_id.clone(),
-                );
-            }
-        }
-
-        // Structured output from the finish action.
-        if let Some(finish) = &step.finish
-            && let Some(output) = &finish.output_string
-            && !output.is_empty()
-        {
-            match serde_json::from_str(output) {
-                Ok(value) => turn.structured_output = Some(value),
-                Err(e) => tracing::warn!("Failed to parse structured output JSON: {e}"),
-            }
-        }
-
-        // Errors: fatal model-backend codes abort the turn; everything else
-        // is surfaced as an event and recorded (the harness retries or the
-        // model reacts).
-        turn.record_step_errors(&step, &step_key, is_main)?;
-
-        // Thinking text accumulates from completed steps.
-        if step.state == Some(StepState::Done)
-            && let Some(thinking) = &step.thinking
-            && !thinking.is_empty()
-            && turn.thought_steps.insert(step_key.clone())
-        {
-            if !turn.thoughts.is_empty() {
-                turn.thoughts.push('\n');
-            }
-            turn.thoughts.push_str(thinking);
-        }
-
-        // Final-response candidate: completed model text directed at the
-        // user, on the main trajectory. The last one wins.
-        if is_main
-            && step.source == Some(StepSource::Model)
-            && step.state == Some(StepState::Done)
-            && step.target == Some(StepTarget::User)
-            && let Some(text) = &step.text
-            && !text.is_empty()
-        {
-            turn.final_text = Some(text.clone());
-        }
-
-        // Waiting state: answer confirmation/question requests, debounced —
-        // the harness re-broadcasts them on every internal tick.
-        if step.state == Some(StepState::WaitingForUser) {
-            if step.tool_confirmation_request.is_some()
-                && turn.mark_wait_handled(&step_key, "tool_confirmation_request")
-            {
-                self.answer_tool_confirmation(&step, &step_key, turn)
-                    .await?;
-            }
-            if let Some(questions) = &step.questions_request
-                && turn.mark_wait_handled(&step_key, "questions_request")
-            {
-                self.answer_questions(&step, questions, turn).await?;
-            }
-        }
-        Ok(())
-    }
-
-    /// Routes a trajectory lifecycle update into the turn state.
+    /// Whether a cancel stopped this turn before the agent finished it, so
+    /// the response holds what the turn had produced by then.
     ///
-    /// Only the *main* trajectory's terminal states decide the turn's
-    /// fate: subagent trajectories go idle (and can be cancelled, e.g. by
-    /// a pre-turn hook denial) while the parent keeps running — subagent
-    /// failures surface through their step errors, not here. Associated
-    /// fn (no `&self`) so the routing logic is unit-testable.
-    fn process_trajectory_update(
-        update: &protocol::TrajectoryStateUpdate,
-        turn: &mut TurnState,
-    ) -> Result<(), AntigravityError> {
-        // A trajectory with a parent is a subagent's, whatever its id —
-        // the positive signal harness 0.1.18 added. Without it (0.1.10, or
-        // the root), fall back to "the first trajectory seen this turn".
-        let is_subagent = non_blank(update.parent_trajectory_id.as_deref()).is_some();
-        turn.observe_trajectory(update.trajectory_id.as_deref(), is_subagent);
-        let is_main = !is_subagent
-            && (turn.main_trajectory.is_none()
-                || turn.main_trajectory.as_deref() == update.trajectory_id.as_deref());
-        if is_main && let Some(reason) = &update.stop_reason {
-            turn.stop_reason = Some(reason.clone());
-        }
-        // Harness 0.1.23 can report the error that ends its run on a
-        // non-terminal update (a 503 while waiting for subagents) and then
-        // go idle without it, so the main trajectory's first error is kept
-        // for the terminal update.
-        if is_main && let Some(error) = non_blank(update.error.as_deref()) {
-            turn.trajectory_error
-                .get_or_insert_with(|| error.to_string());
-        }
-        let error = non_blank(update.error.as_deref()).or(turn.trajectory_error.as_deref());
-        // A turn the pre-turn hook refused ends in one of the failing
-        // states below, carrying the hook's reason.
-        let denied = turn.pre_turn_denied;
-        let failure = |otherwise| {
-            if denied {
-                TurnFailure::Denied
-            } else {
-                otherwise
-            }
-        };
-        match update.state {
-            Some(TrajectoryState::Idle) if is_main => {
-                if let Some(error) = error {
-                    // An error ending the turn after the model backend
-                    // failed a call (a 503 whose retries ran out) is that
-                    // failure.
-                    let kind = turn
-                        .backend_status
-                        .map_or(TurnFailure::Trajectory, |(_, status)| {
-                            TurnFailure::ModelBackend { status }
-                        });
-                    return Err(AntigravityError::turn(failure(kind), error));
-                }
-                let response = turn.take_response();
-                turn.finished = true;
-                turn.queue
-                    .push_back(AgentEvent::Finished(Box::new(response)));
-            }
-            Some(TrajectoryState::Cancelled) if is_main => {
-                return Err(AntigravityError::turn(
-                    failure(TurnFailure::Cancelled),
-                    error.unwrap_or("no reason given"),
-                ));
-            }
-            _ => {
-                // Running / waiting-for-tasks / waiting-for-subagents /
-                // subagent idle or cancelled: nothing to do for the parent
-                // turn.
-                //
-                // An *unrecognized* main-trajectory state is different in
-                // kind, though it lands here too: only `Idle` ends a
-                // turn, so if the harness renamed the terminal state (as
-                // 0.1.10 did — `STATE_IDLE` -> `STATE_FULLY_IDLE`) the
-                // turn runs to its timeout with nothing else to show for
-                // it. Record the value so the timeout can name the cause
-                // instead of reporting a bare stall.
-                if is_main
-                    && let Some(state) = &update.state
-                    && let Some(unknown) = state.unknown_state_type()
-                {
-                    turn.unknown_trajectory_states.insert(unknown.to_string());
-                }
-            }
-        }
-        Ok(())
+    /// True for the turn that was cancelled, and for any other turn still
+    /// unfinished when the halt arrived: the harness's halt stops the whole
+    /// session (see [`CancelHandle`](super::CancelHandle)).
+    #[must_use]
+    pub const fn was_cancelled(&self) -> bool {
+        self.cancelled
+    }
+
+    /// The other inputs this turn's reply also answered.
+    ///
+    /// The harness gives one model call everything that is waiting when it
+    /// starts, so a trigger, timer or background command that wakes the
+    /// agent just as a message arrives gets one reply with it. The message's
+    /// turn keeps that reply and names the wake here. If the wake had opened
+    /// a background turn, that turn ends without the reply and names
+    /// [`TurnOrigin::User`]. Empty when the reply answered this turn alone.
+    #[must_use]
+    pub fn shared_with(&self) -> &[TurnOrigin] {
+        &self.shared_with
     }
 }
 
 /// The HTTP status of a model call the backend failed, from a system error
 /// step. The step's `httpCode` holds other codes too, which are not the
 /// backend's.
-fn backend_status(step: &StepUpdate) -> Option<u32> {
+pub(super) fn backend_status(step: &StepUpdate) -> Option<u32> {
     // On 0.1.23 (scripted, 2026-11-09) a 503 with no retries left comes as
     // 503, and an MCP server that failed to load as 2, gRPC's UNKNOWN, on
     // the same "Agent execution terminated" step; either way the harness
@@ -396,7 +187,7 @@ fn stream_deltas(step: &StepUpdate) -> (Option<&str>, Option<&str>) {
 /// `"unavailableReason": ""`). Wherever presence carries meaning — an
 /// error string that fails the turn, a parent id that marks a subagent —
 /// `Some("")` must read as `None`.
-fn non_blank(value: Option<&str>) -> Option<&str> {
+pub(super) fn non_blank(value: Option<&str>) -> Option<&str> {
     value.filter(|v| !v.trim().is_empty())
 }
 
@@ -416,111 +207,178 @@ pub(super) struct HookDenial {
     pub(super) args: Value,
 }
 
+/// A step's identity: its trajectory and its index in it.
+///
+/// Proto3 JSON omits default-valued scalars, so an absent `step_index` *is*
+/// index 0 (and an absent `trajectory_id` is the empty id).
+pub(super) type StepKey = (String, u32);
+
+pub(super) fn step_key(step: &StepUpdate) -> StepKey {
+    (
+        step.trajectory_id.clone().unwrap_or_default(),
+        step.step_index.unwrap_or_default(),
+    )
+}
+
+#[derive(Debug, Default)]
 pub(super) struct TurnState {
-    pub(super) queue: VecDeque<AgentEvent>,
-    pub(super) finished: bool,
+    /// Events not yet handed to the turn's reader.
+    pub(super) events: Vec<AgentEvent>,
     /// Unrecognized *main-trajectory* states seen this turn. Populated
     /// only on the Evergreen `Unknown` path; drives the stall diagnostic
     /// when a turn times out without ever reaching a terminal state.
     unknown_trajectory_states: BTreeSet<String>,
-    main_trajectory: Option<String>,
-    handled_waits: HashMap<(String, u32), HashSet<&'static str>>,
-    announced_actions: HashSet<(String, u32)>,
-    announced_errors: HashSet<(String, u32)>,
-    thought_steps: HashSet<(String, u32)>,
+    announced_actions: HashSet<StepKey>,
+    announced_errors: HashSet<StepKey>,
+    thought_steps: HashSet<StepKey>,
     final_text: Option<String>,
     thoughts: String,
-    usage: Option<protocol::UsageMetadata>,
+    /// What the harness's usage reports have grown by for this turn.
+    pub(super) usage: Option<protocol::UsageMetadata>,
     structured_output: Option<Value>,
     errors: Vec<String>,
     stop_reason: Option<protocol::StopReason>,
     pub(super) hook_denials: Vec<HookDenial>,
-    /// Custom tool calls (by call id) whose outcome `on_post_tool` has
-    /// already seen via the dispatch path.
-    pub(super) reported_calls: HashSet<String>,
-    /// The client-side work in flight (a custom tool or a hook), while it
-    /// runs. Still set when the turn deadline cancels it, which is how the
-    /// timeout error names what held the turn.
-    pub(super) running: Option<String>,
-    pub(super) timeout: Option<Duration>,
-    pub(super) deadline: Option<tokio::time::Instant>,
-    /// Held for the turn's lifetime; dropping the state marks the agent
-    /// idle again (releasing deferred trigger deliveries). `None` for
-    /// throwaway drain states, which run *inside* a caller that already
-    /// holds the real guard.
-    _turn_guard: Option<TurnGuard>,
-    /// The turn is being halted and drained, with no one to consume it:
-    /// its per-turn lifecycle hooks get the answer they would get with no
-    /// hook set, instead of running user code.
-    pub(super) draining: bool,
-    /// The pre-turn hook refused this turn, so its failing end is a
-    /// [`TurnFailure::Denied`].
-    pub(super) pre_turn_denied: bool,
     /// The step index and status of the main trajectory's model call the
     /// backend failed (from a system error step), until the harness goes
     /// on past it (a later model step or error step of that trajectory): a
     /// turn the harness then ends with an error is a
     /// [`TurnFailure::ModelBackend`].
-    backend_status: Option<(u32, u32)>,
+    pub(super) backend_status: Option<(u32, u32)>,
     /// The first error a main-trajectory state update carried this turn,
     /// which fails the turn when it ends even if the terminal update has
     /// none.
-    trajectory_error: Option<String>,
+    pub(super) trajectory_error: Option<String>,
 }
 
 impl TurnState {
-    pub(super) fn new(timeout: Option<Duration>, turn_guard: Option<TurnGuard>) -> Self {
-        Self {
-            queue: VecDeque::new(),
-            finished: false,
-            unknown_trajectory_states: BTreeSet::new(),
-            main_trajectory: None,
-            handled_waits: HashMap::new(),
-            announced_actions: HashSet::new(),
-            announced_errors: HashSet::new(),
-            thought_steps: HashSet::new(),
-            final_text: None,
-            thoughts: String::new(),
-            usage: None,
-            structured_output: None,
-            errors: Vec::new(),
-            stop_reason: None,
-            hook_denials: Vec::new(),
-            reported_calls: HashSet::new(),
-            running: None,
-            timeout,
-            // A timeout too large for the clock (`Duration::MAX`) is no
-            // deadline, as it is for `tokio::time::sleep`.
-            deadline: timeout.and_then(|t| tokio::time::Instant::now().checked_add(t)),
-            _turn_guard: turn_guard,
-            draining: false,
-            pre_turn_denied: false,
-            backend_status: None,
-            trajectory_error: None,
+    /// Records one step of the turn. `trajectory` says whose it is, and
+    /// `is_main` whether that is the main trajectory.
+    pub(super) fn step(
+        &mut self,
+        step: &StepUpdate,
+        trajectory: &TrajectoryRef,
+        is_main: bool,
+    ) -> Result<(), AntigravityError> {
+        let step_key = step_key(step);
+
+        // Deltas stream through from every trajectory (subagents
+        // included), but only the model's own output — see `stream_deltas`.
+        let (thinking_delta, text_delta) = stream_deltas(step);
+        if let Some(delta) = thinking_delta {
+            self.events.push(AgentEvent::ThinkingDelta {
+                text: delta.to_string(),
+                trajectory: trajectory.clone(),
+            });
         }
-    }
-
-    /// Takes the guard that marks the agent busy for the turn's lifetime.
-    /// The turn's state, and so its deadline, exists before the guard: the
-    /// wait for the lock the guard is taken under counts against it.
-    pub(super) fn hold(&mut self, guard: TurnGuard) {
-        self._turn_guard = Some(guard);
-    }
-
-    /// The turn's timeout error, `cause` saying what held it.
-    pub(super) fn timed_out(&self, cause: &str) -> AntigravityError {
-        AntigravityError::Timeout {
-            operation: format!("agent turn ({cause})"),
-            timeout: self.timeout.unwrap_or_default(),
+        if let Some(delta) = text_delta {
+            self.events.push(AgentEvent::TextDelta {
+                text: delta.to_string(),
+                trajectory: trajectory.clone(),
+            });
         }
+
+        // Completed tool actions surface once. A denied action was already
+        // announced (with its `Denied` decision) at its confirmation step,
+        // so `announced_actions` dedups it here. A call the pre-tool hook (or
+        // the auto policy's verdict) denied has no confirmation step: the
+        // harness turns it into an error step carrying the reason and no
+        // action, which `take_hook_denial` recognizes and names from what
+        // the hook was handed. Anything else reaching a terminal state
+        // executed.
+        if matches!(step.state, Some(StepState::Done | StepState::Error)) {
+            if let Some(denial) = self.take_hook_denial(step) {
+                self.announce_tool_action(
+                    &step_key,
+                    streaming::ToolAction::Denied {
+                        name: denial.name,
+                        args: denial.args,
+                    },
+                    ToolDecision::Denied {
+                        reason: denial.reason,
+                    },
+                    trajectory.clone(),
+                );
+            } else if let Some(action) = streaming::ToolAction::from_step(step) {
+                self.announce_tool_action(
+                    &step_key,
+                    action,
+                    ToolDecision::Allowed,
+                    trajectory.clone(),
+                );
+            }
+        }
+
+        // Structured output from the finish action: the agent's, as a
+        // subagent finishes with one of its own.
+        if is_main
+            && let Some(finish) = &step.finish
+            && let Some(output) = &finish.output_string
+            && !output.is_empty()
+        {
+            match serde_json::from_str(output) {
+                Ok(value) => self.structured_output = Some(value),
+                Err(e) => tracing::warn!("Failed to parse structured output JSON: {e}"),
+            }
+        }
+
+        // Errors: fatal model-backend codes abort the turn; everything else
+        // is surfaced as an event and recorded (the harness retries or the
+        // model reacts).
+        self.record_step_errors(step, &step_key, trajectory, is_main)?;
+
+        // The agent's thinking text accumulates from completed steps.
+        if is_main
+            && step.state == Some(StepState::Done)
+            && let Some(thinking) = &step.thinking
+            && !thinking.is_empty()
+            && self.thought_steps.insert(step_key)
+        {
+            if !self.thoughts.is_empty() {
+                self.thoughts.push('\n');
+            }
+            self.thoughts.push_str(thinking);
+        }
+
+        // Final-response candidate: completed model text directed at the
+        // user, on the main trajectory. The last one wins.
+        if is_main
+            && step.source == Some(StepSource::Model)
+            && step.state == Some(StepState::Done)
+            && step.target == Some(StepTarget::User)
+            && let Some(text) = &step.text
+            && !text.is_empty()
+        {
+            self.final_text = Some(text.clone());
+        }
+        Ok(())
     }
 
-    /// The throwaway state `halt_and_drain` answers a stale turn's requests
-    /// with.
-    pub(super) fn draining() -> Self {
-        Self {
-            draining: true,
-            ..Self::new(None, None)
+    /// Notes what a main-trajectory state update says beside its state: why
+    /// the harness stopped early, its error, and a state this client does
+    /// not know.
+    ///
+    /// Harness 0.1.23 can report the error that ends its run on a
+    /// non-terminal update (a 503 while waiting for subagents) and then go
+    /// idle without it, so the first error is kept for the terminal update.
+    pub(super) fn main_state(&mut self, update: &protocol::TrajectoryStateUpdate) {
+        if let Some(reason) = &update.stop_reason {
+            self.stop_reason = Some(reason.clone());
+        }
+        if let Some(error) = non_blank(update.error.as_deref()) {
+            self.trajectory_error
+                .get_or_insert_with(|| error.to_string());
+        }
+        // Only a known state ends a turn, so if the harness renamed the
+        // terminal one (as 0.1.10 did, `STATE_IDLE` to `STATE_FULLY_IDLE`)
+        // the turn runs to its timeout. The value lets the timeout name the
+        // cause instead of reporting a bare stall.
+        if let Some(unknown) = update
+            .state
+            .as_ref()
+            .and_then(TrajectoryState::unknown_state_type)
+        {
+            self.unknown_trajectory_states.insert(unknown.to_string());
         }
     }
 
@@ -542,15 +400,10 @@ impl TurnState {
     /// socket, so the turn simply never starts; `stderr` is the harness's
     /// retained stderr tail, searched for that line.
     ///
-    /// Two more cases name themselves: a custom tool or hook of this
-    /// client's that was still running at the deadline (the stall is on
-    /// this side, not the harness's), and a harness whose installed
-    /// version (`harness_version`) differs from
-    /// [`SUPPORTED_HARNESS_VERSION`](super::SUPPORTED_HARNESS_VERSION).
+    /// A harness whose installed version (`harness_version`) differs from
+    /// [`SUPPORTED_HARNESS_VERSION`](super::SUPPORTED_HARNESS_VERSION) names
+    /// itself too.
     pub(super) fn stall_diagnosis(&self, stderr: &str, harness_version: Option<&str>) -> String {
-        if let Some(running) = &self.running {
-            return format!("agent turn ({running} was still running at the deadline)");
-        }
         let mismatch = super::process::version_mismatch(harness_version);
         let mut causes = Vec::new();
         if !self.unknown_trajectory_states.is_empty() {
@@ -591,19 +444,6 @@ impl TurnState {
         )
     }
 
-    /// Records the turn's main (root) trajectory the first time a
-    /// root-level trajectory id is seen. `is_subagent` — the event carried
-    /// a parent trajectory id — never establishes it, so a subagent event
-    /// arriving first cannot claim the turn.
-    fn observe_trajectory(&mut self, trajectory_id: Option<&str>, is_subagent: bool) {
-        if self.main_trajectory.is_none()
-            && !is_subagent
-            && let Some(id) = non_blank(trajectory_id)
-        {
-            self.main_trajectory = Some(id.to_string());
-        }
-    }
-
     /// Handles a step's error, if it has one. A fatal model-backend status
     /// fails the turn at once. Another backend failure on the main
     /// trajectory is kept for the turn's end until a later model step or
@@ -616,14 +456,15 @@ impl TurnState {
     /// done system step (its message to the model that the subagent went
     /// idle) before it goes idle. A subagent's failure is not kept: its
     /// error is not the turn's. An absent step index is index 0, as
-    /// `process_step` reads it: proto3 JSON omits a zero. Every error that
+    /// [`step_key`] reads it: proto3 JSON omits a zero. Every error that
     /// does not fail the turn
     /// surfaces once, as an [`AgentEvent::Error`], and in the response's
     /// `errors()`.
     fn record_step_errors(
         &mut self,
         step: &StepUpdate,
-        step_key: &(String, u32),
+        step_key: &StepKey,
+        trajectory: &TrajectoryRef,
         is_main: bool,
     ) -> Result<(), AntigravityError> {
         let index = step.step_index.unwrap_or_default();
@@ -669,8 +510,11 @@ impl TurnState {
             // it surfaces as `Severe`; everything else is transient
             // harness-internal noise (retried, model reacts).
             let severity = classify_error_severity(step.error.as_ref().and_then(|e| e.http_code));
-            self.queue
-                .push_back(AgentEvent::Error { message, severity });
+            self.events.push(AgentEvent::Error {
+                message,
+                severity,
+                trajectory: trajectory.clone(),
+            });
         }
         Ok(())
     }
@@ -699,25 +543,6 @@ impl TurnState {
         Some(self.hook_denials.remove(index))
     }
 
-    /// Whether the harness post-tool callback for `call_id` duplicates an
-    /// outcome the custom-tool dispatch path already reported (consuming
-    /// the record). The harness echoes the tool call's own id as the
-    /// callback's `callId`, so the match is exact; a callback with no id
-    /// is never treated as a duplicate.
-    pub(super) fn take_reported_call(&mut self, call_id: Option<&str>) -> bool {
-        non_blank(call_id).is_some_and(|id| self.reported_calls.remove(id))
-    }
-
-    /// Marks a waiting-state request as handled for the step; returns
-    /// `true` on first sighting (the harness re-broadcasts requests on
-    /// every internal tick while waiting).
-    fn mark_wait_handled(&mut self, step_key: &(String, u32), kind: &'static str) -> bool {
-        self.handled_waits
-            .entry(step_key.clone())
-            .or_default()
-            .insert(kind)
-    }
-
     /// Queues a [`AgentEvent::ToolAction`] for a step at most once, keyed on
     /// `step_key`. The first decision seen for a step wins: a `Denied`
     /// announcement at the confirmation step suppresses the later `Allowed`
@@ -726,16 +551,16 @@ impl TurnState {
     /// was queued.
     pub(super) fn announce_tool_action(
         &mut self,
-        step_key: &(String, u32),
+        step_key: &StepKey,
         action: streaming::ToolAction,
         decision: ToolDecision,
-        trajectory_id: Option<String>,
+        trajectory: TrajectoryRef,
     ) -> bool {
         if self.announced_actions.insert(step_key.clone()) {
-            self.queue.push_back(AgentEvent::ToolAction {
+            self.events.push(AgentEvent::ToolAction {
                 action: Box::new(action),
                 decision,
-                trajectory_id,
+                trajectory,
             });
             true
         } else {
@@ -743,8 +568,12 @@ impl TurnState {
         }
     }
 
-    fn take_response(&mut self) -> ChatResponse {
+    /// The response the turn adds up to.
+    pub(super) fn take_response(&mut self) -> ChatResponse {
         ChatResponse {
+            pending_tasks: false,
+            cancelled: false,
+            shared_with: Vec::new(),
             text: self.final_text.take().unwrap_or_default(),
             thoughts: std::mem::take(&mut self.thoughts),
             usage: self.usage.take(),

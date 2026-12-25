@@ -55,6 +55,22 @@ pub struct CallHookRequest {
     pub extra: Map<String, Value>,
 }
 
+impl CallHookRequest {
+    /// The trajectory the hook fired for, whichever hook it is.
+    pub(crate) fn trajectory_id(&self) -> Option<&str> {
+        let pre_turn = self.pre_turn_args.as_ref();
+        pre_turn
+            .and_then(|args| args.trajectory_id.as_deref())
+            .or_else(|| self.post_turn_args.as_ref()?.trajectory_id.as_deref())
+            .or_else(|| self.pre_tool_args.as_ref()?.trajectory_id.as_deref())
+            .or_else(|| self.post_tool_args.as_ref()?.trajectory_id.as_deref())
+            .or_else(|| self.on_tool_error_args.as_ref()?.trajectory_id.as_deref())
+            .or_else(|| self.on_compaction_args.as_ref()?.trajectory_id.as_deref())
+            .or_else(|| self.stop_args.as_ref()?.trajectory_id.as_deref())
+            .filter(|id| !id.is_empty())
+    }
+}
+
 /// `PreToolArgs`.
 ///
 /// `tool_name` is the harness's *step field* name for a builtin

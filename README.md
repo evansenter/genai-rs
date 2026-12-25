@@ -314,7 +314,7 @@ crate speaks its protocol directly, with no Python in the loop:
 # async fn run() -> Result<(), Box<dyn std::error::Error>> {
 use genai_rs::antigravity::{AntigravityAgent, policy};
 
-let mut agent = AntigravityAgent::builder()
+let agent = AntigravityAgent::builder()
     .with_api_key(std::env::var("GEMINI_API_KEY")?)
     .with_model(genai_rs::DEFAULT_MODEL)
     .add_workspace("/path/to/repo")
@@ -336,8 +336,9 @@ its subagents'.
 
 The same `#[tool]` functions work in both modes, and `LOUD_WIRE=1` covers
 harness sessions too. Setup (`pip install google-antigravity==0.1.24`),
-capabilities, policies/hooks, MCP servers, subagents, triggers, and session
-resume are covered in [docs/ANTIGRAVITY.md](docs/ANTIGRAVITY.md).
+capabilities, policies/hooks, MCP servers, subagents, triggers and timers,
+turns the agent starts itself, running several agents, and session resume are
+covered in [docs/ANTIGRAVITY.md](docs/ANTIGRAVITY.md).
 
 Ten runnable examples live in
 [`examples/antigravity/`](examples/antigravity/) — grouped there the way

@@ -1,18 +1,13 @@
 //! # Cancellable Turn — stopping an agent mid-thought
 //!
-//! A long turn you can't interrupt is a hung UI. `cancel_handle()` gives
-//! you a cheap, cloneable handle that can halt an in-flight turn from
-//! anywhere — which matters because `send_streaming` borrows the agent
-//! mutably for the duration, so the streaming loop itself cannot call
-//! `cancel()`.
+//! A long turn you can't interrupt is a hung UI. `start_turn` returns the
+//! turn, and its `cancel_handle()` is a cheap, cloneable handle that stops
+//! that turn from anywhere: a UI button, a signal handler, a watchdog.
 //!
-//! **The part worth reading twice**: a cancelled turn does *not* fail. From
-//! harness 0.1.10 through the pinned 0.1.24 a halt takes the trajectory to
-//! the same terminal state a natural completion does, so the turn resolves
-//! normally, carrying
-//! whatever text it had produced. Treat `cancel()` as "stop early and keep
-//! what you have" — and record the cancellation yourself, because nothing
-//! in the response distinguishes a halted turn from a finished one.
+//! **The part worth reading twice**: a cancelled turn does *not* fail. It
+//! resolves normally, carrying whatever text it had produced, and
+//! `ChatResponse::was_cancelled` says so. Treat `cancel()` as "stop early
+//! and keep what you have".
 //!
 //! (`AntigravityError::Turn` of kind `TurnFailure::Cancelled` is still the
 //! outcome when the *harness* cancels a turn of its own accord. That is a
@@ -20,8 +15,8 @@
 //!
 //! What this example demonstrates that the others don't:
 //!
-//! - **`cancel_handle()` used from another task**, escaping the `&mut`
-//!   borrow the stream holds.
+//! - **`cancel_handle()` used from another task**, while this one reads
+//!   the turn.
 //! - **Cancelling on a condition** — here, once enough text has arrived —
 //!   rather than on a timer that races the model.
 //! - **Partial output is real output**: the text produced before the halt
@@ -42,8 +37,12 @@
 //!   prompt here asks for the essay as the reply, in plain text with no
 //!   tools or files, and sets no pace; `docs/ANTIGRAVITY_BRIDGE_DESIGN.md`
 //!   records how that wording was measured.
-//! - Cancelling before the turn starts is a no-op: there is nothing to halt,
-//!   and the halt is dropped.
+//! - A cancel belongs to its turn: before the message is sent it drops the
+//!   message, and once the turn is over it does nothing.
+//! - Dropping an `AgentTurn` before its end cancels it too; `detach()` lets
+//!   it run on.
+//! - The harness has one halt for the session, so a cancel also stops the
+//!   timers and background commands the agent has set.
 //! - After a halt the harness logs `context canceled` on stderr. That is the
 //!   expected trace of a successful halt, not an error.
 //! - The run fails if the turn runs on past `MUST_END_WITHIN` after the
@@ -82,7 +81,7 @@
 )]
 
 use futures_util::StreamExt;
-use genai_rs::antigravity::{AgentEvent, AntigravityAgent, Capabilities};
+use genai_rs::antigravity::{AgentEvent, AntigravityAgent, Capabilities, ChatResponse};
 use std::error::Error;
 use std::fmt;
 use std::time::{Duration, Instant};
@@ -131,7 +130,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     println!("=== Cancellable Turn ===\n");
 
-    let mut agent = AntigravityAgent::builder()
+    let agent = AntigravityAgent::builder()
         // Deliberately far above what this example needs: the timeout is
         // the *other* mechanism, and letting it fire here would mask
         // whether cancellation worked.
@@ -142,10 +141,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .spawn()
         .await?;
 
-    // Taken BEFORE the stream borrows the agent. This is the whole point
-    // of the handle: `send_streaming` holds `&mut agent` for the turn, so
-    // there is no way to call `agent.cancel()` while consuming it.
-    let handle = agent.cancel_handle();
+    let started = Instant::now();
+    println!("Asking for a long essay, then halting once {HALT_AFTER_CHARS} characters arrive.");
+    let mut turn = agent.start_turn(PROMPT);
+    let handle = turn.cancel_handle();
 
     // The streaming loop signals; a separate task does the halting. A
     // oneshot rather than a flag so the canceller cannot fire twice, and
@@ -154,30 +153,26 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let canceller = tokio::spawn(async move {
         if halt_rx.await.is_err() {
             // Stream ended before the threshold; nothing to halt.
-            return None;
+            return false;
         }
-        Some(handle.cancel().await)
+        handle.cancel();
+        true
     });
 
-    println!("Asking for a long essay, then halting once {HALT_AFTER_CHARS} characters arrive.");
-
-    let started = Instant::now();
     let mut seen = Seen::default();
     let (outcome, halted_at, ended) = {
-        let mut stream = agent.send_streaming(PROMPT).await?;
-
         let mut halt_tx = Some(halt_tx);
         let mut halted_at = None;
 
-        let outcome: Result<String, Box<dyn Error>> = loop {
-            let event = match stream.next().await {
+        let outcome: Result<ChatResponse, Box<dyn Error>> = loop {
+            let event = match turn.next().await {
                 Some(Ok(event)) => event,
                 Some(Err(err)) => break Err(err.into()),
                 None => break Err("the stream ended before the turn finished".into()),
             };
             seen.record(&event);
             match event {
-                AgentEvent::TextDelta(_) => {
+                AgentEvent::TextDelta { .. } => {
                     if seen.text_chars >= HALT_AFTER_CHARS
                         && let Some(tx) = halt_tx.take()
                     {
@@ -191,7 +186,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 }
                 // The turn RESOLVES rather than erroring — this arm is the
                 // one that runs after a cancel, not an error arm.
-                AgentEvent::Finished(response) => break Ok(response.text().trim().to_string()),
+                AgentEvent::Finished(response) => break Ok(*response),
                 // Counted in `seen`, never a halt trigger: see
                 // HALT_AFTER_CHARS.
                 _ => {}
@@ -201,8 +196,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
     };
     let elapsed = ended.duration_since(started);
 
-    let answer = match outcome {
-        Ok(answer) => answer,
+    let response = match outcome {
+        Ok(response) => response,
         Err(err) => {
             canceller.abort();
             let err = match halted_at {
@@ -213,18 +208,14 @@ async fn main() -> Result<(), Box<dyn Error>> {
         }
     };
 
-    match canceller.await.expect("canceller task") {
-        Some(Ok(())) => {}
-        Some(Err(err)) => return fail(agent, &seen, elapsed, err.into()).await,
-        None => {
-            let err = format!(
-                "the turn finished after only {} chars of answer text, below the \
-                 {HALT_AFTER_CHARS} needed to trigger a halt — nothing was cancelled, so \
-                 this run shows nothing",
-                seen.text_chars
-            );
-            return fail(agent, &seen, elapsed, err.into()).await;
-        }
+    if !canceller.await.expect("canceller task") {
+        let err = format!(
+            "the turn finished after only {} chars of answer text, below the \
+             {HALT_AFTER_CHARS} needed to trigger a halt — nothing was cancelled, so \
+             this run shows nothing",
+            seen.text_chars
+        );
+        return fail(agent, &seen, elapsed, err.into()).await;
     }
 
     // The check that proves the halt worked: the turn stopped promptly,
@@ -240,6 +231,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
         );
         return fail(agent, &seen, elapsed, err.into()).await;
     }
+    if !response.was_cancelled() {
+        let err = "the turn finished before the halt reached it";
+        return fail(agent, &seen, elapsed, err.into()).await;
+    }
+    let answer = response.text().trim();
     if answer.is_empty() {
         let err = "the halted turn kept none of the answer text it had streamed";
         return fail(agent, &seen, elapsed, err.into()).await;
@@ -301,13 +297,13 @@ struct Seen {
 impl Seen {
     fn record(&mut self, event: &AgentEvent) {
         match event {
-            AgentEvent::TextDelta(chunk) => {
+            AgentEvent::TextDelta { text, .. } => {
                 self.text_events += 1;
-                self.text_chars += chunk.chars().count();
+                self.text_chars += text.chars().count();
             }
-            AgentEvent::ThinkingDelta(chunk) => {
+            AgentEvent::ThinkingDelta { text, .. } => {
                 self.thinking_events += 1;
-                self.thinking_chars += chunk.chars().count();
+                self.thinking_chars += text.chars().count();
             }
             AgentEvent::ToolAction {
                 action, decision, ..
@@ -316,7 +312,9 @@ impl Seen {
                 self.tool_actions.push(format!("{decision:?} {action}"));
             }
             AgentEvent::ToolCallDispatched { name, .. } => self.tool_calls.push(name.clone()),
-            AgentEvent::Error { message, severity } => {
+            AgentEvent::Error {
+                message, severity, ..
+            } => {
                 self.errors.push(format!("{severity:?}: {message}"));
             }
             AgentEvent::Finished(_) => {}

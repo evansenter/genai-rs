@@ -169,7 +169,7 @@ let fake = FakeGemini::start(vec![
     ModelTurn::text("read it"),
 ])
 .await;
-let mut agent = AntigravityAgent::builder()
+let agent = AntigravityAgent::builder()
     .with_api_key("scripted-placeholder-key")
     .with_model(genai_rs::DEFAULT_MODEL)
     .with_gemini_base_url(fake.base_url())
@@ -195,7 +195,9 @@ answers by request rather than by position, and `system_prompt(n)` and
 The Python SDK options the bridge models are proved in
 `tests/antigravity_scripted/` (options, limits, skills, subagents,
 hooks, lifecycle (the harness dying mid-turn), MCP, policies, triggers,
-cancellation). `parity.rs` holds the guard on the parity table in
+cancellation). `background.rs` and `schedule.rs` cover the turns the agent
+starts itself: which turn each reply belongs to, and that a session nobody
+reads stays up. `parity.rs` holds the guard on the parity table in
 `docs/ANTIGRAVITY_BRIDGE_DESIGN.md`: `.github/scripts/dump_sdk_options.py`
 reads the installed wheel's sources with `ast` (never importing them), and
 the test fails when the wheel exposes an option the table lacks or the
@@ -222,17 +224,21 @@ the harness's tool-schema names (`AbsolutePath`, `CommandLine`), which a
 `LOUD_WIRE` trace or `fake.request_json(0)["tools"]` shows. Two harness
 behaviors to know: it allows the system temp directory besides the
 workspaces, so a file meant to be outside them goes under
-`CARGO_TARGET_TMPDIR`; and a turn with a backgrounded `run_command` does not
-finish until the command does. A test of the turn deadline over a
-synchronous tool that blocks needs
-`#[tokio::test(flavor = "multi_thread", worker_threads = 2)]`: only workers
-drive the timer, and on `#[tokio::test]`'s current-thread runtime, or a
-multi-thread one that gets a single worker on a one-CPU runner, the blocked
-body holds the only one. A deadline test also records when the tool or hook
+`CARGO_TARGET_TMPDIR`; and a backgrounded `run_command` outlives the turn
+that started it, whose response says so with `has_pending_tasks()`, and
+starts a turn of the agent's own when it ends. A deadline test records when the tool or hook
 it blocks on starts, and retries on a fresh agent with a larger budget when
 the deadline fired first (`DEADLINE_BUDGETS`): a slow runner may not reach
 that work within a short budget, and this suite is a required check, so it
 must not flake.
+
+Two layers below it need no harness. The driver's unit tests
+(`src/antigravity/agent_tests.rs`, `agent/opening_tests.rs`) run against a
+stand-in that speaks the WebSocket protocol (`stand_in_tests.rs`), on a
+paused clock where they test a timeout. `driver/segments_tests.rs` replays
+frames captured from the harness (`tests/fixtures/antigravity/`) through the
+code that decides which turn each one belongs to. When a harness bump changes
+the order or shape of those frames, capture them again rather than edit them.
 
 ## Live tests
 

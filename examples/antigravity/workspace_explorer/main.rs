@@ -16,7 +16,7 @@
 //!   (rather than being merely enabled).
 //! - **Typed [`ToolAction`] observation** — matching the streamed action
 //!   variants to build an audit trail, including `decision` (was it
-//!   allowed or denied?) and `trajectory_id` (whose action was it?).
+//!   allowed or denied?) and `trajectory` (whose action was it?).
 //! - **A live `on_pre_tool` gate** — a hook that denies by *content*, not
 //!   just by tool name, which is the thing a static policy cannot express.
 //! - **`on_post_tool`** — recording what each custom call actually
@@ -72,7 +72,6 @@
 )]
 
 use futures_util::StreamExt;
-use genai_rs::CallableFunction;
 use genai_rs::antigravity::{
     AgentEvent, AntigravityAgent, Capabilities, PreToolDecision, ToolAction, policy,
 };
@@ -134,7 +133,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let hook_audit = Arc::clone(&audit);
     let post_audit = Arc::clone(&audit);
 
-    let mut agent = AntigravityAgent::builder()
+    let agent = AntigravityAgent::builder()
         // Tighter than the 300s DEFAULT_TURN_TIMEOUT an unset budget now
         // resolves to. Set one deliberately either way: with no budget at
         // all — `without_turn_timeout()` — a turn that never ends (a
@@ -155,7 +154,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // Read-only builtins are exactly what an explorer needs; the file
         // tools below are all in this set.
         .with_capabilities(Capabilities::read_only())
-        .add_tool(RecordFindingCallable.declaration())
+        .add_tool(RecordFindingCallable)
         // Static policy: the shape of what may run.
         .add_policy(policy::deny_all())
         .add_policy(policy::allow("record_finding"))
@@ -167,29 +166,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // Dynamic gate: policies match on *names*, so they cannot express
         // "this particular call is bad". Content-based refusal lives here.
         .on_pre_tool(move |call| {
-            // The hook is consulted for harness builtins too, and it is
-            // handed the model's arguments under the harness's own schema
-            // names — on 0.1.18 `view_file` sends `AbsolutePath`, the
-            // finders `SearchDirectory`/`SearchPath` plus `Pattern`/`Query`.
-            // Reading only the custom tool's keys would silently allow every
-            // builtin (a missing key indexes to Null), so the gate would
-            // cover recording a secret but not *reading* one. (This list
-            // once held the action-record spellings, `file_path` and
-            // friends, and was dead for exactly that reason.)
-            const ARG_KEYS: [&str; 9] = [
-                "note",
-                "file",
-                "AbsolutePath",
-                "DirectoryPath",
-                "SearchDirectory",
-                "SearchPath",
-                "Pattern",
-                "Query",
-                "file_path",
-            ];
-            let looks_secret = ARG_KEYS
+            // The hook is consulted for harness builtins too, so it covers
+            // reading a secret as well as recording one: the custom tool's
+            // arguments, the finders', and the path a file tool works on.
+            let path = call.path().map(|path| path.to_string_lossy());
+            let looks_secret = ["note", "file", "Pattern", "Query"]
                 .iter()
-                .filter_map(|k| call.args[*k].as_str())
+                .filter_map(|key| call.args[*key].as_str())
+                .chain(path.as_deref())
                 .any(|s| {
                     let s = s.to_lowercase();
                     s.contains("secret") || s.contains("api_key") || s.contains("password")
@@ -228,11 +212,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     println!("--- Exploring ---");
     {
-        let mut stream = agent
-            .send_streaming("Explore this workspace and record what you find.")
-            .await?;
+        let mut turn = agent.start_turn("Explore this workspace and record what you find.");
 
-        while let Some(event) = stream.next().await {
+        while let Some(event) = turn.next().await {
             match event? {
                 // The typed action surface: every harness-executed builtin
                 // arrives here with its decision and originating trajectory.
@@ -262,7 +244,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .push(Audit::HarnessAction { name, allowed });
                 }
                 AgentEvent::Finished(_) => break,
-                AgentEvent::Error { message, severity } => {
+                AgentEvent::Error {
+                    message, severity, ..
+                } => {
                     eprintln!("[error ({severity:?})] {message}");
                 }
                 _ => {}

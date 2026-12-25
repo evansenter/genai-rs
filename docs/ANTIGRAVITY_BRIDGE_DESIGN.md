@@ -12,7 +12,7 @@ user guide `docs/ANTIGRAVITY.md`.
 > `src/antigravity/` and its rustdoc, and the user guide
 > `docs/ANTIGRAVITY.md`; trust those over this file. What *is* kept current here is the record: the harness upgrade
 > table and its findings, the [Python SDK parity
-> table](#python-sdk-parity-google-antigravity-0123), the
+> table](#python-sdk-parity-google-antigravity-0124), the
 > [#494 decision](#interactions-mode-transport-494-decision), and the
 > lessons near the end. Dated harness findings live here, keyed by harness
 > version (D-032); the guide and the rustdoc name the version only.
@@ -37,17 +37,14 @@ Deviations from this design in phase 1:
   and the harness-side auto policy; they are evaluated client-side in the
   pre-tool callback (D-022). `workspace_only` is
   `with_workspace_containment`, on by default.
-- The session transport is driven sequentially by the turn loop (no
-  background reader task); cancellation uses a shared sink handle. A mockable
+- One task per agent, the driver, owns the connection and never stops
+  reading it; custom tools, hooks and policies run beside it. Turns are cut
+  on the echo steps the harness reports for each input (D-085). A mockable
   transport trait was deferred — protocol logic is unit-tested at the serde
-  layer and against the real binary instead.
-- Consequence of the sequential transport: trigger-initiated harness turns
-  are surfaced only when the caller consumes them with
-  `AntigravityAgent::next_trigger_turn` (a pull, not a background reader).
-  Otherwise the next `chat`/`send_streaming` halts a still-running trigger
-  turn and drains its events before sending the user's input (same
-  discipline as per-turn timeout recovery), so trigger turns cannot desync
-  client-driven turns.
+  layer, by replaying captured frames, and against the real binary instead.
+- Turns the agent starts itself (a trigger's, a timer's, a background
+  command's) run like any other, and `AntigravityAgent::background_turns`
+  yields them.
 - `IntoFuture` builder sugar was skipped in favor of an explicit
   `spawn().await`.
 
@@ -217,16 +214,21 @@ protocol into directories (D-021). The layout as of 0.1.24 parity:
 ```text
 src/antigravity/
   mod.rs           Re-exports the public API
-  agent.rs         AntigravityAgent: chat, streaming turns, trigger turns,
+  agent.rs         AntigravityAgent: chat, start_turn, background_turns,
                    shutdown
-  agent/session_lifecycle.rs
-                   The initialization exchange, the session-start hook
-                   during spawn, the session-end hooks during shutdown
-                   (D-065)
+  agent/opening.rs The initialization exchange and the session-start hook
+                   during spawn
+  agent_turn.rs    AgentTurn, CancelHandle, BackgroundTurns, TurnOrigin
+  driver/          The task that owns the connection: mod.rs (the loop, its
+                   writes and tool and hook tasks, the session end), echo.rs
+                   (reads an input's echo step), segments.rs and
+                   segments/receive.rs (which turn each message belongs to;
+                   no I/O)
   builder/         AgentBuilder: mod.rs (setters, spawn), hooks.rs (hook
                    setters), options.rs (model, subagent and harness option
                    setters), workspaces.rs (workspace setters), validate.rs
-                   (spawn-time checks), wire.rs (the HarnessConfig it sends)
+                   (spawn-time checks), policy_targets.rs (a
+                   policy's tool names), wire.rs (the HarnessConfig it sends)
   config.rs        Capabilities, BuiltinTool, ModelTarget, workspaces
   instructions.rs  SystemInstructions: appended, edited or custom prompt
   prompt.rs        Prompt, Media, SlashCommand: what a turn sends
@@ -239,13 +241,14 @@ src/antigravity/
                    (harness precedence, evaluated client-side; D-022)
   lifecycle.rs     Answers to the lifecycle hooks (turn, stop, tool error,
                    compaction, session start/end)
-  turn.rs          One turn: step routing, deltas, terminal steps, deadline
+  turn.rs          One turn's state: step routing, deltas, ChatResponse
   turn_requests.rs Tool calls, pre/post-tool hooks, auto-policy decision
-                   requests, confirmations and questions within a turn
+                   requests, confirmations and questions
   hook_mapping.rs  Harness step/action to ToolInvocation mapping
-  streaming.rs     AgentEvent, ToolAction, ChatResponse
+  streaming.rs     AgentEvent, ToolAction, TrajectoryRef
+  usage.rs         The session's usage and each turn's share of it
   triggers.rs      Interval, custom and file-change triggers; TriggerContext
-  tools.rs         Custom tool dispatch onto FunctionRegistry / ToolService
+  tools.rs         Dispatch to the tools and ToolServices the agent was given
   session.rs       WebSocket transport: connect, send/receive, wire inspection
   handshake.rs     Binary-proto InputConfig/OutputConfig encode/decode
   process.rs       Discovery, spawn, ordered shutdown
@@ -276,12 +279,12 @@ binary messages are hand-encoded; everything else is serde JSON.
 ```rust,ignore
 use genai_rs::antigravity::{AntigravityAgent, policy};
 
-let mut agent = AntigravityAgent::builder()
+let agent = AntigravityAgent::builder()
     .with_api_key(std::env::var("GEMINI_API_KEY")?)   // or with_model_target(...)
     .with_model(genai_rs::DEFAULT_MODEL)
     .with_system_instructions("You are a code-review assistant.")
     .with_workspace("/path/to/repo")
-    .add_tool(get_weather_declaration())               // same #[tool] fns as Interactions
+    .add_tool(GetWeatherCallable)                    // same #[tool] fns as Interactions
     .add_mcp_server(McpServer::stdio("uvx", ["mcp-server-git"]))
     .add_policy(policy::deny_all())
     .add_policy(policy::allow("get_weather"))
@@ -294,10 +297,10 @@ let response = agent.chat("Summarize the diff in HEAD~1").await?;
 println!("{}", response.text());
 
 // Advanced: stream agent steps
-let mut steps = agent.send_streaming("Refactor src/lib.rs").await?;
+let mut steps = agent.start_turn("Refactor src/lib.rs");
 while let Some(event) = steps.next().await {
     match event? {
-        AgentEvent::TextDelta(t) => print!("{t}"),
+        AgentEvent::TextDelta { text, .. } => print!("{text}"),
         AgentEvent::ToolAction { action, decision, .. } => {
             eprintln!("[tool] {action:?} ({decision:?})");
         }
@@ -356,10 +359,10 @@ transports feed one canonical debugging surface:
   through policies, containment both ways, cancellation, a trigger turn,
   backend and tool errors, the turn deadline over a hung async tool, a
   blocking sync tool and a blocking hook, the key-free harness environment
-  under a custom host, the process-tree kill, and every Python SDK option
+  under a custom host, the process-tree kill, turns the agent starts itself, and every Python SDK option
   the bridge models (`tests/antigravity_scripted/`: options, limits,
   skills, subagents, hooks, lifecycle, MCP, policies, triggers,
-  cancellation, and the parity-table guard). This replaced
+  background turns, `schedule`, cancellation, and the parity-table guard). This replaced
   the planned mockable transport trait: it tests the bridge *and* the
   harness behavior it depends on, which a mock of the socket could not. CI runs it in the
   required `Test Suite (antigravity)` job with the key blanked, forks
@@ -411,7 +414,8 @@ now implemented:
   the harness's own prompt, which appended instructions keep, lists the
   workspaces itself.
 - ~~**Trajectory identity on `AgentEvent`s**~~ — done. The `ToolAction`
-  event is now a struct variant carrying `trajectory_id: Option<String>`.
+  event became a struct variant carrying the trajectory's id; every event of a
+  trajectory now carries a `TrajectoryRef`.
   `ToolAction::InvokeSubagent` gained a typed `name` field + a
   `subagent_name()` accessor; harness 0.1.5 emits an empty `invokeSubagent`
   action on the wire (verified via `LOUD_WIRE`), so the name is `None` there
@@ -457,7 +461,7 @@ Lessons from 0.1.18, each now encoded somewhere:
   every agent with no toggle; 0.1.18 made them toggles defaulting off and
   made the system prompt depend on `agent_behavior` (autonomous by
   default, which suppresses `ask_question`). Every toggle is now written
-  explicitly, `schedule` stays off, and behavior is configurable.
+  explicitly, and behavior is configurable.
 
 Probing technique worth reusing: point `GeminiApiEndpoint.base_url` at a
 local capture server and read the harness's model request. It gives the
@@ -481,9 +485,9 @@ Process lifecycle findings (0.1.23, 2026-11-04, same technique):
 - With a custom `baseUrl` and no `apiKey` (or `apiKey: ""`, which proto3
   JSON treats as unset), the harness sends its own environment's
   `GEMINI_API_KEY` to that host. So `with_gemini_base_url` requires a
-  non-blank `with_api_key`, and while a base URL is set the bridge starts
-  the harness without `GEMINI_API_KEY` and `GOOGLE_API_KEY` in its
-  environment. Commands the harness runs inherit its environment.
+  non-blank `with_api_key`. Commands the harness runs inherit its
+  environment, so whenever a key is configured the bridge starts the harness
+  without `GEMINI_API_KEY` and `GOOGLE_API_KEY` (D-086).
 
 Policy, subagent and sandbox findings (0.1.23, 2026-11-05, against a scripted
 model; the sandbox one on CI's runners):
@@ -581,8 +585,8 @@ Turn failures (0.1.23, 2026-11-09, scripted model; D-062):
 Trigger turns and retried model calls (0.1.23, 2026-11-13, scripted model):
 
 - A turn a trigger starts never reaches the pre-turn callback: with
-  `on_pre_turn` refusing every turn, `next_trigger_turn` still returned the
-  trigger turn's answer, and the stop and post-turn callbacks fired for it
+  `on_pre_turn` refusing every turn, the trigger turn still returned its
+  answer, and the stop and post-turn callbacks fired for it
   (a probe for the 2026-11-09 grade counted the same). A `chat` after it
   was refused. `spawn()` warns when the two are set together
   (`test_scripted_a_trigger_turn_skips_the_pre_turn_hook`).
@@ -697,7 +701,7 @@ own:
 
 | Python SDK option | genai-rs | Notes |
 |---|---|---|
-| `Agent.chat` | `AntigravityAgent::chat`, `send_streaming` | Each takes a string or a `Prompt` of text, `Media` and `SlashCommand`s, as Python takes a string or content primitives (see Prompts). |
+| `Agent.chat` | `AntigravityAgent::chat`, `start_turn` | Each takes a string or a `Prompt` of text, `Media` and `SlashCommand`s, as Python takes a string or content primitives (see Prompts). |
 | `Agent.conversation` | Not modeled as an object | Its methods map onto the agent and `ChatResponse` (see Conversation and response). |
 | `Agent.conversation_id`, `AgentConfig.conversation_id` | `conversation_id()`, `with_conversation_id` | Python also checks the id's shape (32+ characters); the harness checks existence. |
 | `Agent.is_started` | Not modeled | A value of `AntigravityAgent` exists only once `spawn()` succeeded. |
@@ -754,16 +758,16 @@ own:
 | Python SDK option | genai-rs | Notes |
 |---|---|---|
 | `Conversation.create` | `AgentBuilder::spawn` | |
-| `Conversation.chat`, `Conversation.send` | `chat`, `send_streaming` | |
-| `Conversation.receive_steps`, `Conversation.receive_chunks`, `ChatResponse.chunks`, `ChatResponse.tool_calls`, `ChatResponse.resolve` | `send_streaming`'s `AgentEvent`s | Steps arrive as `ToolAction` and `Error` events, chunks as `TextDelta` and `ThoughtDelta`; `chat` drives the turn to its end. |
+| `Conversation.chat`, `Conversation.send` | `chat`, `start_turn` | |
+| `Conversation.receive_steps`, `Conversation.receive_chunks`, `ChatResponse.chunks`, `ChatResponse.tool_calls`, `ChatResponse.resolve` | `start_turn`'s `AgentEvent`s, `AgentTurn::response` | Steps arrive as `ToolAction` and `Error` events, chunks as `TextDelta` and `ThinkingDelta`; `chat` waits for the turn's end. |
 | `ChatResponse.text`, `ChatResponse.thoughts`, `ChatResponse.structured_output`, `ChatResponse.stop_reason`, `ChatResponse.usage_metadata`, `Conversation.last_response`, `Conversation.get_last_structured_output`, `Conversation.last_turn_usage` | `ChatResponse::text`, `thoughts`, `structured_output`, `stop_reason`, `usage` | Python's response streams; genai-rs returns it once the turn ends. |
-| `ChatResponse.cancel`, `Conversation.cancel` | `cancel`, `cancel_handle()` | |
+| `ChatResponse.cancel`, `Conversation.cancel` | `AgentTurn::cancel`, `AgentTurn::cancel_handle` | |
 | `Conversation.conversation_id`, `Conversation.sandbox_status` | `conversation_id()`, `sandbox_status()` | |
 | `Conversation.disconnect` | `shutdown` | |
-| `Conversation.wait_for_wakeup` | `next_trigger_turn(wait)` | Waits for a turn the agent starts on its own, then drives it and returns its response. |
-| `Conversation.history`, `Conversation.clear_history`, `Conversation.turn_count`, `Conversation.compaction_indices` | Not modeled | The SDK's own bookkeeping over the steps it has received. genai-rs keeps none, so there is nothing to clear: keep the `send_streaming` events you need, and take compaction step indices from `on_compaction`. A resumed conversation's history is `initial_history()`. |
-| `Conversation.total_usage`, `Conversation.trajectory_usages` | Not modeled | Sums of the per-turn usage: add up `ChatResponse::usage()`. Usage is not split per subagent trajectory. |
-| `Conversation.is_idle`, `Conversation.wait_for_idle` | Not modeled | A turn borrows the agent mutably, so nothing else can run on it mid-turn; `chat` returns once the agent is idle. |
+| `Conversation.wait_for_wakeup` | `background_turns()` | A stream of the turns the agent starts on its own. |
+| `Conversation.history`, `Conversation.clear_history`, `Conversation.turn_count`, `Conversation.compaction_indices` | Not modeled | The SDK's own bookkeeping over the steps it has received. genai-rs keeps none, so there is nothing to clear: keep the `start_turn` events you need, and take compaction step indices from `on_compaction`. A resumed conversation's history is `initial_history()`. |
+| `Conversation.total_usage`, `Conversation.trajectory_usages` | `AntigravityAgent::total_usage`, `usage_by_trajectory` | Both can be read at any time, also after a failure. |
+| `Conversation.is_idle`, `Conversation.wait_for_idle` | Not modeled | A message sent while the agent is at work waits for it, so there is nothing to check first. `chat` returns once the agent has answered, `ChatResponse::has_pending_tasks` says whether timers or commands are left, and `is_alive()` whether the session is. |
 | `Conversation.connection` | Not modeled | The SDK's transport object; genai-rs's session is internal. |
 
 ### Capabilities and builtins
@@ -777,7 +781,7 @@ own:
 | `BuiltinTools.LIST_DIR`, `BuiltinTools.SEARCH_DIR`, `BuiltinTools.FIND_FILE`, `BuiltinTools.VIEW_FILE`, `BuiltinTools.CREATE_FILE`, `BuiltinTools.EDIT_FILE`, `BuiltinTools.RUN_COMMAND`, `BuiltinTools.ASK_QUESTION`, `BuiltinTools.INVOKE_SUBAGENT`, `BuiltinTools.GENERATE_IMAGE`, `BuiltinTools.SEARCH_WEB`, `BuiltinTools.READ_URL_CONTENT`, `BuiltinTools.FINISH` | `BuiltinTool::*` | Same wire names. |
 | `BuiltinTools.START_SUBAGENT` | `policy::*("start_subagent")` | A policy alias for `invoke_subagent`, as Python keeps the enum alias. |
 | `types.normalize_builtin_tool_name` | Not modeled | Maps the deprecated `start_subagent` to `invoke_subagent`; genai-rs's policies take either name. |
-| `BuiltinTools.SCHEDULE` | Not modeled | A self-scheduled turn starts whenever the harness decides, and its events would land in a `chat` turn that starts meanwhile: the harness marks no turn boundary the client could tell apart. Trigger turns avoid this because the bridge serializes their delivery with `chat`; `next_trigger_turn` consumes those. Written disabled. |
+| `BuiltinTools.SCHEDULE` | `BuiltinTool::Schedule` | Write-capable, so the safety gate asks for a policy. A timer that fires starts a turn that `background_turns()` yields (D-085). |
 | `BuiltinTools.read_only`, `BuiltinTools.none`, `BuiltinTools.all_tools` | `Capabilities::read_only`, `none`, `all` | genai-rs's read-only set keeps the three finders and leaves out `read_url_content` (egress) and `schedule`. |
 | `BuiltinTools.default`, `BuiltinTools.deprecated`, `BuiltinTools.file_tools`, `BuiltinTools.minimal`, `BuiltinTools.nondestructive` | Not modeled (presets) | Tool lists; build them with `Capabilities::none().enable(..)`. |
 | `CapabilitiesConfig.run_command_config`, `SubagentCapabilities.run_command_config`, `RunCommandConfig.timeout_seconds`, `RunCommandConfig.enable_daemons`, `RunCommandConfig.enable_sandbox` | `Capabilities::with_run_command(RunCommandOptions)` | Timeout kills the command; daemons add `IsDaemon` to the schema. |
@@ -854,7 +858,7 @@ own:
 
 | Python SDK option | genai-rs | Notes |
 |---|---|---|
-| `AgentConfig.triggers`, `triggers.every` | `add_trigger(TriggerConfig::new(message, interval))` | A trigger's turn is driven by `next_trigger_turn`, on request; Python consumes it in the background. A background consumer needs turn processing moved off `&mut self` into a task of its own, tracked in #535. |
+| `AgentConfig.triggers`, `triggers.every` | `add_trigger(TriggerConfig::new(message, interval))` | A trigger's turn runs in the background, as in Python; `background_turns()` yields it. |
 | `triggers.trigger`, `TriggerContext.send` | `add_custom_trigger(\|ctx\| async move { ctx.send(..).await })` | Sends wait while a turn runs. |
 | `triggers.on_file_change` | `triggers::on_file_change(path, poll_interval, callback)` | Polls size and modification time (no OS watcher dependency); skips the directories `watchfiles` skips. Changes made during a turn reach the callback as one batch once the agent is idle. |
 | `FileChange.kind`, `FileChange.path`, `FileChangeKind.ADDED`, `FileChangeKind.MODIFIED`, `FileChangeKind.DELETED` | `triggers::FileChange`, `FileChangeKind` | What the callback is handed. |
@@ -969,9 +973,31 @@ Revisit if a release brings the mode back (the release watch reports any
 `use_interactions_api` in a new wheel) or the bespoke proto shows signs of
 deprecation.
 
+### Hook arguments, failures and usage (0.1.24, 2026-12-25)
+
+Against a scripted model:
+
+- The harness decodes a tool call's arguments ignoring the case of their
+  names, and takes the last of two that match: `{"AbsolutePath": a,
+  "absolutepath": b}` opens `b`, and the pre-tool callback is handed both. So
+  `ToolInvocation::path()` and `command_line()` read a name in any case, and
+  return `None` for one given twice.
+- `ToolResponse.errorMessage` makes a custom tool's call a failed one: the
+  tool-error callback fires, and its replacement text, or the message,
+  reaches the model. An `{"error": ..}` result does neither.
+- `usageUpdate` is cumulative over the session, per trajectory and in total,
+  and comes after each model call, before the state that ends the turn. The
+  initialization response carries the sums of a resumed conversation.
+- A `schedule` call takes `DurationSeconds` (a number) or `CronExpression`,
+  with `Prompt`, `TimerCondition`, `MaxIterations` and `IsDaemon`. A pending
+  timer that is not a daemon leaves the trajectory in
+  `STATE_WAITING_FOR_TASKS`; when it fires, the harness echoes a
+  `SOURCE_SYSTEM` step whose sender is `<conversation>/task-N`. It asks no
+  pre-turn callback for that turn. A halt cancels every timer.
+
 ### Still open
 
 - **`harness fetch`** (download + extract the matching wheel binary).
-- The not-modeled rows of the [parity table](#python-sdk-parity-google-antigravity-0123)
+- The not-modeled rows of the [parity table](#python-sdk-parity-google-antigravity-0124)
   that are product decisions: Vertex AI, the OpenAI-compatible and LiteRT
-  backends, workflows, and `schedule`.
+  backends, and workflows.

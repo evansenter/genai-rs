@@ -5,10 +5,9 @@ had already produced.
 
 ## Overview
 
-`send_streaming` borrows the agent mutably for the whole turn, so the
-streaming loop itself cannot call `cancel()`. `cancel_handle()` returns a
-cheap, cloneable handle that escapes that borrow — hand copies to a UI
-button, a signal handler, and a watchdog at once.
+`start_turn` returns the turn, and the turn's `cancel_handle()` is a cheap,
+cloneable handle that stops it from anywhere — hand copies to a UI button,
+a signal handler, and a watchdog at once.
 
 This example asks for a long essay and halts once 200 characters of
 *answer text* have streamed, then shows the partial answer that survived.
@@ -19,12 +18,9 @@ thinking, tool actions and the harness's error steps).
 
 ## The part worth reading twice
 
-**A cancelled turn does not fail.** From harness 0.1.10 through the pinned
-0.1.23 a halt takes the trajectory to the same terminal state a natural
-completion does, so the
-turn resolves normally, carrying whatever text it had produced. Nothing in
-the response distinguishes a halted turn from a finished one — record that
-on your side if it matters.
+**A cancelled turn does not fail.** It resolves normally, carrying whatever
+text it had produced, and `ChatResponse::was_cancelled` tells it from a
+finished one.
 
 (`AntigravityError::Turn` of kind `TurnFailure::Cancelled` is still the
 outcome when the *harness* cancels a turn of its own accord. Different
@@ -34,7 +30,7 @@ event.)
 
 | Surface | Why it matters |
 |---------|----------------|
-| `cancel_handle()` from another task | The only way to reach the agent mid-turn |
+| `cancel_handle()` from another task | Stops a turn that something else is reading |
 | Cancelling on a condition | A timer races the model; real output does not |
 | Partial output | The text produced before the halt is in the response |
 | Contrast with `with_turn_timeout` | The timeout *errors* and discards the turn; cancel succeeds and keeps it |
@@ -64,8 +60,10 @@ LOUD_WIRE=haltRequest,trajectoryStateUpdate cargo run --example cancellable_turn
   essay as the reply, in plain text with no tools or files, and sets no
   pace; `docs/ANTIGRAVITY_BRIDGE_DESIGN.md` records how that wording was
   measured.
-- **Take the handle before starting the turn.**
-- **Cancelling before any output is a no-op** — there is no turn to halt
-  yet and the request is dropped.
+- **A cancel belongs to its turn.** Before the message is sent it drops the
+  message, and once the turn is over it does nothing.
+- **Dropping the turn cancels it too**; `detach()` lets it run on unread.
+- **The harness has one halt for the session**, so a cancel also stops the
+  timers and background commands the agent has set.
 - The harness's `context canceled` stderr line is the expected trace of a
   successful halt, not an error to alert on.

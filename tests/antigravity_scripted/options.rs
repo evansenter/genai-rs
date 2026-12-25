@@ -5,7 +5,7 @@
 use super::*;
 use genai_rs::antigravity::protocol::StopReason;
 use genai_rs::antigravity::{
-    AgentEventStream, Budget, ErrorSeverity, InlineSkill, RetryConfig, RunCommandOptions,
+    AgentTurn, Budget, ErrorSeverity, InlineSkill, RetryConfig, RunCommandOptions,
     SessionContinuation, Subagent, SystemInstructions,
 };
 
@@ -37,7 +37,7 @@ Body.
     // A string is added to the harness's prompt, which keeps its workspace
     // list (no note of ours is needed) and its skills list.
     let fake = FakeGemini::start(vec![ModelTurn::text("ok")]).await;
-    let mut agent = scripted_agent(&fake)
+    let agent = scripted_agent(&fake)
         .add_workspace(root.as_ref())
         .add_skills_path(skills.path().to_string_lossy())
         .with_system_instructions("APPENDED-MARK-4471")
@@ -58,7 +58,7 @@ Body.
 
     // The harness's prompt with its identity replaced.
     let fake = FakeGemini::start(vec![ModelTurn::text("ok")]).await;
-    let mut agent = scripted_agent(&fake)
+    let agent = scripted_agent(&fake)
         .with_system_instructions(
             SystemInstructions::harness_default().with_identity("You are IDENTITY-MARK-4472."),
         )
@@ -76,7 +76,7 @@ Body.
     // Custom instructions replace it: no harness workspace list, so the
     // workspace note comes back.
     let fake = FakeGemini::start(vec![ModelTurn::text("ok")]).await;
-    let mut agent = scripted_agent(&fake)
+    let agent = scripted_agent(&fake)
         .add_workspace(root.as_ref())
         .with_system_instructions(SystemInstructions::custom("CUSTOM-MARK-4473"))
         .spawn()
@@ -101,7 +101,7 @@ async fn test_scripted_section_titles_and_the_workspace_setter_reach_the_prompt(
     // A retitled appended section; `with_workspace` replaces the workspace
     // added before it.
     let fake = FakeGemini::start(vec![ModelTurn::text("ok")]).await;
-    let mut agent = scripted_agent(&fake)
+    let agent = scripted_agent(&fake)
         .add_workspace(decoy.to_string_lossy())
         .with_workspace(root.to_string_lossy())
         .with_system_instructions(
@@ -126,7 +126,7 @@ async fn test_scripted_section_titles_and_the_workspace_setter_reach_the_prompt(
 
     // A retitled custom prompt: its tag is the title, not `System`.
     let fake = FakeGemini::start(vec![ModelTurn::text("ok")]).await;
-    let mut agent = scripted_agent(&fake)
+    let agent = scripted_agent(&fake)
         .with_system_instructions(
             SystemInstructions::custom("CUSTOM-TITLED-4476").with_title("custom_title"),
         )
@@ -160,7 +160,7 @@ async fn test_scripted_capabilities_choose_the_declared_builtins() {
     ];
     for (capabilities, tool, declared) in cases {
         let fake = FakeGemini::start(vec![ModelTurn::text("ok")]).await;
-        let mut agent = scripted_agent(&fake)
+        let agent = scripted_agent(&fake)
             .with_capabilities(capabilities)
             .add_policy(policy::allow_all())
             .spawn()
@@ -185,7 +185,7 @@ async fn test_scripted_capabilities_choose_the_declared_builtins() {
 #[ignore = "Requires localharness binary"]
 async fn test_scripted_model_options_reach_the_model_request() {
     let fake = FakeGemini::start(vec![ModelTurn::text("ok")]).await;
-    let mut agent = scripted_agent(&fake)
+    let agent = scripted_agent(&fake)
         .with_thinking_level(genai_rs::ThinkingLevel::Low)
         .with_service_tier(genai_rs::ServiceTier::Flex)
         .with_max_output_tokens(1234)
@@ -223,7 +223,7 @@ async fn test_scripted_model_options_reach_the_model_request() {
         (genai_rs::ThinkingLevel::XHigh, "xhigh"),
     ] {
         let fake = FakeGemini::start(vec![ModelTurn::text("ok")]).await;
-        let mut agent = scripted_agent(&fake)
+        let agent = scripted_agent(&fake)
             .with_thinking_level(level)
             .spawn()
             .await
@@ -256,7 +256,7 @@ async fn test_scripted_generate_image_calls_the_image_model() {
         }
     })
     .await;
-    let mut agent = scripted_agent(&fake)
+    let agent = scripted_agent(&fake)
         .add_workspace(workspace.path().to_string_lossy())
         .with_image_model("scripted-image-model")
         .with_capabilities(Capabilities::read_only().enable(BuiltinTool::GenerateImage))
@@ -289,7 +289,7 @@ async fn test_scripted_budget_stops_the_turn_with_its_stop_reason() {
     let a = write_file(&workspace, "a.txt", "a");
     let b = write_file(&workspace, "b.txt", "b");
     let fake = FakeGemini::start(vec![view_file(&a), view_file(&b), ModelTurn::text("x")]).await;
-    let mut agent = scripted_agent(&fake)
+    let agent = scripted_agent(&fake)
         .add_workspace(workspace.path().to_string_lossy())
         .with_budget(Budget::new().with_max_tool_calls(1))
         .spawn()
@@ -311,7 +311,7 @@ async fn test_scripted_retry_config_decides_whether_a_503_ends_the_turn() {
     let unavailable = || ModelTurn::error(503, "scripted-unavailable");
     // No retries: the first 503 ends the turn.
     let fake = FakeGemini::start(vec![unavailable(), ModelTurn::text("recovered-2201")]).await;
-    let mut agent = scripted_agent(&fake)
+    let agent = scripted_agent(&fake)
         .with_retry(RetryConfig::new().with_max_api_retries(0))
         .spawn()
         .await
@@ -336,7 +336,7 @@ async fn test_scripted_retry_config_decides_whether_a_503_ends_the_turn() {
 
     // Retries: the harness calls again and the turn recovers.
     let fake = FakeGemini::start(vec![unavailable(), ModelTurn::text("recovered-2201")]).await;
-    let mut agent = scripted_agent(&fake)
+    let agent = scripted_agent(&fake)
         .with_retry(
             RetryConfig::new()
                 .with_max_api_retries(2)
@@ -352,7 +352,7 @@ async fn test_scripted_retry_config_decides_whether_a_503_ends_the_turn() {
 
 /// Reads a turn's stream to its end: its error events, and how it ended.
 async fn errors_until_the_end(
-    mut stream: AgentEventStream<'_>,
+    mut stream: AgentTurn,
 ) -> (
     Vec<(String, ErrorSeverity)>,
     Result<ChatResponse, AntigravityError>,
@@ -360,7 +360,9 @@ async fn errors_until_the_end(
     let mut errors = Vec::new();
     while let Some(event) = stream.next().await {
         match event {
-            Ok(AgentEvent::Error { message, severity }) => errors.push((message, severity)),
+            Ok(AgentEvent::Error {
+                message, severity, ..
+            }) => errors.push((message, severity)),
             Ok(AgentEvent::Finished(response)) => return (errors, Ok(*response)),
             Ok(_) => {}
             Err(e) => return (errors, Err(e)),
@@ -390,8 +392,8 @@ async fn test_scripted_a_retried_503_is_a_transient_event_and_not_the_turns_fail
 
     // Retried, then answered: the turn succeeds, with the 503 reported.
     let fake = FakeGemini::start(vec![unavailable(), ModelTurn::text("recovered-2204")]).await;
-    let mut agent = retrying(&fake).spawn().await.expect("spawn");
-    let stream = agent.send_streaming("hi").await.expect("stream starts");
+    let agent = retrying(&fake).spawn().await.expect("spawn");
+    let stream = agent.start_turn("hi");
     let (errors, end) = errors_until_the_end(stream).await;
     let response = end.expect("the retry recovers the turn");
     assert_eq!(response.text(), "recovered-2204");
@@ -409,8 +411,8 @@ async fn test_scripted_a_retried_503_is_a_transient_event_and_not_the_turns_fail
         ModelTurn::call("no_such_tool_2205", json!({"a": 1})),
     ])
     .await;
-    let mut agent = retrying(&fake).spawn().await.expect("spawn");
-    let stream = agent.send_streaming("hi").await.expect("stream starts");
+    let agent = retrying(&fake).spawn().await.expect("spawn");
+    let stream = agent.start_turn("hi");
     let (errors, end) = errors_until_the_end(stream).await;
     let Err(AntigravityError::Turn { kind, message }) = &end else {
         panic!("the unusable output ends the turn: {end:?}");
@@ -459,7 +461,7 @@ async fn test_scripted_run_command_options_and_truncation_change_what_runs() {
     // Truncation cuts a long output; daemons put IsDaemon on the schema.
     let fake =
         FakeGemini::start(vec![run_command(words, &ws, 5000), ModelTurn::text("done")]).await;
-    let mut agent = agent_with(
+    let agent = agent_with(
         &fake,
         shell().with_run_command(RunCommandOptions::new().with_daemons(true)),
     )
@@ -478,7 +480,7 @@ async fn test_scripted_run_command_options_and_truncation_change_what_runs() {
     // The same command untruncated, and without IsDaemon.
     let fake =
         FakeGemini::start(vec![run_command(words, &ws, 5000), ModelTurn::text("done")]).await;
-    let mut agent = agent_with(&fake, shell()).spawn().await.expect("spawn");
+    let agent = agent_with(&fake, shell()).spawn().await.expect("spawn");
     agent.chat("print").await.expect("turn");
     assert!(function_response_text(&fake, 1).contains("word001"));
     assert!(
@@ -496,7 +498,7 @@ async fn test_scripted_run_command_options_and_truncation_change_what_runs() {
         ModelTurn::text("gave up"),
     ])
     .await;
-    let mut agent = agent_with(
+    let agent = agent_with(
         &fake,
         shell()
             .with_run_command(RunCommandOptions::new().with_timeout(Duration::from_millis(1500))),
@@ -524,11 +526,16 @@ async fn test_scripted_harness_env_reaches_commands() {
     let workspace = scratch_dir("agy-scripted-env2");
     let ws = workspace.path().canonicalize().unwrap();
     let fake = FakeGemini::start(vec![
-        run_command("echo \"probe=[$AGY_SCRIPTED_PROBE]\"", &ws, 5000),
+        // Whether the keys are set, never their values.
+        run_command(
+            "echo \"probe=[$AGY_SCRIPTED_PROBE] gemini=[${GEMINI_API_KEY:+set}] google=[${GOOGLE_API_KEY:+set}]\"",
+            &ws,
+            5000,
+        ),
         ModelTurn::text("checked"),
     ])
     .await;
-    let mut agent = scripted_agent(&fake)
+    let agent = scripted_agent(&fake)
         .add_workspace(ws.to_string_lossy())
         .with_capabilities(Capabilities::read_only().enable(BuiltinTool::RunCommand))
         .add_policy(policy::allow_all())
@@ -538,7 +545,10 @@ async fn test_scripted_harness_env_reaches_commands() {
         .expect("spawn");
     agent.chat("check").await.expect("turn");
     let told = function_response_text(&fake, 1);
-    assert!(told.contains("probe=[env-value-6630]"), "{told}");
+    assert!(
+        told.contains("probe=[env-value-6630] gemini=[] google=[]"),
+        "{told}"
+    );
     agent.shutdown().await.expect("shutdown");
 }
 
@@ -556,7 +566,7 @@ async fn test_scripted_compaction_threshold_compacts_and_fires_the_hook() {
     .await;
     let summaries: Arc<Mutex<Vec<String>>> = Arc::default();
     let seen = Arc::clone(&summaries);
-    let mut agent = scripted_agent(&fake)
+    let agent = scripted_agent(&fake)
         .with_compaction_threshold(8000)
         .on_compaction(move |event| seen.lock().unwrap().push(event.summary.clone()))
         .spawn()
@@ -583,7 +593,7 @@ async fn test_scripted_inline_skills_reach_the_model() {
         ModelTurn::text("looked"),
     ])
     .await;
-    let mut agent = scripted_agent(&fake)
+    let agent = scripted_agent(&fake)
         .add_inline_skill(InlineSkill::new(
             "scripted-skill",
             "SKILL-DESCRIPTION-3301",
@@ -617,7 +627,7 @@ async fn test_scripted_response_schema_is_the_finish_tools_parameters() {
         ModelTurn::text("unreached"),
     ])
     .await;
-    let mut agent = scripted_agent(&fake)
+    let agent = scripted_agent(&fake)
         .with_response_schema(schema.clone())
         .spawn()
         .await
@@ -643,7 +653,7 @@ async fn test_scripted_app_data_dir_holds_the_conversations_working_files() {
     let app_data = scratch_dir("agy-scripted-appdata");
     let dir = app_data.path().to_string_lossy().into_owned();
     let fake = FakeGemini::start(vec![ModelTurn::text("ok")]).await;
-    let mut agent = scripted_agent(&fake)
+    let agent = scripted_agent(&fake)
         .with_app_data_dir(&dir)
         .spawn()
         .await
@@ -713,7 +723,7 @@ async fn test_scripted_sandbox_confines_what_commands_write() {
             ModelTurn::text("done"),
         ])
         .await;
-        let mut agent = scripted_agent(&fake)
+        let agent = scripted_agent(&fake)
             .add_workspace(ws.to_string_lossy())
             .with_capabilities(
                 Capabilities::read_only()
@@ -759,7 +769,7 @@ async fn test_scripted_every_option_together_is_accepted_and_runs_a_turn() {
     // at init and run a turn under it.
     let workspace = scratch_dir("agy-scripted-all");
     let fake = FakeGemini::start(vec![ModelTurn::text("all-options-6601")]).await;
-    let mut agent = scripted_agent(&fake)
+    let agent = scripted_agent(&fake)
         .add_workspace(workspace.path().to_string_lossy())
         .with_system_instructions(
             SystemInstructions::harness_default()
@@ -821,7 +831,7 @@ async fn test_scripted_prompt_media_and_slash_commands_reach_the_model() {
 
     // Media goes to the model as inline data, after the text.
     let fake = FakeGemini::start(vec![ModelTurn::text("ok")]).await;
-    let mut agent = scripted_agent(&fake).spawn().await.expect("spawn");
+    let agent = scripted_agent(&fake).spawn().await.expect("spawn");
     let prompt = Prompt::new().add_text("PROMPT-TEXT-4401").add_media(
         Media::new(b"PNG-BYTES-4402".to_vec(), "image/png")
             .with_description("DESCRIPTION-MARK-4404"),
@@ -851,7 +861,7 @@ async fn test_scripted_prompt_media_and_slash_commands_reach_the_model() {
 
     // A slash command reaches the model as its `/name` before the text.
     let fake = FakeGemini::start(vec![ModelTurn::text("ok")]).await;
-    let mut agent = scripted_agent(&fake).spawn().await.expect("spawn");
+    let agent = scripted_agent(&fake).spawn().await.expect("spawn");
     let prompt = Prompt::new()
         .add_slash_command(SlashCommand::Plan)
         .add_text("PLAN-TEXT-4403");

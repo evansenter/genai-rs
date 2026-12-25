@@ -16,7 +16,7 @@
 //! - A custom `#[tool]` function shared with a subagent
 //! - Subagent registration (`add_subagent` + `BuiltinTool::InvokeSubagent`)
 //! - Structured output via `with_response_schema` (the `finish` tool schema)
-//! - Live step streaming (`send_streaming` + `AgentEvent`)
+//! - Live step streaming (`start_turn` + `AgentEvent`)
 //!
 //! ## Things to know
 //!
@@ -105,7 +105,6 @@
 mod report;
 
 use futures_util::StreamExt;
-use genai_rs::CallableFunction;
 use genai_rs::antigravity::{
     AgentEvent, AntigravityAgent, BuiltinTool, Capabilities, ErrorSeverity, PreToolDecision,
     Subagent, ToolAction, ToolDecision, policy,
@@ -201,7 +200,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         )
         .add_tool("classify_severity");
 
-    let mut agent = AntigravityAgent::builder()
+    let agent = AntigravityAgent::builder()
         .with_api_key(api_key)
         .with_model(genai_rs::DEFAULT_MODEL)
         .with_system_instructions(AUDITOR_INSTRUCTIONS)
@@ -209,7 +208,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         // Read-only built-ins plus subagent delegation. invoke_subagent is
         // write-capable, so spawn() requires a policy below (safety gate).
         .with_capabilities(Capabilities::read_only().enable(BuiltinTool::InvokeSubagent))
-        .add_tool(ClassifySeverityCallable.declaration())
+        .add_tool(ClassifySeverityCallable)
         .add_subagent(file_auditor)
         // Deny by default; allow exactly the tools this audit needs.
         // Exact-name rules beat the deny_all() wildcard, so order is free.
@@ -236,27 +235,24 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 if !FILE_TOOLS.contains(&call.name.as_str()) {
                     return PreToolDecision::Allow;
                 }
-                // Fail closed: a file tool whose path this hook cannot find
-                // is denied, not waved through. A gate keyed on an argument
-                // name that is not there allows *everything* — exactly how
-                // this check sat dead for a harness release, reading the
-                // action-record keys (`filePath`) while the hook was being
-                // handed the model's arguments (`AbsolutePath`).
-                let Some(path) = tool_path(&call.args) else {
-                    println!("[pre-tool hook] denied {}: no recognizable path", call.name);
+                // Fail closed: a file tool whose path cannot be read is
+                // denied, not waved through.
+                let Some(path) = call.path() else {
+                    println!("[pre-tool hook] denied {}: no readable path", call.name);
                     return PreToolDecision::deny("Could not determine the target path.");
                 };
-                if !path.starts_with(workspace.as_str()) {
+                if !path.starts_with(&workspace) {
                     println!(
-                        "[pre-tool hook] denied {} outside workspace: {path}",
-                        call.name
+                        "[pre-tool hook] denied {} outside workspace: {}",
+                        call.name,
+                        path.display()
                     );
                     return PreToolDecision::deny(format!(
                         "Path is outside the workspace {workspace}; stay inside it."
                     ));
                 }
-                if call.name == "view_file" && path.contains(".env") {
-                    println!("[pre-tool hook] denied view_file on {path}");
+                if call.name == "view_file" && path.to_string_lossy().contains(".env") {
+                    println!("[pre-tool hook] denied view_file on {}", path.display());
                     return PreToolDecision::deny(
                         "Secret files are off-limits; report them as findings instead.",
                     );
@@ -289,8 +285,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
     // delegation, custom-tool dispatches, and the final structured report.
     let mut final_response = None;
     {
-        let mut stream = agent.send_streaming(AUDIT_TASK).await?;
-        while let Some(event) = stream.next().await {
+        let mut turn = agent.start_turn(AUDIT_TASK);
+        while let Some(event) = turn.next().await {
             match event? {
                 AgentEvent::ToolAction {
                     action, decision, ..
@@ -298,16 +294,18 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 AgentEvent::ToolCallDispatched { name, .. } => {
                     println!("[custom tool dispatched] {name}");
                 }
-                AgentEvent::ThinkingDelta(_) => {
+                AgentEvent::ThinkingDelta { .. } => {
                     // Progress dots keep the stream visibly alive.
                     print!(".");
                     stdout().flush()?;
                 }
-                AgentEvent::TextDelta(_) => {}
+                AgentEvent::TextDelta { .. } => {}
                 // Severe errors are serious but do NOT end the turn (a
                 // turn-ending failure surfaces as AntigravityError instead);
                 // transient ones are harness-internal noise safe to ignore.
-                AgentEvent::Error { message, severity } => match severity {
+                AgentEvent::Error {
+                    message, severity, ..
+                } => match severity {
                     ErrorSeverity::Severe => eprintln!("[harness error] {message}"),
                     _ => eprintln!("[harness noise] {message}"),
                 },
@@ -343,33 +341,6 @@ async fn main() -> Result<(), Box<dyn Error>> {
         return Err(format!("{mismatches} finding(s) contradict the severity classifier").into());
     }
     Ok(())
-}
-
-/// The target path of a file-tool call, as the pre-tool hook sees it.
-///
-/// The hook is handed the *model's* arguments, whose names are the
-/// harness's tool schema (on 0.1.18: `AbsolutePath` for `view_file`,
-/// `DirectoryPath` for `list_directory`, `SearchDirectory` / `SearchPath`
-/// for the finders). A confirmation step carries the action record's
-/// camelCase keys instead, and models — subagents especially — sometimes
-/// echo the record's snake_case keys back as arguments, so all three
-/// spellings are accepted. Anything else is not a path this hook can vouch
-/// for, and the caller denies it.
-fn tool_path(args: &serde_json::Value) -> Option<&str> {
-    const PATH_KEYS: [&str; 8] = [
-        "AbsolutePath",
-        "DirectoryPath",
-        "SearchDirectory",
-        "SearchPath",
-        "filePath",
-        "directoryPath",
-        "file_path",
-        "directory_path",
-    ];
-    PATH_KEYS
-        .iter()
-        .find_map(|key| args[*key].as_str())
-        .map(|p| p.strip_prefix("file://").unwrap_or(p))
 }
 
 /// One concise progress line per harness-side tool action. Denied actions

@@ -89,7 +89,7 @@ fn skill_dir(name: &str, marker: &str) -> tempfile::TempDir {
 #[ignore = "Requires localharness binary"]
 async fn test_scripted_subagent_runs_on_its_model_without_define_subagent() {
     let fake = delegating_model().await;
-    let mut agent = delegating_agent(&fake, vec![helper()])
+    let agent = delegating_agent(&fake, vec![helper()])
         .spawn()
         .await
         .expect("spawn");
@@ -105,7 +105,7 @@ async fn test_scripted_subagent_runs_on_its_model_without_define_subagent() {
 
     // Opting in offers define_subagent again.
     let fake = FakeGemini::start(vec![ModelTurn::text("ok")]).await;
-    let mut agent = delegating_agent(&fake, Vec::new())
+    let agent = delegating_agent(&fake, Vec::new())
         .with_define_subagent_tool(true)
         .spawn()
         .await
@@ -121,12 +121,12 @@ async fn test_scripted_subagent_runs_on_its_model_without_define_subagent() {
 async fn test_scripted_a_start_subagent_policy_judges_invoke_subagent() {
     // `start_subagent`, the builtin's old name, still targets the call.
     let fake = delegating_model().await;
-    let mut agent = delegating_agent(&fake, vec![helper()])
+    let agent = delegating_agent(&fake, vec![helper()])
         .add_policy(policy::deny("start_subagent"))
         .spawn()
         .await
         .expect("spawn");
-    let (actions, _, response) = streamed_turn(&mut agent, "delegate").await;
+    let (actions, _, response) = streamed_turn(&agent, "delegate").await;
     assert_eq!(response.text(), "delegated");
     assert!(
         matches!(
@@ -160,7 +160,7 @@ async fn test_scripted_allowed_subagents_limit_what_the_root_agent_is_offered() 
         if allowed {
             builder = builder.with_allowed_subagents(["alphaagent"]);
         }
-        let mut agent = builder.spawn().await.expect("spawn");
+        let agent = builder.spawn().await.expect("spawn");
         agent.chat("hi").await.expect("turn");
         let request = fake.request_json(0).unwrap().to_string();
         assert!(request.contains("alphaagent"), "{request}");
@@ -176,8 +176,8 @@ async fn test_scripted_allowed_subagents_limit_what_the_root_agent_is_offered() 
 #[tokio::test]
 #[ignore = "Requires localharness binary"]
 async fn test_scripted_subagent_depth_and_allowed_subagents_shape_a_subagents_tools() {
-    // (max depth, helper's allowed list) → whether helper can invoke, and
-    // whether it is offered `otheragent`.
+    // (max depth, helper's allowed list) → whether the agent spawns, and
+    // whether helper is offered `otheragent`.
     for (depth, allow_only_leaf) in [(None, false), (Some(2), false), (Some(2), true)] {
         let fake = delegating_model().await;
         let mut nesting_helper = helper()
@@ -196,32 +196,33 @@ async fn test_scripted_subagent_depth_and_allowed_subagents_shape_a_subagents_to
         if let Some(depth) = depth {
             builder = builder.with_max_subagent_depth(depth);
         }
-        let mut agent = builder.spawn().await.expect("spawn");
+        let spawned = builder.spawn().await;
+        if depth.is_none() {
+            // The harness's default is one level, and it would drop the
+            // helper's builtin in silence.
+            let error = spawned.map(|_| ()).unwrap_err();
+            assert!(
+                matches!(&error, AntigravityError::Config(message)
+                    if message.contains("with_max_subagent_depth(2)")),
+                "{error:?}"
+            );
+            continue;
+        }
+        let agent = spawned.expect("spawn");
         agent.chat("delegate").await.expect("turn");
         let n = helper_request(&fake).await;
         let tools = fake.tool_names(n);
         let request = fake.request_json(n).unwrap().to_string();
         let label = format!("depth {depth:?}, only leaf {allow_only_leaf}");
-        // The harness default is one level: a subagent cannot invoke.
-        let nests = depth.is_some();
-        assert_eq!(
-            tools.contains(&"invoke_subagent".to_string()),
-            nests,
-            "{label}: {tools:?}"
-        );
-        assert_eq!(
-            tools.contains(&"manage_subagents".to_string()),
-            nests,
-            "{label}: {tools:?}"
-        );
-        if nests {
-            assert!(request.contains("leafagent"), "{label}: {request}");
-            assert_eq!(
-                request.contains("otheragent"),
-                !allow_only_leaf,
-                "{label}: {request}"
-            );
+        for tool in ["invoke_subagent", "manage_subagents"] {
+            assert!(tools.contains(&tool.to_string()), "{label}: {tools:?}");
         }
+        assert!(request.contains("leafagent"), "{label}: {request}");
+        assert_eq!(
+            request.contains("otheragent"),
+            !allow_only_leaf,
+            "{label}: {request}"
+        );
         agent.shutdown().await.expect("shutdown");
     }
 }
@@ -249,7 +250,7 @@ async fn test_scripted_a_503_after_delegating_fails_the_turn() {
         }
     })
     .await;
-    let mut agent = delegating_agent(&fake, vec![helper()])
+    let agent = delegating_agent(&fake, vec![helper()])
         .with_retry(RetryConfig::new().with_max_api_retries(0))
         .spawn()
         .await
@@ -303,7 +304,7 @@ async fn test_scripted_subagent_agent_behavior_frames_its_prompt() {
         if let Some(behavior) = behavior {
             subagent = subagent.with_agent_behavior(behavior);
         }
-        let mut agent = delegating_agent(&fake, vec![subagent])
+        let agent = delegating_agent(&fake, vec![subagent])
             .spawn()
             .await
             .expect("spawn");
@@ -364,7 +365,7 @@ async fn test_scripted_subagent_skills_choose_the_skills_a_subagent_sees() {
             Some(skills) => helper().with_skills(skills),
             None => helper(),
         };
-        let mut agent = delegating_agent(&fake, vec![subagent])
+        let agent = delegating_agent(&fake, vec![subagent])
             .add_skills_path(first.path().to_string_lossy())
             .add_skills_path(second.path().to_string_lossy())
             .spawn()
@@ -427,7 +428,7 @@ async fn subagent_calling(
 /// Runs the turn, and returns what the subagent's `tool` call was answered
 /// with, as the model was told it.
 async fn subagent_told(fake: &FakeGemini, builder: AgentBuilder, tool: &str) -> String {
-    let mut agent = builder.spawn().await.expect("spawn");
+    let agent = builder.spawn().await.expect("spawn");
     agent.chat("delegate").await.expect("turn");
     agent.shutdown().await.expect("shutdown");
     (0..fake.requests().len())

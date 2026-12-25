@@ -121,12 +121,9 @@ Notes from real runs:
 
 - The harness's prompt lists the workspace root, for the subagent too;
   without that, agents guess paths and wander the filesystem.
-- The pre-tool hook is handed the *model's* arguments — on 0.1.18 plain
-  absolute paths under `AbsolutePath` / `DirectoryPath` / `SearchDirectory`
-  / `SearchPath` — while the streamed actions carry `file:///` URIs. The
-  hook denies a file tool whose path it cannot find rather than waving it
-  through: this guard was silently dead for a harness release because it
-  read the action-record keys (`filePath`) the hook is never given.
+- The pre-tool hook reads the target with `ToolInvocation::path()`, and
+  denies a file tool whose path it cannot read rather than waving it
+  through.
 - A denied call never runs, so it has no action record: the harness turns
   it into an error step carrying the hook's reason, which surfaces as a
   `ToolAction::Denied` naming the tool, marked `ToolDecision::Denied` (plus

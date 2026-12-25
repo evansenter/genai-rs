@@ -91,7 +91,7 @@ yourself:
 ```rust,no_run
 use genai_rs::antigravity::SUPPORTED_HARNESS_VERSION;
 
-# async fn run(mut agent: genai_rs::antigravity::AntigravityAgent) -> Result<(), Box<dyn std::error::Error>> {
+# async fn run(agent: genai_rs::antigravity::AntigravityAgent) -> Result<(), Box<dyn std::error::Error>> {
 if agent.harness_version() != Some(SUPPORTED_HARNESS_VERSION) {
     agent.shutdown().await?;
     return Err("unsupported localharness version".into());
@@ -144,7 +144,7 @@ of the binary itself are not bounded.
 use genai_rs::antigravity::{AntigravityAgent, policy};
 
 # async fn run() -> Result<(), Box<dyn std::error::Error>> {
-let mut agent = AntigravityAgent::builder()
+let agent = AntigravityAgent::builder()
     .with_api_key(std::env::var("GEMINI_API_KEY")?)
     .with_model(genai_rs::DEFAULT_MODEL)
     .with_system_instructions("You are a code-review assistant.")
@@ -197,14 +197,14 @@ That is unverified on Windows (#536).
 
 ### Images, documents and slash commands
 
-`chat` and `send_streaming` take a string or a `Prompt`, which holds text,
+`chat` and `start_turn` take a string or a `Prompt`, which holds text,
 inline media and slash commands in order (the Python SDK's content
 primitives):
 
 ```rust,no_run
 use genai_rs::antigravity::{Media, Prompt, SlashCommand};
 
-# async fn run(mut agent: genai_rs::antigravity::AntigravityAgent) -> Result<(), Box<dyn std::error::Error>> {
+# async fn run(agent: genai_rs::antigravity::AntigravityAgent) -> Result<(), Box<dyn std::error::Error>> {
 let prompt = Prompt::new()
     .add_slash_command(SlashCommand::Plan)
     .add_text("What does this chart show, and what should we change?")
@@ -326,15 +326,17 @@ That set deliberately differs from the Python SDK's `read_only()` in
 SDK now calls the three local finders deprecated, but the harness still
 serves them and a read-only agent without them can only open files by
 guessing paths; `read_url_content` is network egress, so it is
-write-capable here (like `search_web`); and `schedule` is not offered at
-all:
+write-capable here (like `search_web`); and `schedule` starts turns nobody
+asked for, so it is too:
 
-- **`schedule`** lets the agent schedule its own future turns. This client
-  drives one turn at a time and cannot observe a turn it did not start, so
-  a self-scheduled turn's events would be read as the next `chat`'s
-  response. It is always sent disabled.
+- **`schedule`** (`BuiltinTool::Schedule`) lets the agent set timers and cron
+  jobs. Each one that fires is a turn of the agent's own, which
+  [`background_turns`](#background-turns) yields, with a `TurnOrigin::Task`.
+  Until then `response.has_pending_tasks()` is true. A timer lasts as long
+  as the session: `shutdown()` ends it, and so does any
+  [cancel](#cancelling).
 - **`manage_task`** (list/kill background tasks) is enabled exactly when
-  `run_command` is, as in the Python SDK.
+  `run_command` or `schedule` is.
 
 Every toggle is written explicitly, disabled ones included. Harness 0.1.18
 treats an omitted toggle as off, but 0.1.10 had no toggle for `manage_task`
@@ -345,7 +347,7 @@ read-only one — so what "omitted" means is not something to rely on.
 
 Enabling any write-capable builtin (`run_command`, `edit_file`,
 `create_file`, `generate_image`, `search_web`, `read_url_content`,
-`invoke_subagent`, `ask_question` — everything outside the read-only set)
+`invoke_subagent`, `ask_question`, `schedule` — everything outside the read-only set)
 or any MCP server **without a policy or pre-tool hook** is an error at
 `spawn()` time — the same guard the Python SDK enforces. Add
 `policy::allow_all()` for autonomous agents, or a deny-by-default rule set.
@@ -379,10 +381,8 @@ let builder = AntigravityAgent::builder()
     .add_policy(policy::allow("get_weather"))       // a custom tool
     .add_policy(policy::confirm("run_command"))     // defer to on_pre_tool
     .on_pre_tool(|call| {
-        // The model's own argument names (see "What a hook is handed").
-        // A missing key must fail closed: `unwrap_or("")` here would
-        // wave every call through if the harness renamed the argument.
-        match call.args["CommandLine"].as_str() {
+        // `None` (no readable command) must fail closed.
+        match call.command_line() {
             Some(cmd) if !cmd.contains("rm ") => genai_rs::antigravity::PreToolDecision::Allow,
             _ => genai_rs::antigravity::PreToolDecision::deny("no deletions"),
         }
@@ -420,7 +420,12 @@ Rules:
   `git_admin`. A full `mcp_<server>_<tool>` name can still be read two ways
   when one server's name plus `_` starts another's (`git`, `git_admin`);
   `spawn()` warns about such pairs. `start_subagent`, the subagent
-  builtin's pre-0.1.18 name, still targets `invoke_subagent`.
+  builtin's pre-0.1.18 name, still targets `invoke_subagent`. A
+  `BuiltinTool` works as a target too: `policy::allow(BuiltinTool::ViewFile)`.
+- **A target that names no tool the agent could have is an error at
+  `spawn()`**, which suggests the closest names: a misspelled rule would
+  never match. So is a `*` anywhere but in the forms above.
+  `policy::deny("tool_of_a_newer_harness").unlisted()` lets a name through.
 
 ```rust,no_run
 # use genai_rs::antigravity::{AntigravityAgent, policy};
@@ -430,11 +435,8 @@ Rules:
 .add_policy(policy::allow("run_command"))
 .add_policy(
     policy::deny("run_command")
-        .when(|call| {
-            // A missing argument must deny: a renamed key would otherwise
-            // wave every call through.
-            call.args["CommandLine"].as_str().is_none_or(|cmd| cmd.contains("rm "))
-        })
+        // A command that cannot be read must be denied too.
+        .when(|call| call.command_line().is_none_or(|cmd| cmd.contains("rm ")))
         .with_reason("Deleting files is not allowed here."),
 )
 // Ask a person about edits, from state the handler already has.
@@ -487,14 +489,19 @@ record, `filePath`, `commandLine`, ...):
 | `create_file` | `TargetFile`, `CodeContent`, `Overwrite`, `Append` (0.1.23), ... |
 | `invoke_subagent` | `Subagents` (each with `TypeName`, `Prompt`, `Role`) |
 
+**Read the two a gate usually needs with `ToolInvocation::command_line()` and
+`path()`**, which know these names. Each is `None` when the call has no
+readable value, or names it twice, and a gate should refuse on `None`.
+
 Paths are plain absolute paths here, not `file://` URIs. For MCP tools the
 bridge unwraps the harness's `{"Arguments": .., "ServerName": ..,
 "ToolName": ..}` envelope, so the hook sees the tool's own arguments. The
 names are harness-internal and version-specific (read them off a
 `LOUD_WIRE=callHookRequest` trace), so **write gates that fail closed** on a
 missing key: a check that indexes a key which is not there sees `Null` and,
-written the obvious way, allows everything. Both path-gating examples in
-this repository shipped that bug against 0.1.18 before it was caught.
+written the obvious way, allows everything. The harness also ignores the
+case of a name and takes the last of two that match, so `args["AbsolutePath"]`
+can show a gate a different file from the one it opens.
 
 The bridge fails closed on the case it can see: when the harness sends
 arguments that are not valid JSON, a call that a pre-tool hook would judge
@@ -564,7 +571,9 @@ The `ask_question` builtin lets the agent pause a turn to ask the user
 questions (multiple-choice, optionally multi-select). Three things must line
 up for a question to reach you:
 
-1. **The builtin is enabled.** It is off in the default read-only set.
+1. **The builtin is enabled**, on the agent or a subagent. It is off in the
+   default read-only set, and `spawn()` refuses an `on_questions` hook
+   without it.
 2. **The agent behavior is `Interactive`.** The harness default
    (autonomous) prompt tells the model nobody will answer, so it asks in
    prose instead of calling the tool; `spawn()` warns about this
@@ -655,9 +664,9 @@ by the turn deadline like the rest:
 |--------|-------|------------|
 | `on_session_start` | once, before `spawn()` returns | — |
 | `on_session_end` | during `shutdown()` (not on drop) | — |
-| `on_pre_turn` | before each turn, with the user's text; not consulted on trigger turns (harness 0.1.23, see [Triggers](#triggers)) | `TurnDecision::Deny` fails the turn with `AntigravityError::Turn` of kind `TurnFailure::Denied`, the reason as its message; the agent stays usable |
+| `on_pre_turn` | before each turn, with the user's text; not consulted on the turns the agent starts itself, for a trigger, a timer or a background command (see [Background turns](#background-turns)) | `TurnDecision::Deny` fails the turn with `AntigravityError::Turn` of kind `TurnFailure::Denied`, the reason as its message; the agent stays usable |
 | `on_post_turn` | after each turn, with its response text | — |
-| `on_tool_error` | when a tool call fails | `Some(text)` replaces the error the model sees |
+| `on_tool_error` | when a tool call fails, a custom tool's included | `Some(text)` replaces the error the model sees |
 | `on_compaction` | when the harness compacts the history | — |
 | `on_stop` | when a turn is about to end | `StopDecision::Continue { reason }` adds `reason` as an instruction and calls the model again, in the same turn |
 
@@ -680,23 +689,27 @@ by the turn deadline like the rest:
 
 `on_stop` must stop eventually: check `continuation_count`, or the turn runs
 until its deadline. The order within a turn, as 0.1.23 calls them: pre-turn
-(except on a trigger turn), then the tool hooks and tool errors as calls
+(except on a turn the agent starts itself), then the tool hooks and tool errors as calls
 happen, then stop (again after each continue), then post-turn.
 
-A turn nobody consumes (one that hit its `with_turn_timeout`, one you
-abandoned by dropping `chat` or its stream, or a trigger turn the next
-`chat` halts) is drained, and its per-turn hooks (pre-turn,
-post-turn, tool error, compaction, stop) don't run for it: the drain answers
-the harness as if they were not set, so a stop hook can't keep a halted
-turn going. Session hooks still run.
+A turn that is over on this side (cancelled, dropped, or past its
+`with_turn_timeout`) runs no more hooks: its tool calls and pre-turn check
+are refused and the rest are answered as if they were not set, so a stop
+hook can't keep a halted turn going. A turn the agent starts itself runs
+its hooks whether or not anyone reads it. Session hooks still run.
+
+A hook that panics never takes the agent down: a gate (`on_pre_tool`,
+`on_pre_turn`, a policy's condition or handler) denies, and the panic of
+any other is logged.
 
 ## Custom tools — the same `#[tool]` functions as the Interactions API
 
-Tool declarations are the crate's ordinary `FunctionDeclaration`; dispatch
-reuses the global `#[tool]` registry and `ToolService`:
+`add_tool` takes the `<Name>Callable` that `#[tool]` generates, or a
+`CallableFunction` of your own; `add_tool_service` takes a `ToolService`, whose
+tools share state. The agent calls exactly what you add. When two tools have
+one name, the last added wins, with a warning:
 
 ```rust,no_run
-use genai_rs::CallableFunction;
 use genai_rs::antigravity::AntigravityAgent;
 use genai_rs_macros::tool;
 
@@ -706,19 +719,23 @@ fn get_weather(city: String) -> String {
     format!("Sunny and 22C in {city}")
 }
 
-# let my_service: std::sync::Arc<dyn genai_rs::ToolService> = unimplemented!();
+# struct Orders;
+# impl genai_rs::ToolService for Orders {
+#     fn tools(&self) -> Vec<std::sync::Arc<dyn genai_rs::CallableFunction>> { Vec::new() }
+# }
+# let orders = Orders;
 let builder = AntigravityAgent::builder()
-    .add_tool(GetWeatherCallable.declaration())     // #[tool] machinery
-    .add_tool_service(my_service)                   // stateful ToolService
+    .add_tool(GetWeatherCallable)    // from #[tool]
+    .add_tool_service(orders)        // a ToolService, or an Arc of a shared one
     // ...
     ;
 # let _ = builder;
 ```
 
 When the model calls a custom tool, the crate checks policies, executes your
-function, and replies to the harness automatically. Failures become
-`{"error": ...}` results the model can react to — the turn is never
-deadlocked by a failing tool.
+function, and replies to the harness automatically. A tool that returns `Err`
+or panics is a failed call: `on_tool_error` fires, the model reads the error,
+and the turn goes on. An `Ok` value is a result, whatever it says.
 
 ## MCP servers
 
@@ -756,12 +773,11 @@ call, where a slower call comes back to the model as an error.
 
 Static subagents run in their own trajectory with their own instructions and
 tool set; the parent model delegates to them through the `invoke_subagent`
-builtin. That builtin is **off** in the default read-only capability set and
-is write-capable, so enabling it requires a policy or pre-tool hook (the
-spawn-time safety gate):
+builtin. That builtin is **off** in the default read-only capability set, and
+`spawn()` refuses a subagent without it. It is write-capable, so enabling it
+requires a policy or pre-tool hook (the spawn-time safety gate):
 
 ```rust,no_run
-use genai_rs::CallableFunction;
 use genai_rs::antigravity::{AntigravityAgent, BuiltinTool, Capabilities, Subagent, policy};
 # use genai_rs_macros::tool;
 # /// Classifies a finding's severity.
@@ -769,7 +785,7 @@ use genai_rs::antigravity::{AntigravityAgent, BuiltinTool, Capabilities, Subagen
 # fn severity_classifier(category: String) -> String { category }
 
 let builder = AntigravityAgent::builder()
-    .add_tool(SeverityClassifierCallable.declaration())   // parent registration
+    .add_tool(SeverityClassifierCallable)   // parent registration
     .add_subagent(
         Subagent::new("auditor")
             .with_description("Audits one file for security issues.")
@@ -807,9 +823,9 @@ Rules (matching the reference SDK):
   is added to the harness's subagent prompt, `SystemInstructions::custom`
   replaces it.
 - Subagent capabilities default to the read-only builtin set.
-  `invoke_subagent` inside a subagent takes effect only with
-  `with_max_subagent_depth(2)` or more on the agent (the harness default is
-  one level); otherwise it is turned off with a `warn!`.
+  `invoke_subagent` inside a subagent needs `with_max_subagent_depth(2)` or
+  more on the agent (the harness default is one level); `spawn()` refuses it
+  otherwise.
 - `Subagent::with_model(name)` runs a subagent on another model, through
   the parent's endpoint. `with_allowed_subagents([..])` on the agent or a
   subagent limits which subagents it may invoke (names are checked at
@@ -817,11 +833,9 @@ Rules (matching the reference SDK):
   `inherit()`, `from_paths(..)`) sets which skills it sees.
 - Subagent activity surfaces in streams as `AgentEvent::ToolAction` with
   `ToolAction::InvokeSubagent`, plus the subagent trajectory's own deltas.
-  The `ToolAction` event carries the subagent's `trajectory_id` so its
-  actions can be told apart from the parent's (0.1.18 also marks subagent
-  steps and trajectories with a `parentTrajectoryId`, which the bridge uses
-  to keep a subagent from ever being mistaken for the turn's own
-  trajectory). `ToolAction::subagent_name()` exposes the invoked subagent's
+  Each event's `trajectory` says whose it is, and
+  `AgentEvent::SubagentState` reports a subagent's state as it changes (see
+  [Trajectories](#trajectories)). `ToolAction::subagent_name()` exposes the invoked subagent's
   name **if the harness reports it** — harnesses 0.1.5 through the pinned
   0.1.24 emit an empty `invokeSubagent` action (verified via `LOUD_WIRE`
   and the live `test_antigravity_subagent_is_actually_invoked`), so it is
@@ -840,24 +854,24 @@ Rules (matching the reference SDK):
 use futures_util::StreamExt;
 use genai_rs::antigravity::{AgentEvent, ErrorSeverity};
 
-# async fn run(mut agent: genai_rs::antigravity::AntigravityAgent) -> Result<(), Box<dyn std::error::Error>> {
-let mut stream = agent.send_streaming("Refactor src/lib.rs").await?;
-while let Some(event) = stream.next().await {
+# async fn run(agent: genai_rs::antigravity::AntigravityAgent) -> Result<(), Box<dyn std::error::Error>> {
+let mut turn = agent.start_turn("Refactor src/lib.rs");
+while let Some(event) = turn.next().await {
     match event? {
-        AgentEvent::TextDelta(t) => print!("{t}"),
-        AgentEvent::ThinkingDelta(_) => {}
-        AgentEvent::ToolAction { action, decision, trajectory_id } => {
+        AgentEvent::TextDelta { text, .. } => print!("{text}"),
+        AgentEvent::ThinkingDelta { .. } => {}
+        AgentEvent::ToolAction { action, decision, trajectory } => {
             // `decision` distinguishes executed from policy/hook-denied
-            // actions; `trajectory_id` tells parent and subagent actions apart.
-            eprintln!("[harness tool] {action:?} ({decision:?}) traj={trajectory_id:?}");
+            // actions; `trajectory` says whether a subagent ran it.
+            eprintln!("[harness tool] {action:?} ({decision:?}) in {trajectory:?}");
         }
         AgentEvent::ToolCallDispatched { name, .. } => eprintln!("[custom tool] {name}"),
         AgentEvent::Finished(response) => { println!(); break; }
         // Transient errors are harness-internal noise (the turn usually
         // continues); only `Severe` ones matter. Turn-ending failures
-        // arrive as `AntigravityError::Turn` from the stream, whatever
+        // arrive as `AntigravityError::Turn` from the turn, whatever
         // events came before.
-        AgentEvent::Error { message, severity } => match severity {
+        AgentEvent::Error { message, severity, .. } => match severity {
             ErrorSeverity::Severe => eprintln!("[error] {message}"),
             _ => {} // ignore transient noise
         },
@@ -868,18 +882,26 @@ while let Some(event) = stream.next().await {
 # }
 ```
 
+`start_turn` returns an `AgentTurn` at once. It is a stream of events, and
+`turn.response().await` waits for the end instead. The turn runs on a task of
+the agent's own, so it makes progress while your code does something else,
+and events you have not read wait for you. An `AgentTurn` owns what it needs:
+move it to another task if you like.
+
+`chat`, `start_turn` and every other method take `&self`, so tasks can share
+one agent in an `Arc`. Messages are answered one at a time, in the order they
+were sent; a message sent while the agent is at work waits.
+
 ### Event decisions, trajectory identity, and error severity
 
-- **`ToolAction { action, decision, trajectory_id }`** — `decision` is a
+- **`ToolAction { action, decision, trajectory }`** — `decision` is a
   `ToolDecision` (`Allowed`, or `Denied { reason }`): a policy- or
   hook-blocked harness action is otherwise indistinguishable from an executed
   one. A call blocked at the pre-tool hook never ran, so there is no action
   record for it: the harness reports it as an error step with none, which
   arrives as `ToolAction::Denied { name, args }` (the call as the hook saw
   it) marked `Denied` with the reason this client sent (the bridge matches
-  the step against its own verdict). `trajectory_id`
-  identifies the (sub)trajectory the action ran in, so parent and subagent
-  actions can be told apart in the interleaved stream.
+  the step against its own verdict).
 - **`TextDelta` / `ThinkingDelta`** carry the model's own output only.
   Every step streams a `textDelta` — including the echo of your input and
   each tool step's one-line label (`"Weather check"`) — so text deltas are
@@ -887,7 +909,7 @@ while let Some(event) = stream.next().await {
   filter), and thinking deltas from any model step. A step in an error
   state streams nothing: 0.1.23 puts a denial's message in such a step's
   delta.
-- **`Error { message, severity }`** — `severity` is an `ErrorSeverity`.
+- **`Error { message, severity, trajectory }`** — `severity` is an `ErrorSeverity`.
   Transient errors are harness-internal noise (retried internally; the turn
   usually continues) — essentially every error event today. Not always: a
   model call whose retries ran out arrives as a `Transient` event just
@@ -895,110 +917,106 @@ while let Some(event) = stream.next().await {
   ends. `Severe` marks a serious mid-turn error (e.g. a fatal model-backend
   status that did not abort the turn). Whether the turn failed is decided
   by its result: turn-*ending* failures surface as `AntigravityError::Turn`
-  from `chat`/`send_streaming`, never as this event alone.
+  from `chat` or the turn, never as this event alone.
 
-The stream borrows the agent mutably for the turn. To cancel from another
-task, take a handle first:
+### Trajectories
+
+A subagent works on a trajectory of its own, beside the agent's, and their
+events interleave in the turn that delegated. Each event's `trajectory` is a
+`TrajectoryRef`: the `id` (the agent's own is its `conversation_id()`) and
+`is_subagent`. Both are `None` when the harness did not say, which does not
+mean the agent's own. `AgentEvent::SubagentState` carries a subagent's id,
+its parent's, its depth and its new state. The harness reports no reliable
+link from an id to a subagent's name, so there is none here. A hook's
+arguments carry the `trajectory_id` of the call too.
+
+### What a turn covers
+
+`chat` resolves once the agent has answered. Subagents are waited for: their
+work is part of the answer. A timer or background command the agent has set
+is not: `response.has_pending_tasks()` says there is one, and what it leads
+to is a turn of its own (see [Background turns](#background-turns)). When
+such a wake arrives together with your message, the model answers both in one
+reply. Your turn gets it, and `response.shared_with()` names what it was
+shared with.
+
+### Cancelling
 
 ```rust,no_run
 # async fn run(agent: genai_rs::antigravity::AntigravityAgent) -> Result<(), Box<dyn std::error::Error>> {
-let cancel = agent.cancel_handle();
-// ... later, from any task:
-cancel.cancel().await?;   // the in-flight turn ends early, keeping partial output
+let turn = agent.start_turn("Write a long essay.");
+let cancel = turn.cancel_handle();
+tokio::spawn(async move {
+    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    cancel.cancel();
+});
+let response = turn.response().await?;
+if response.was_cancelled() {
+    println!("so far: {}", response.text());
+}
 # Ok(())
 # }
 ```
 
-**What a cancelled turn returns**: every harness from 0.1.10 through the
-pinned 0.1.24 answers a halt by taking the trajectory to `STATE_FULLY_IDLE`
-— the same terminal state as a natural completion, not `STATE_CANCELLED`. The turn therefore resolves *normally*
-with whatever partial output it had produced, rather than failing with
-`AntigravityError::Turn`. Treat `cancel()` as "stop early and keep what you
-have", and record the cancellation on your side if you need to distinguish
-a halted turn from a completed one. (`AntigravityError::Turn` of kind
-`TurnFailure::Cancelled` is still the outcome when the harness cancels a
-turn of its own accord.) On the pinned
-harness the key-free `test_scripted_cancel_halts_a_turn_waiting_on_the_model`,
-which the required CI check runs, fails if a halted turn does anything but
-resolve normally.
+A cancelled turn ends with a response of what it had produced, not an error.
+A cancel belongs to its turn:
 
-**Dropping a turn instead**: dropping the `chat` future (an outer
-`tokio::time::timeout`, a losing `select!` branch) or the stream before
-`Finished` abandons the turn on this side only. A custom tool it was
-running is aborted, as at the turn timeout below, and a hook it was waiting
-on runs to completion with its answer discarded. The harness is still inside
-the turn, waiting for a tool result or hook verdict that will not come, or
-still calling the model. The agent records that the turn never ended, and
-the next `chat`/`send_streaming` halts it and discards its events before
-sending your input (half a second when nothing is left running, five
-seconds at most), so each later turn gets its own reply. A turn that failed
-on this side before the harness ended it is halted the same way; one the
-harness failed itself (a pre-turn denial) is not. A failure whose
-`ends_session()` is true (a model backend error, or the harness ending the
-turn with an error of its own) ends the whole session instead (see
-[Errors](#errors)). Until that next call the
-harness may keep working on the abandoned turn, so use `cancel()` to stop
-a turn at once and keep its partial output.
-`next_trigger_turn` halts and discards an abandoned turn the same way before
-it waits, so it returns only a trigger's turn. When that turn will not stop
-within five seconds (or a shorter turn timeout), it fails with `Timeout`, and
-the next call halts it again. The key-free tests in
-`tests/antigravity_scripted/cancel.rs` abandon a turn each way, with a tool
-hanging, a pre-tool hook pending or the model slow, and check that the next
-two chats get their own replies and that only the first of them halts.
+- before the turn's message is sent, it drops the message;
+- while the turn runs, it aborts the turn's custom tools, refuses the calls
+  the harness still makes for it, and halts the harness;
+- once the turn is over, it does nothing, whatever the agent is doing then.
 
-`with_turn_timeout(Duration)` bounds each turn's wall-clock time. When the
-budget is exceeded, the crate halts the harness's still-running turn and
-drains its remaining events before returning `AntigravityError::Timeout`, so
-the next turn starts from a clean stream.
+**Dropping** a `chat` future (an outer `tokio::time::timeout`, a losing
+`select!` branch) or an `AgentTurn` before its end cancels the turn the same
+way. To let a turn run on unread, call `turn.detach()`.
 
-The deadline is absolute, stamped when `chat` or `send_streaming` is
-called, and it covers the whole turn rather than the gaps between harness
-events: that includes this crate's own work inside the turn, so a custom
-tool or hook that hangs ends the turn on time, with the `Timeout`'s
-`operation` naming it (`agent turn (custom tool 'x' was still running at
-the deadline)`). It covers what the call does before the turn too: the
-wait for a trigger's message still going out to the harness, and the halt
-and drain of an earlier turn still running. And it bounds every message to
-the harness in the turn, your message and the replies to the harness's
-requests (hook answers, tool results, answers to its questions): a harness
-that has stopped reading fails the turn on time (`agent turn (the harness
-did not take the message)`) instead of holding it, however large the
-prompt, at the turn timeout you set, however long. Every other message to
-the harness has a bound of its own: the halt before a turn also counts
-against the five-second drain budget, the initialization in `spawn()` and
-the session-end request in `shutdown()` against their 30-second budgets,
-the close in `shutdown()` gives up after half a second, and any other send
-(a `cancel()`, a trigger's delivery, a message in a turn with no timeout)
-gives up after 30 seconds, as a `Timeout` where the call returns an error.
+The harness has one halt, for the whole session. Stopping a turn therefore
+also stops the timers and background commands the agent has set, daemons
+included, and another turn still waiting on its subagents, which then
+reports `was_cancelled()` too.
 
-Each custom tool call runs on a tokio task of its own, and a call the
-deadline abandons is aborted: an async tool stops at its next `.await`. A
-tool body that **blocks its thread** (a synchronous `#[tool]` fn doing
-blocking I/O or `std::thread::sleep`) cannot be stopped; it runs to
-completion on its worker and its result is discarded. On a multi-thread
-runtime with two or more workers the deadline still fires on time, because
-a free worker drives the timer. Only workers drive it, though, so a body
-blocking the only worker stops the deadline until it returns. That happens
-on a current-thread runtime (`#[tokio::main(flavor = "current_thread")]`,
-and `#[tokio::test]`'s default), and on a multi-thread runtime with one
-worker: `#[tokio::main]` starts one worker per CPU, so a one-CPU host or a
-container limited to one CPU gets one. There the turn cannot end before the
-tool returns. Make such a tool `async` with non-blocking I/O, or move the
-blocking part into `tokio::task::spawn_blocking` inside it. Hooks need
-neither: each call always runs on a thread of its own.
+An async tool stops at its next `.await`. A tool whose body **blocks its
+thread** (a synchronous `#[tool]` fn doing blocking I/O or
+`std::thread::sleep`) and a hook cannot be stopped: each is abandoned, runs
+to its end, and its result is discarded. Every tool call and hook runs on a
+thread of its own, so one that blocks holds up neither the turn nor your
+runtime's workers. Dropping the runtime (the end of `#[tokio::main]`) does
+wait for a blocking tool body, so bound such a tool yourself.
 
-An abandoned blocking body keeps its worker until it returns: the runtime
-has one worker fewer meanwhile, and dropping the runtime (the end of
-`#[tokio::main]`) waits for the body to finish. Bound such a tool yourself.
+The next message waits until the harness has settled after a halt, five
+seconds at most. The key-free tests in `tests/antigravity_scripted/cancel.rs`
+stop a turn each way, with a tool hanging, a pre-tool hook pending or the
+model slow, and check that the next two chats get their own replies.
 
-For
-`send_streaming` that includes time **your** code spends between polls of
-the stream — so a consumer that renders events interactively, or awaits a
-confirmation mid-turn, is spending the same budget the harness is. Raise it,
-or call `without_turn_timeout()`, for consumers that pause mid-turn; the
-`Timeout` error they would otherwise get carries a stall diagnosis pointing
-at the harness, which is the wrong place to look.
+On the wire, every harness from 0.1.10 through the pinned 0.1.24 answers a
+halt with `STATE_FULLY_IDLE`, the state of a natural end, not
+`STATE_CANCELLED`; the crate marks the response from its own request.
+`AntigravityError::Turn` of kind `TurnFailure::Cancelled` is the outcome when
+the harness cancels a turn of its own accord.
+
+### The turn timeout
+
+`with_turn_timeout(Duration)` bounds each turn's wall-clock time. A turn past
+it is stopped, as by a cancel, and fails with `AntigravityError::Timeout`.
+The deadline is absolute, stamped when `chat` or `start_turn` is called, and
+covers everything up to the answer:
+
+- the wait behind the turns before it;
+- your custom tools and hooks: one that hangs is named in the `Timeout`'s
+  `operation` (`agent turn (custom tool 'x' was still running at the
+  deadline)`);
+- every message to the harness in the turn: a harness that has stopped
+  reading fails the turn on time (`agent turn (the harness did not take the
+  message)`), however large the prompt.
+
+A turn the agent starts itself has the same budget, from when it begins.
+Time your code spends between reads of an `AgentTurn` does not slow the turn
+down, so a consumer that pauses mid-turn needs no longer timeout.
+
+Messages outside a turn have bounds of their own: the initialization in
+`spawn()` and the session-end request in `shutdown()` 30 seconds each, the
+close in `shutdown()` half a second, and any other send (a halt, a trigger's
+message, a message in a turn with no timeout) 30 seconds.
 
 **Turns are bounded by default** — `DEFAULT_TURN_TIMEOUT`, 300s — so you get
 an error rather than a hang without opting in. An unbounded turn does not
@@ -1024,12 +1042,36 @@ let agent = AntigravityAgent::builder()
 # }
 ```
 
+## Token usage
+
+`response.usage()` is what that turn used, its subagents included.
+`agent.total_usage()` is the session's sum, a resumed conversation's earlier
+use included, and `agent.usage_by_trajectory()` splits it by trajectory id, one
+for the agent (`conversation_id()`) and one for each subagent. Both can be read
+at any time, also after a turn failed or the session ended:
+
+```rust,no_run
+# async fn run(agent: genai_rs::antigravity::AntigravityAgent) -> Result<(), Box<dyn std::error::Error>> {
+if let Err(error) = agent.chat("Audit this repo.").await {
+    let spent = agent.total_usage().and_then(|usage| usage.total_token_count);
+    eprintln!("failed after {} tokens: {error}", spent.unwrap_or(0));
+}
+# Ok(())
+# }
+```
+
+A turn's share is what the harness reported while the turn was at work. A
+subagent's goes to the turn that delegated, even when another turn is running.
+
 ## Structured output
+
+`structured_output()` is the agent's own result; a subagent's is not
+reported as the agent's.
 
 ```rust,no_run
 # use genai_rs::antigravity::AntigravityAgent;
 # async fn run() -> Result<(), Box<dyn std::error::Error>> {
-let mut agent = AntigravityAgent::builder()
+let agent = AntigravityAgent::builder()
     .with_response_schema(serde_json::json!({
         "type": "object",
         "properties": {"severity": {"type": "string"}},
@@ -1122,10 +1164,14 @@ let builder = AntigravityAgent::builder()
   GitHub's Ubuntu 24.04 runners, a sandboxed command fails rather than
   running unsandboxed (harness 0.1.23).
 - **`with_session_continuation`**: `SessionContinuation::Resume` makes
-  `spawn()` fail when the conversation id is not saved; `CreateOnly` when
-  it is.
+  `spawn()` fail when the conversation id is not saved, or when there is no
+  `with_save_dir`; `CreateOnly` when it is saved.
 - **`add_harness_env(key, value)`** sets an environment variable for the
   harness, which `run_command` commands and stdio MCP servers inherit.
+- **Your API key stays out of that environment.** With `with_api_key`, the
+  harness starts without `GEMINI_API_KEY` and `GOOGLE_API_KEY`, so a command
+  the model runs cannot read them. A command that does need a key gets it
+  with `add_harness_env("GEMINI_API_KEY", key)`.
 
 ## Triggers
 
@@ -1135,12 +1181,13 @@ the protocol's `automated_trigger` event (mirroring the reference SDK's
 function of your own:
 
 ```rust,no_run
+use futures_util::StreamExt;
 use genai_rs::antigravity::{AntigravityAgent, TriggerConfig, triggers};
 use std::time::Duration;
 
 # async fn run() -> Result<(), Box<dyn std::error::Error>> {
 # let (_jobs, mut queue) = tokio::sync::mpsc::channel::<u32>(8);
-let mut agent = AntigravityAgent::builder()
+let agent = AntigravityAgent::builder()
     .add_trigger(TriggerConfig::new(
         "Check the queue for new items and summarize them.",
         Duration::from_secs(300),
@@ -1158,9 +1205,10 @@ let mut agent = AntigravityAgent::builder()
     })
     .spawn().await?;
 
-// Drive the turns the triggers start, and read their output.
-while let Some(response) = agent.next_trigger_turn(Duration::from_secs(60)).await? {
-    println!("{}", response.text());
+// Read the turns the triggers start. `chat` works beside this.
+let mut turns = agent.background_turns();
+while let Some(turn) = turns.next().await {
+    println!("{}", turn.response().await?.text());
 }
 # Ok(())
 # }
@@ -1191,30 +1239,173 @@ Delivery semantics (see `antigravity::triggers` for details):
   as a normal turn. Harnesses 0.1.10 and 0.1.18 aborted the agent run
   instead (`earliest step index is out of bounds: 0 vs 0`) and closed the
   WebSocket, so the session died; on those, give the conversation one real
-  turn first, as `examples/antigravity/proactive_agent` still does.
-- A firing is delivered **only while the agent is idle** (no
-  `chat`/`send_streaming` turn in flight). If it comes due mid-turn, it is
-  deferred until the turn ends, and missed intervals collapse into a single
-  delivery (no backlog after a long turn).
+  turn first.
+- A firing is delivered **only while the agent is at rest**. If it comes due
+  mid-turn, it waits behind that turn and the messages already queued, and
+  missed intervals collapse into a single delivery (no backlog after a long
+  turn).
 - Trigger tasks stop cleanly on `shutdown()` and on drop — no zombie
   timers. A failed delivery (session closed) ends that trigger's task; other
   triggers and the session are unaffected.
-- A trigger delivered while idle starts a harness-side turn.
-  `next_trigger_turn(wait)` drives it and returns its `ChatResponse` (or
-  `None` when no turn starts within `wait`). Not consumed, it runs
-  unobserved: the next `chat`/`send_streaming` call halts it if it is still
-  running and discards its events before sending your input, so a trigger
-  turn can never surface as (or desync) your turn's response. A trigger
-  turn whose failure ended the session fails that call instead (see
-  [Errors](#errors)). The trigger's effects on conversation history (and
-  any tool calls completed before the halt) persist.
-- `on_pre_turn` is not consulted on trigger turns (harness 0.1.23): a
-  trigger's turn runs without asking it, though its stop and post-turn
-  hooks run, so a pre-turn gate (a turn budget, say) does not see those
-  turns. Decide in the trigger whether to send; `spawn()` logs a warning
-  when `on_pre_turn` and a trigger are both set.
+- A delivered message starts a turn of the agent's own, which
+  [`background_turns`](#background-turns) yields. A `chat` sent meanwhile
+  waits for it to end.
+- `on_pre_turn` does not see a trigger's turn (see
+  [Background turns](#background-turns)): decide in the trigger whether to
+  send.
+
+## Background turns
+
+The agent starts turns without a message of yours: when a trigger sends it
+one, a timer it set fires (`BuiltinTool::Schedule`), or a background command
+it started ends.
+`agent.background_turns()` is a stream of those, each an `AgentTurn` whose
+`origin()` is a `TurnOrigin`: `Trigger`, `Task { id }`, or `Unknown` for a
+sender this crate does not recognize.
+
+- They run whether or not anyone subscribes, with their tools, hooks and
+  policies, under the turn timeout. Without a subscriber their events are
+  discarded.
+- From the call on, every turn is delivered, however late it is read. One
+  that had begun before is not.
+- **`on_pre_turn` does not see them.** The harness runs these turns without
+  asking it, though their tool, stop and post-turn hooks run, so a pre-turn
+  gate (a turn budget, say) misses them. `spawn()` logs a warning when the
+  hook is set beside a trigger or `schedule`.
   `test_scripted_a_trigger_turn_skips_the_pre_turn_hook` fails the day the
   harness starts consulting it.
+- There is one subscriber at a time: a second call takes over, and the first
+  stream ends.
+- Dropping a yielded turn before its end cancels it, with the session-wide
+  halt described under [Cancelling](#cancelling); `detach()` lets it run.
+  Dropping the stream lets the turns it has not yielded run on.
+- A turn whose failure ended the session ends the stream after it. Unread,
+  such a failure shows as `is_alive()` turning false and in the message of
+  every later turn's error.
+
+`examples/antigravity/proactive_agent` reads them beside `chat`.
+
+## Several agents
+
+A program can run a team: each agent is a harness process of its own, with
+its own conversation, tools, policies and turns, and nothing is shared
+between two of them but what your code shares. Give them a way to work
+together through their tools:
+
+```rust,no_run
+use futures_util::StreamExt;
+use genai_rs::antigravity::{AntigravityAgent, Capabilities, policy};
+use genai_rs::{
+    CallableFunction, FunctionDeclaration, FunctionError, FunctionFuture, ToolService,
+};
+use serde_json::{Value, json};
+use std::sync::Arc;
+use tokio::sync::mpsc;
+
+/// One agent's tools. Whose they are is set here, not said by the model.
+struct TeamTools {
+    member: &'static str,
+    reviews: mpsc::UnboundedSender<String>,
+}
+
+impl ToolService for TeamTools {
+    fn tools(&self) -> Vec<Arc<dyn CallableFunction>> {
+        vec![Arc::new(RequestReview {
+            member: self.member,
+            reviews: self.reviews.clone(),
+        })]
+    }
+}
+
+struct RequestReview {
+    member: &'static str,
+    reviews: mpsc::UnboundedSender<String>,
+}
+
+impl CallableFunction for RequestReview {
+    fn declaration(&self) -> FunctionDeclaration {
+        FunctionDeclaration::builder("request_review")
+            .with_description("Queues a finding for the reviewer. Returns at once.")
+            .add_parameter("finding", json!({"type": "string"}))
+            .with_required(vec!["finding".to_string()])
+            .build()
+    }
+
+    fn call(&self, args: Value) -> FunctionFuture<'_> {
+        Box::pin(async move {
+            let finding = args["finding"]
+                .as_str()
+                .ok_or_else(|| FunctionError::ArgumentMismatch("missing 'finding'".into()))?;
+            // Queue it: awaiting the reviewer's `chat` here would hold this
+            // agent's turn for the whole of the reviewer's.
+            self.reviews
+                .send(format!("{} asks you to review: {finding}", self.member))
+                .map_err(|error| FunctionError::ExecutionError(error.into()))?;
+            Ok(json!({"queued": true}))
+        })
+    }
+}
+
+# async fn run() -> Result<(), Box<dyn std::error::Error>> {
+let (reviews, mut inbox) = mpsc::unbounded_channel::<String>();
+
+let investigator = |member| {
+    AntigravityAgent::builder()
+        .add_workspace("/path/to/logs")
+        .add_policy(policy::deny_all())
+        .add_policy(policy::allow("view_file"))
+        .add_policy(policy::allow("request_review"))
+        .add_tool_service(TeamTools { member, reviews: reviews.clone() })
+        // ...
+};
+let (orders, payments, reviewer) = tokio::try_join!(
+    investigator("orders").spawn(),
+    investigator("payments").spawn(),
+    AntigravityAgent::builder()
+        .with_capabilities(Capabilities::none())
+        // Each queued request is a turn of the reviewer's own.
+        .add_custom_trigger(move |ctx| async move {
+            while let Some(request) = inbox.recv().await {
+                ctx.send(request).await?;
+            }
+            Ok(())
+        })
+        .spawn(),
+)?;
+
+let mut verdicts = reviewer.background_turns();
+let (a, b) = tokio::try_join!(
+    orders.chat("Find the first failure in orders.log and request a review."),
+    payments.chat("Find the first failure in payments.log and request a review."),
+)?;
+println!("{}\n{}", a.text(), b.text());
+if let Some(turn) = verdicts.next().await {
+    println!("{}", turn.response().await?.text());
+}
+# Ok(())
+# }
+```
+
+- **One `ToolService` per agent holds its identity.** Every agent's
+  `request_review` looks the same to the model, and the tool knows whose it
+  is. A name taken as an argument is whatever the model writes, so one agent
+  could act as another.
+- **A tool should queue work for another agent, not await its `chat`.** The
+  caller's turn would last as long as the other's, under its own turn
+  timeout. And an agent answers one message at a time: if the other agent's
+  tool calls back, each waits for the other until a timeout ends one. Let the
+  tool put the work on a queue and return; a [custom trigger](#triggers) on
+  the receiving agent, or a task of yours that calls its `chat`, takes it
+  from there.
+- **Shared state is an `Arc` you put in each service.** Tools of different
+  agents run at the same time, so change it under a lock, and do not hold a
+  lock across an `.await`.
+- **Each agent is accounted for on its own.** `total_usage()`, `Budget`,
+  `is_alive()`, a cancel and `shutdown()` are all one agent's. When one's
+  session ends, the others go on.
+
+A [subagent](#subagents) is the lighter choice when one agent delegates and
+waits: it shares the agent's process, its tools and its gates.
 
 ## Session persistence and resume
 
@@ -1290,11 +1481,8 @@ Gemini API host — a gateway or recording proxy — instead of
 in `x-goog-api-key`. It needs a non-empty `with_api_key`: without a
 configured key, or with an empty one, the harness falls back to its own
 environment's `GEMINI_API_KEY` and sends that to the custom host (harness
-0.1.23), so `spawn()` refuses the combination. As a second
-guard, while a base URL is set the harness starts with `GEMINI_API_KEY` and
-`GOOGLE_API_KEY` removed from its environment, so there is no key to fall
-back on; commands the agent runs (`run_command`) inherit that environment
-and don't see them either.
+0.1.23), so `spawn()` refuses the combination. It also refuses
+`add_harness_env` with either key variable there.
 
 Pointed at a local server that answers with scripted `streamGenerateContent`
 events, the real harness runs real builtins, hooks, policies, containment,
@@ -1403,18 +1591,15 @@ variants, never on message text. Key variants:
   harness that dies then included. It carries `stderr`, and the error that
   caused it, when one did (the `WebSocket` error of a connect that never
   succeeded, say), as its source.
-- `ConnectionClosed`: the harness closed the connection after `spawn()`
-  returned. A harness that dies mid-turn, or while `next_trigger_turn`
-  waits, fails the call with it and the tail of its `stderr`. After a turn
-  whose failure ended the session (below), each `chat`, `send_streaming`
-  and `next_trigger_turn` fails with it without sending its message. So
-  does a `chat` or `send_streaming` that first halts and discards such a
-  turn (a trigger's that nothing consumed), or that sees the harness close
-  the connection while it discards one, and every call after a `Timeout`
-  whose recovery saw either. A trigger's `TriggerContext::send` gets it,
-  with an empty `stderr`, once the agent is shut down or dropped.
+- `ConnectionClosed`: the session is over. Every turn pending when the
+  harness closes the connection fails with it and the tail of its `stderr`.
+  So does every turn pending behind, or started after, one whose failure
+  ended the session (below), without its message being sent;
+  `agent.is_alive()` is false by then. A trigger's `TriggerContext::send`
+  gets it too.
 - `HarnessExited`: a failed exit on `shutdown()`, with `stderr`.
-- `Config`: spawn-time validation, including the safety gate.
+- `Config`: spawn-time validation: the safety gate, a policy for a tool that
+  does not exist, and a setting that would do nothing without another.
 - `Turn { kind, message }`: a failed turn (below).
 - `Timeout { operation, timeout }`: a turn past its `with_turn_timeout`
   budget, or a message to the harness past its own bound; `operation`
@@ -1433,8 +1618,8 @@ walks `source()` prints each cause once; one that prints only the top
 error shows the step that failed, not the cause. No variant converts from
 another error type with `?`: map your own I/O and JSON errors yourself.
 
-A custom tool that fails is not an error of the turn: the model gets
-`{"error": ...}` as the call's result, the error and each cause below it,
+A custom tool that fails is not an error of the turn: the model reads the
+error and each cause below it, or what `on_tool_error` puts in their place,
 and the turn goes on (see the custom tools section above). So does a call
 to a tool the agent does not have.
 
@@ -1447,29 +1632,18 @@ A failed turn is `Turn { kind, message }`, where `kind` is a
 | `Trajectory` | the harness ended the turn with an error of its own, such as an MCP server that failed to load | gone: respawn |
 | `Denied` | the pre-turn hook refused the turn (`message` is its reason) | usable |
 | `Cancelled` | the harness cancelled the turn of its own accord | usable |
-| `Hook` | a hook of yours could not run (its thread did not start or ended without a result) | usable; the next turn halts the harness first |
 
 `kind.ends_session()` answers the last column. On harness 0.1.23 the
-harness's run ends with a `ModelBackend` or `Trajectory` failure, and the
-agent fails every later `chat`, `send_streaming` and `next_trigger_turn`
-with `ConnectionClosed`, without sending its message: the harness can take
-one more message before it closes its WebSocket and answer it with an
-empty turn. A failure you never saw counts too. When a trigger's turn
-fails so and nothing consumes it, the next `chat` or `send_streaming`
-halts and discards it, then fails with `ConnectionClosed`, naming the
-failure, without sending its message. An interval trigger goes on
-delivering into the closed connection until a delivery fails, and then
-the halt fails too; the call still reads what the harness sent before it
-closed, and fails the same way (where the connection's reset discarded
-that, its message says only that the harness ended the session). A turn
-that times out is halted and discarded as well, and when that discard
-sees the turn fail so, or the harness close the connection, the call
-after the `Timeout` fails the same way.
+harness's run ends with a `ModelBackend` or `Trajectory` failure, and every
+other turn, pending or later, fails with `ConnectionClosed`, naming the
+failure, without its message being sent: the harness can take one more
+message before it closes its WebSocket and answer it with an empty turn. The
+failure of a turn the agent started itself counts too, read or not.
 
 ```rust,no_run
 use genai_rs::antigravity::{AntigravityAgent, AntigravityError, TurnFailure};
 
-# async fn run(mut agent: AntigravityAgent) -> Result<(), AntigravityError> {
+# async fn run(agent: AntigravityAgent) -> Result<(), AntigravityError> {
 match agent.chat("Summarize src/lib.rs").await {
     Ok(response) => println!("{}", response.text()),
     Err(AntigravityError::Turn { kind, message }) if kind.ends_session() => {
@@ -1490,7 +1664,7 @@ arrives as an `AgentEvent::Error` instead; see
 
 ## Current limitations (follow-ups)
 
-The [parity table](ANTIGRAVITY_BRIDGE_DESIGN.md#python-sdk-parity-google-antigravity-0123)
+The [parity table](ANTIGRAVITY_BRIDGE_DESIGN.md#python-sdk-parity-google-antigravity-0124)
 lists every Python SDK option this crate does not model, with the reason.
 The ones a user is likeliest to look for:
 
@@ -1500,22 +1674,14 @@ The ones a user is likeliest to look for:
 - **Hooks are synchronous closures**, one per kind: each call runs on a
   thread of its own, bounded by the turn deadline; async work blocks on
   the runtime there.
-- **A blocking tool body can't be preempted on a current-thread or
-  single-worker runtime**: the turn deadline abandons a blocked synchronous
-  tool only on a multi-thread runtime with two or more workers (see the turn
-  deadline under [Streaming](#streaming)).
+- **A blocking tool body can't be preempted**: a cancel or the turn deadline
+  abandons it, and it runs to its end on its own thread (see
+  [Cancelling](#cancelling)).
+- **A halt is session-wide**: stopping one turn also stops the agent's
+  timers and background commands.
 - **Only the bespoke `localharness` protocol**: 0.1.24 removed the
   harness's Interactions-mode transport, which never ran a turn (see the
   #494 decision in `docs/ANTIGRAVITY_BRIDGE_DESIGN.md`).
-- **Trigger turns are surfaced on request**: `next_trigger_turn` drives
-  them; nothing reads them in the background, so call it between user
-  turns, and a trigger turn nobody consumes is halted by the next `chat`.
-  A background consumer (tracked in #535) would read the harness while the agent is
-  idle, which means moving turn processing (hooks, policies, custom tools)
-  out of `&mut self` into a task of its own: a redesign of
-  `AntigravityAgent`. The `schedule` builtin waits on it.
-- **No `schedule` builtin**: a turn the agent schedules for itself could
-  start while a `chat` turn does, and its events would land in that turn.
 - **On Windows a forced kill ends the harness only**: the `run_command`
   commands it started outlive a dropped agent there; call `shutdown()`
   (see [Quick start](#quick-start)).

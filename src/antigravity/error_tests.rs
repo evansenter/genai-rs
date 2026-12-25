@@ -92,7 +92,6 @@ fn test_a_backend_or_trajectory_failure_ends_the_session() {
         (TurnFailure::Trajectory, true),
         (TurnFailure::Denied, false),
         (TurnFailure::Cancelled, false),
-        (TurnFailure::Hook, false),
     ] {
         assert_eq!(kind.ends_session(), ends, "{kind:?}");
     }

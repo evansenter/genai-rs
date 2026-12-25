@@ -688,6 +688,11 @@ fn test_harness_command_scrubs_key_env_only_when_asked() {
     names.sort();
     assert_eq!(names, ["GEMINI_API_KEY", "GOOGLE_API_KEY"]);
 
+    // One the caller sets for the harness is theirs to give.
+    let given = BTreeMap::from([("GEMINI_API_KEY".to_string(), "given".to_string())]);
+    let command = harness_command(Path::new("/nonexistent/localharness"), &given, true);
+    assert_eq!(removed(&command), ["GOOGLE_API_KEY"]);
+
     let inherited = harness_command(
         Path::new("/nonexistent/localharness"),
         &BTreeMap::new(),
@@ -695,7 +700,7 @@ fn test_harness_command_scrubs_key_env_only_when_asked() {
     );
     assert!(
         removed(&inherited).is_empty(),
-        "without a custom host the harness keeps its environment"
+        "without a key of its own the harness keeps its environment's"
     );
 }
 

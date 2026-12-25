@@ -77,19 +77,16 @@ pub enum AntigravityError {
         #[source]
         source: Option<Box<dyn std::error::Error + Send + Sync + 'static>>,
     },
-    /// The harness closed the connection unexpectedly (it likely crashed),
-    /// after `spawn()` returned: mid-turn, while
-    /// [`next_trigger_turn`](super::AntigravityAgent::next_trigger_turn)
-    /// waits, or, without sending its message, on a call that starts or
-    /// waits for a turn ([`chat`](super::AntigravityAgent::chat),
-    /// [`send_streaming`](super::AntigravityAgent::send_streaming),
-    /// `next_trigger_turn`) once the session has ended: after a turn whose
-    /// failure ended it ([`TurnFailure::ends_session`]), a turn the agent
-    /// halted and discarded (a trigger's, or one that timed out) included,
-    /// or after the harness closed the connection while the agent discarded
-    /// a turn. A trigger's
-    /// [`TriggerContext::send`](super::TriggerContext::send) fails with it,
-    /// with an empty `stderr`, once the agent is gone.
+    /// The session is over, and the turn with it. A turn under way fails
+    /// with this when the harness closes the connection (it likely crashed)
+    /// or the agent is shut down, and a turn waiting behind one whose failure
+    /// ended the session ([`TurnFailure::ends_session`]) fails with it too.
+    /// So does every turn started afterwards, without sending its message
+    /// ([`is_alive`](super::AntigravityAgent::is_alive) is false by then):
+    /// spawn a new agent. A trigger's
+    /// [`TriggerContext::send`](super::TriggerContext::send) fails with it
+    /// too, and so does a turn read after the agent was dropped, with an
+    /// empty `stderr`.
     #[error("harness connection closed: {message}\nharness stderr:\n{stderr}")]
     ConnectionClosed {
         /// What went wrong.
@@ -124,15 +121,11 @@ pub enum AntigravityError {
     ///
     /// When it cannot ([`TurnFailure::ModelBackend`] and
     /// [`TurnFailure::Trajectory`], on harness 0.1.23), the harness ends
-    /// its run and closes its WebSocket, and the agent's next turn (a
-    /// `chat`, `send_streaming` or `next_trigger_turn`) fails with
-    /// [`ConnectionClosed`](Self::ConnectionClosed) without sending its
-    /// message. A trigger's turn that fails so, unconsumed, never comes
-    /// back as this error: the `chat` or `send_streaming` that halts and
-    /// discards it fails with `ConnectionClosed` instead, naming the
-    /// failure. Nor does a turn that fails so past its deadline: the call
-    /// gets the [`Timeout`](Self::Timeout), and the one after it
-    /// `ConnectionClosed`. Spawn a new agent after one.
+    /// its run and closes its WebSocket. Every other pending turn, and every
+    /// later one, fails with [`ConnectionClosed`](Self::ConnectionClosed),
+    /// whose message names the failure; that is all a caller sees when the
+    /// failed turn was one the agent started itself and nobody read. Spawn
+    /// a new agent after one.
     #[error("agent turn failed ({kind}): {message}")]
     Turn {
         /// Why the turn failed.
@@ -157,8 +150,10 @@ pub enum AntigravityError {
         source: Box<dyn std::error::Error + Send + Sync + 'static>,
     },
     /// The harness broke the protocol: it sent a message this client could
-    /// not parse, or ended a turn without its final event. A message this
-    /// client could not encode for the harness is reported here too.
+    /// not parse, which fails the turn under way. A message this client
+    /// could not encode for the harness is reported here too, and so is
+    /// [`AgentTurn::response`](super::AgentTurn::response) on a turn whose
+    /// stream has already yielded its error.
     #[error("protocol error: {message}")]
     Protocol {
         /// What went wrong.
@@ -209,7 +204,8 @@ pub enum TurnFailure {
     /// The harness cancelled the turn of its own accord, other than for a
     /// pre-turn denial ([`Denied`](Self::Denied)). A turn stopped by
     /// [`CancelHandle::cancel`](crate::antigravity::CancelHandle::cancel)
-    /// resolves normally instead, with the output it had. Not taken to end
+    /// ends normally instead, with the output it had and
+    /// [`was_cancelled`](crate::antigravity::ChatResponse::was_cancelled). Not taken to end
     /// the session.
     Cancelled,
     /// The harness ended the turn with an error of its own, not the model
@@ -217,17 +213,13 @@ pub enum TurnFailure {
     /// 0.1.23 its run ends with the turn
     /// ([`ends_session`](Self::ends_session)).
     Trajectory,
-    /// A hook could not run: its thread could not start, or ended without
-    /// a result. The harness may still be mid-turn; the agent's next turn
-    /// halts it first.
-    Hook,
 }
 
 impl TurnFailure {
-    /// Whether the harness ended the session with the turn, so the agent's
-    /// next turn (a `chat`, `send_streaming` or `next_trigger_turn`) fails
-    /// with [`ConnectionClosed`](AntigravityError::ConnectionClosed),
-    /// without sending its message, and a new agent must be spawned. True for
+    /// Whether the harness ended the session with the turn, so every other
+    /// turn, pending or later, fails with
+    /// [`ConnectionClosed`](AntigravityError::ConnectionClosed), and a new
+    /// agent must be spawned. True for
     /// [`ModelBackend`](Self::ModelBackend) and
     /// [`Trajectory`](Self::Trajectory), whose errors end the harness's run
     /// on harness 0.1.23.
@@ -244,7 +236,6 @@ impl std::fmt::Display for TurnFailure {
             Self::Denied => f.write_str("denied by the pre-turn hook"),
             Self::Cancelled => f.write_str("cancelled by the harness"),
             Self::Trajectory => f.write_str("the harness ended it with an error"),
-            Self::Hook => f.write_str("a hook could not run"),
         }
     }
 }
