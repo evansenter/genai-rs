@@ -122,7 +122,6 @@ async fn test_scripted_skill_allowed_and_dependent_tools_change_nothing_on_this_
         let builder = if on_the_list {
             builder
                 .add_policy(policy::deny_all())
-                .add_policy(policy::allow("lookup_skill"))
                 .add_inline_skill(probe_skill().add_allowed_tool("view_file"))
         } else {
             builder

@@ -324,6 +324,57 @@ fn test_pre_tool_gate_leaves_name_policies_alone_without_a_hook() {
 }
 
 #[test]
+fn test_server_wide_rules_cover_the_resource_tools() {
+    // The harness sends no server beside these: it is in the arguments.
+    let judged = |rules: Vec<Policy>, tool: &str, args: &str| {
+        let engine = engine(rules);
+        match pre_tool_gate(&pre_tool_args(tool, "", args), false) {
+            Ok(call) => policies::decide(&engine, None, &call).allows(),
+            Err(decision) => decision.allows(),
+        }
+    };
+    let only_git = || vec![policy::deny_all(), policy::allow("mcp_git_*")];
+    let not_git = || vec![policy::allow_all(), policy::deny("mcp_git_*")];
+    for tool in RESOURCE_TOOLS {
+        for (args, is_git) in [
+            (r#"{"ServerName":"git","Uri":"x://y"}"#, true),
+            // The harness ignores an argument name's case.
+            (r#"{"servername":"git","Uri":"x://y"}"#, true),
+            (r#"{"ServerName":"git_admin","Uri":"x://y"}"#, false),
+            // It refuses these itself: no server is named so.
+            (r#"{"ServerName":"GIT","Uri":"x://y"}"#, false),
+            (r#"{"Uri":"x://y"}"#, false),
+        ] {
+            assert_eq!(judged(only_git(), tool, args), is_git, "{tool} {args}");
+            assert_eq!(judged(not_git(), tool, args), !is_git, "{tool} {args}");
+        }
+        // Which server it would read is not known, so neither set lets it by.
+        for args in [
+            r#"{"ServerName":"other","servername":"git"}"#,
+            r#"{"ServerName":"git","servername":"other"}"#,
+            r#"{"ServerName":"git""#,
+        ] {
+            assert!(!judged(only_git(), tool, args), "{tool} {args}");
+            assert!(!judged(not_git(), tool, args), "{tool} {args}");
+        }
+        assert!(!judged(
+            vec![policy::allow_all(), policy::deny("mcp_*")],
+            tool,
+            r#"{"ServerName":"git"}"#
+        ));
+        // A rule naming the tool beats one for its server.
+        assert!(!judged(
+            vec![policy::allow("mcp_git_*"), policy::deny(tool)],
+            tool,
+            r#"{"ServerName":"git"}"#
+        ));
+    }
+    // Another tool's argument of that name says nothing about its server.
+    let other = pre_tool_invocation(&pre_tool_args("deploy", "", r#"{"ServerName":"git"}"#));
+    assert_eq!(other.server, None);
+}
+
+#[test]
 fn test_pre_tool_gate_passes_parseable_and_absent_arguments() {
     let parsed = pre_tool_gate(&pre_tool_args("view_file", "", r#"{"a": 1}"#), true).unwrap();
     assert_eq!(parsed.args, serde_json::json!({"a": 1}));

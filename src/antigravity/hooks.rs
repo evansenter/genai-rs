@@ -19,7 +19,8 @@ pub struct ToolInvocation {
     pub args: Value,
     /// The harness's correlation id for custom tool calls, when available.
     pub id: Option<String>,
-    /// The MCP server the tool belongs to, for an MCP tool. Server-wide
+    /// The MCP server the tool belongs to, for an MCP tool, or the one a
+    /// `list_resources` or `read_resource` call reads. Server-wide
     /// policy rules (`mcp_<server>_*`, `mcp_*`) match on it, not on the
     /// name, so a rule for server `git` never matches server `git_admin`.
     pub server: Option<String>,
@@ -126,23 +127,37 @@ impl ToolInvocation {
 
     /// The first of the arguments `keys` that is there, if it is text.
     fn first_text(&self, keys: &[&str]) -> Option<&str> {
-        let args = self.args.as_object()?;
-        for key in keys {
-            // The harness ignores the case of a name, and takes the last of
-            // two that match (0.1.24). Which it takes is not this client's
-            // to guess, so a call that names one twice has no readable one.
-            let mut matching = args
-                .iter()
-                .filter(|(name, _)| fold(name) == fold(key))
-                .map(|(_, value)| value);
-            if let Some(value) = matching.next() {
-                return match matching.next() {
-                    None => value.as_str().filter(|text| !text.trim().is_empty()),
-                    Some(_) => None,
-                };
-            }
+        let given = keys.iter().find(|key| self.times_given(key) > 0)?;
+        self.text(given)
+    }
+
+    /// The argument `key`, if it is text that is not blank.
+    ///
+    /// The harness ignores the case of a name, and takes the last of two
+    /// that match (0.1.24). Which it takes is not this client's to guess, so
+    /// a call that names one twice has no readable one.
+    pub(super) fn text(&self, key: &str) -> Option<&str> {
+        let mut values = self.values(key);
+        match (values.next(), values.next()) {
+            (Some(value), None) => value.as_str().filter(|text| !text.trim().is_empty()),
+            _ => None,
         }
-        None
+    }
+
+    /// How many arguments the harness would read as `key`.
+    pub(super) fn times_given(&self, key: &str) -> usize {
+        self.values(key).count()
+    }
+
+    /// The value of every argument the harness would read as `key`.
+    fn values(&self, key: &str) -> impl Iterator<Item = &Value> {
+        let key = fold(key);
+        self.args
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(move |(name, _)| fold(name) == key)
+            .map(|(_, value)| value)
     }
 }
 

@@ -4589,9 +4589,21 @@ ran to read.
 - `ToolInvocation::path()` and `command_line()` return `None` when a call names
   the argument twice in different case. The harness takes the last, and a gate
   must not be shown the other.
-- `schedule` is offered, now that its turns are background turns (D-085). It
-  is write-capable, since it starts turns nobody asked for, which
-  `on_pre_turn` does not see.
+- `schedule` is offered, now that its turns are background turns (D-085), but
+  by name only. The harness asks this client neither about the call nor about
+  the turn a timer starts, so enabling the builtin is the only control:
+  `Capabilities::all()` leaves it out, and `spawn()` refuses it beside a
+  policy that would judge it until an unconditional
+  `allow(BuiltinTool::Schedule)` says that it may run. It asks for no policy
+  or hook of its own, which it could not obey. A pre-tool or pre-turn hook
+  beside it is a warning, since the hook still holds for the rest.
+- A policy that names a tool the harness never asks about (`manage_task`,
+  `send_message`, the skill tools) is refused too, `.unlisted()` or not, with
+  what to do instead. A scripted test holds the accepted names to those the
+  harness asks about.
+- Server-wide MCP rules cover `list_resources` and `read_resource` through
+  their `ServerName` argument, which the harness matches exactly. A call that
+  gives it twice is denied, since the harness takes the last.
 
 **Consequences.** Breaking (D-007); the changelog has each migration. A tool a
 newer harness adds needs `.unlisted()` in a policy until this crate lists it.

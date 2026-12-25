@@ -789,7 +789,7 @@ own:
 | `BuiltinTools.LIST_DIR`, `BuiltinTools.SEARCH_DIR`, `BuiltinTools.FIND_FILE`, `BuiltinTools.VIEW_FILE`, `BuiltinTools.CREATE_FILE`, `BuiltinTools.EDIT_FILE`, `BuiltinTools.RUN_COMMAND`, `BuiltinTools.ASK_QUESTION`, `BuiltinTools.INVOKE_SUBAGENT`, `BuiltinTools.GENERATE_IMAGE`, `BuiltinTools.SEARCH_WEB`, `BuiltinTools.READ_URL_CONTENT`, `BuiltinTools.FINISH` | `BuiltinTool::*` | Same wire names. |
 | `BuiltinTools.START_SUBAGENT` | `policy::*("start_subagent")` | A policy alias for `invoke_subagent`, as Python keeps the enum alias. |
 | `types.normalize_builtin_tool_name` | Not modeled | Maps the deprecated `start_subagent` to `invoke_subagent`; genai-rs's policies take either name. |
-| `BuiltinTools.SCHEDULE` | `BuiltinTool::Schedule` | Write-capable, so the safety gate asks for a policy. A timer that fires starts a turn that `background_turns()` yields (D-085). |
+| `BuiltinTools.SCHEDULE` | `BuiltinTool::Schedule` | Enabled by name only: the harness asks no policy or hook about it, so `spawn()` refuses it beside a policy that would judge it. A timer that fires starts a turn that `background_turns()` yields (D-085, D-086). |
 | `BuiltinTools.read_only`, `BuiltinTools.none`, `BuiltinTools.all_tools` | `Capabilities::read_only`, `none`, `all` | genai-rs's read-only set keeps the three finders and leaves out `read_url_content` (egress) and `schedule`. |
 | `BuiltinTools.default`, `BuiltinTools.deprecated`, `BuiltinTools.file_tools`, `BuiltinTools.minimal`, `BuiltinTools.nondestructive` | Not modeled (presets) | Tool lists; build them with `Capabilities::none().enable(..)`. |
 | `CapabilitiesConfig.run_command_config`, `SubagentCapabilities.run_command_config`, `RunCommandConfig.timeout_seconds`, `RunCommandConfig.enable_daemons`, `RunCommandConfig.enable_sandbox` | `Capabilities::with_run_command(RunCommandOptions)` | Timeout kills the command; daemons add `IsDaemon` to the schema. |
@@ -1002,6 +1002,30 @@ Against a scripted model:
   `STATE_WAITING_FOR_TASKS`; when it fires, the harness echoes a
   `SOURCE_SYSTEM` step whose sender is `<conversation>/task-N`. It asks no
   pre-turn callback for that turn. A halt cancels every timer.
+
+### What the harness asks about (0.1.24, 2026-12-25)
+
+Against a scripted model, every tool the harness declares called once under a
+denying pre-tool hook (`test_scripted_a_rule_may_name_exactly_the_tools_the_harness_asks_about`):
+
+- No pre-tool callback comes for `schedule`, `manage_task`,
+  `manage_subagents`, `send_message`, `define_subagent`, `list_skills`,
+  `lookup_skill` or `lookup_skills`: each ran under the hook that denies
+  everything. A subagent's `schedule` ran unasked too, and `policy::auto()`
+  did not assess the agent's.
+- `call_mcp_tool` is asked about as the tool it calls, with the server in
+  `server_name`. `list_resources` and `read_resource` are asked about under
+  their own names, with no `server_name`; the server is their `ServerName`
+  argument.
+- A resource tool's `ServerName` is matched exactly: another case, or spaces
+  around it, is "not allowed in this context", and so is an absent one. The
+  argument's own name is matched without its case, and the last of two wins.
+- A command never ran outside a requested sandbox. The sandbox test, which
+  fails if one does, passes on CI's Ubuntu 26.04 runner; and on macOS, with
+  `sandbox-exec` kept from starting (the harness itself run under
+  `sandbox-exec`), the command failed, though `sandboxStatus` still said
+  `available: true`. The Python SDK's docstring says that a command then
+  runs unsandboxed.
 
 ### Still open
 

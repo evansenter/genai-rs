@@ -507,7 +507,9 @@ impl AgentBuilder {
     ///
     /// - [`AntigravityError::Config`] when the configuration cannot work or
     ///   would be unsafe, before anything starts: write-capable built-ins
-    ///   or MCP servers enabled without any policy or pre-tool hook (safety
+    ///   (other than `schedule`, see
+    ///   [`BuiltinTool::Schedule`](super::BuiltinTool::Schedule)) or MCP
+    ///   servers enabled without any policy or pre-tool hook (safety
     ///   parity with the reference SDK), a model or a Gemini base URL
     ///   configured without a non-blank API key, and the other checks the
     ///   setters name.
@@ -549,7 +551,7 @@ impl AgentBuilder {
     pub(super) async fn open(&mut self) -> Result<Opening, AntigravityError> {
         let dispatcher = ToolDispatcher::new(&self.tools, &self.tool_services);
         self.validate(&dispatcher)?;
-        self.warn_turns_that_skip_pre_turn();
+        self.warn_hooks_not_consulted();
         let policy_engine = PolicyEngine::new(self.policies.clone());
 
         let binary = process::discover_harness(self.harness_path.as_deref()).await?;
@@ -624,7 +626,7 @@ impl AgentBuilder {
                 {
                     tracing::warn!(
                         "run_command asked for the OS sandbox, which is unavailable ({}); \
-                         commands run unsandboxed",
+                         commands will fail rather than run unsandboxed",
                         status
                             .unavailable_reason
                             .as_deref()
@@ -641,11 +643,18 @@ impl AgentBuilder {
         }
     }
 
-    /// Warns when a pre-turn hook is set beside something that starts turns
-    /// the harness does not ask it about: a trigger, or the agent's own
-    /// timers. Not a refusal, as a caller may want the hook for its own
-    /// turns only.
-    fn warn_turns_that_skip_pre_turn(&self) {
+    /// Warns when a hook is set beside something the harness does not ask it
+    /// about: the `schedule` builtin for a pre-tool hook, and for a pre-turn
+    /// hook what starts turns without a message, a trigger or the agent's
+    /// own timers. Not a refusal, as a caller may want the hook for the rest.
+    fn warn_hooks_not_consulted(&self) {
+        if self.pre_tool.is_some() && self.schedule_owner().is_some() {
+            tracing::warn!(
+                "on_pre_tool is set beside BuiltinTool::Schedule, and the harness does not \
+                 consult the pre-tool hook on schedule or manage_task: the agent can set any \
+                 timer it likes. Leave the builtin disabled to prevent that."
+            );
+        }
         if self.lifecycle.pre_turn.is_none() {
             return;
         }
@@ -659,8 +668,9 @@ impl AgentBuilder {
         if self.capabilities.is_enabled(super::BuiltinTool::Schedule) {
             tracing::warn!(
                 "on_pre_turn is set beside BuiltinTool::Schedule, and the harness does not \
-                 consult the pre-turn hook on a turn the agent's own timer starts. Gate the \
-                 schedule tool to decide which timers it may set."
+                 consult the pre-turn hook on a turn the agent's own timer starts, nor any \
+                 policy or hook on the timers it sets. Leave the builtin disabled if every turn \
+                 must pass the hook."
             );
         }
     }
