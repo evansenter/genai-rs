@@ -393,6 +393,30 @@ code, add a `Tool::ToolSearch` with `ToolSearchExecution::Client` and a name:
 the model calls that function, and you answer with an ordinary
 `Step::function_result()`.
 
+## Adding a function mid-conversation
+
+`with_system_input(SystemInput::new().add_function(f))` makes a function
+callable from this turn on, and `.remove_function(name)` takes one away,
+without resending `tools`. See
+[Conversations](CONVERSATIONS.md#changing-instructions-or-functions-mid-conversation).
+
+The auto-function loops run an added function when it is a `#[tool]` function
+or one of the `ToolService`'s, and do not declare it a second time.
+
+The API refuses a chained turn that has a system input unless its `tools` are
+the previous turn's. So when a turn has both `with_previous_interaction()` and
+a system input, and you set no tools, the loops do not discover functions.
+They read the previous interaction (one extra GET, in this combination only)
+and send its `tools` unchanged, built-in ones included:
+
+- Every `#[tool]` and `ToolService` function can still run, but the model
+  knows only of those that the previous turn declared or that a system input
+  added. If the previous turn declared none, add the ones you want with
+  `add_function()`.
+- If you do set tools on such a turn, send exactly the previous turn's, in the
+  same order. With a `ToolService`, include its functions among them: the loop
+  declares any that are missing, which is a change.
+
 ## Function calling modes
 
 | Mode | Model behavior | Wire value |
@@ -448,10 +472,14 @@ let builder = client.interaction()
 
 ## Streaming function-call arguments
 
-When streaming, arguments arrive incrementally as `StepDelta::ArgumentsDelta`
-JSON fragments. The completed `StreamChunk::Completed { interaction, .. }` has
-them assembled and parsed, so `interaction.function_calls()` works after streaming
-exactly as it does after `create()`. See [Streaming API](STREAMING_API.md).
+When streaming, a call's arguments arrive as JSON text in one
+`StepDelta::ArgumentsDelta`, whole. With
+`with_stream_function_call_arguments(true)` they arrive in pieces as the model
+writes them (see
+[Arguments in pieces](STREAMING_API.md#arguments-in-pieces)). Either way
+`StreamChunk::Completed { interaction, .. }` has them assembled and parsed, so
+`interaction.function_calls()` works after streaming exactly as it does after
+`create()`.
 
 ## Examples
 

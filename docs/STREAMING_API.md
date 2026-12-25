@@ -196,7 +196,8 @@ When the model calls a function:
 1. `step.start` announces a `Step::FunctionCall` with its `id` and `name` and
    empty arguments.
 2. `step.delta` events carry `StepDelta::ArgumentsDelta { arguments }`, raw
-   JSON **string fragments**.
+   JSON text: the whole of the arguments in one delta, or in several with
+   the setting [below](#arguments-in-pieces).
 3. `step.stop` closes the step.
 
 ```rust,no_run
@@ -223,7 +224,7 @@ while let Some(result) = stream.next().await {
             }
         }
         StreamChunk::StepDelta { delta, .. } => {
-            // Arguments arrive incrementally as raw JSON fragments
+            // Raw JSON text, whole or in pieces
             if let Some(fragment) = delta.as_arguments_delta() {
                 streamed_args.push_str(fragment);
             }
@@ -244,6 +245,42 @@ while let Some(result) = stream.next().await {
 
 To have the functions executed for you, use
 `create_stream_with_auto_functions()`.
+
+### Arguments in pieces
+
+By default nothing of a call shows until the model has written all of its
+arguments. `with_stream_function_call_arguments(true)` streams them as they
+are written, so a long one (a document, a file's contents) can be shown as it
+grows:
+
+```rust,no_run
+# use genai_rs::{Client, FunctionDeclaration};
+# fn example(client: &Client, save_note: FunctionDeclaration) {
+let stream = client
+    .interaction()
+    .with_model(genai_rs::DEFAULT_MODEL)
+    .with_text("Write a 200-word note about otters and save it.")
+    .add_function(save_note)
+    .with_stream_function_call_arguments(true)
+    .create_stream();
+# let _ = stream;
+# }
+```
+
+- The pieces are split anywhere, inside a string or an escape too, so one
+  alone does not parse. Join them, or read the `Completed` response, which
+  has the parsed arguments either way.
+- Calls stream one after the other. Each has its own step `index`.
+- It works with `create_stream_with_auto_functions()`, which still runs each
+  function once, on the whole arguments.
+- It is for streams only. `create()`, `create_with_auto_functions()` and
+  `execute()` return `GenaiError::InvalidInput` when it is `true`, without
+  sending the request.
+- The managed Antigravity agent accepts no `generation_config`, so it cannot
+  be set there.
+
+The models checked are in the
+[gap tracker](INTERACTIONS_API_GAP.md#streamed-function-arguments-live-2026-12-25).
 
 ## Auto-function streaming
 

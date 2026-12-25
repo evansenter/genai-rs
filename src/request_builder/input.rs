@@ -1,5 +1,8 @@
 use super::InteractionBuilder;
-use crate::{AgentConfig, Content, DeepResearchConfig, InteractionInput, Step, ThinkingSummaries};
+use crate::{
+    AgentConfig, Content, DeepResearchConfig, InteractionInput, Step, SystemInput,
+    ThinkingSummaries,
+};
 
 impl<'a> InteractionBuilder<'a> {
     /// References a previous interaction for stateful conversations.
@@ -278,6 +281,70 @@ impl<'a> InteractionBuilder<'a> {
     #[must_use]
     pub fn with_system_instruction(mut self, instruction: impl Into<String>) -> Self {
         self.system_instruction = Some(instruction.into());
+        self
+    }
+
+    /// Gives the model new instructions, or adds and removes functions, at
+    /// this point of the conversation.
+    ///
+    /// It is sent as a [`Step::SystemInput`] directly before this turn's user
+    /// input, whichever setter gave that. What it says stays in the
+    /// conversation, so a later turn chained with
+    /// [`with_previous_interaction()`](Self::with_previous_interaction) does
+    /// not send it again, unlike
+    /// [`with_system_instruction()`](Self::with_system_instruction) and
+    /// tools. [`SystemInput`] lists what the API accepts.
+    ///
+    /// With `create_with_auto_functions()` it goes with the first round, and
+    /// the loop runs an added function when it is a `#[tool]` function or
+    /// one of the tool service's.
+    ///
+    /// On a turn that also has
+    /// [`with_previous_interaction()`](Self::with_previous_interaction), the
+    /// API refuses a change of `tools`. If you set no tools, the loop reads
+    /// the previous interaction first, one extra GET, and sends its `tools`
+    /// unchanged, built-in ones included, instead of declaring the functions
+    /// it finds. All of those can still run, but the model knows of one that
+    /// was never declared only if a system input adds it. If you set tools,
+    /// send exactly the previous turn's, any tool service functions included:
+    /// the loop declares the ones that are missing.
+    ///
+    /// # Errors
+    ///
+    /// `build()` returns [`GenaiError::InvalidInput`](crate::GenaiError::InvalidInput)
+    /// when the `SystemInput` is empty, when this turn has no user input (none
+    /// at all, or a history that ends in another step, such as a function
+    /// result), or when the history already has a system input directly before
+    /// that user input.
+    ///
+    /// # Example
+    ///
+    /// ```no_run
+    /// # use genai_rs::{Client, FunctionDeclaration, SystemInput};
+    /// # async fn example(client: Client, previous_id: String, refund: FunctionDeclaration) -> Result<(), genai_rs::GenaiError> {
+    /// // Text alone changes the instructions.
+    /// let response = client.interaction()
+    ///     .with_model(genai_rs::DEFAULT_MODEL)
+    ///     .with_previous_interaction(&previous_id)
+    ///     .with_system_input("From now on, reply in French.")
+    ///     .with_text("What is the capital of Japan?")
+    ///     .create()
+    ///     .await?;
+    ///
+    /// // A SystemInput can change the functions too.
+    /// let response = client.interaction()
+    ///     .with_model(genai_rs::DEFAULT_MODEL)
+    ///     .with_previous_interaction(&previous_id)
+    ///     .with_system_input(SystemInput::new().add_function(refund))
+    ///     .with_text("Please refund my order.")
+    ///     .create()
+    ///     .await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn with_system_input(mut self, input: impl Into<SystemInput>) -> Self {
+        self.system_input = Some(input.into());
         self
     }
 

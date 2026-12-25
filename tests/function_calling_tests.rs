@@ -23,13 +23,14 @@
 mod common;
 
 use common::{
-    assert_response_semantic, consume_auto_function_stream, consume_stream, extended_test_timeout,
-    get_client, get_time_function, get_weather_function, interaction_builder, stateful_builder,
-    test_timeout, with_timeout,
+    assert_response_semantic, assert_stored, consume_auto_function_stream, consume_stream,
+    extended_test_timeout, get_client, get_time_function, get_weather_function,
+    interaction_builder, stateful_builder, stored_echo, test_timeout, with_timeout,
 };
+use futures_util::StreamExt;
 use genai_rs::{
-    CallableFunction, FunctionCallingMode, FunctionDeclaration, FunctionExecutionResult,
-    GenaiError, InteractionStatus, Step, ThinkingLevel,
+    AutoFunctionStreamChunk, CallableFunction, FunctionCallingMode, FunctionDeclaration,
+    FunctionExecutionResult, GenaiError, InteractionStatus, Step, ThinkingLevel,
 };
 use genai_rs_macros::tool;
 use serde_json::json;
@@ -1635,4 +1636,107 @@ mod multiturn {
         assert_eq!(call.name, "get_weather");
         assert!(!response.has_text() || response.has_function_calls());
     }
+}
+
+// =============================================================================
+// Streamed function arguments
+// =============================================================================
+
+/// Saves a note
+#[tool(
+    title(description = "The note's title"),
+    body(description = "The note's full text")
+)]
+fn save_note_test(title: String, body: String) -> serde_json::Value {
+    json!({"saved": title, "characters": body.chars().count()})
+}
+
+/// With `stream_function_call_arguments` a long argument arrives in several
+/// pieces, whose text joins into the arguments the loop runs the function
+/// with.
+#[tokio::test]
+#[ignore = "Requires API key"]
+async fn test_streamed_function_arguments_arrive_in_pieces() {
+    let Some(client) = get_client() else {
+        println!("Skipping: GEMINI_API_KEY not set");
+        return;
+    };
+
+    with_timeout(extended_test_timeout(), async {
+        let mut stream = stateful_builder(&client)
+            .with_text(
+                "Write a 150-word note about otters, with one quoted sentence and one emoji \
+                 in it, and save it with your tool.",
+            )
+            .add_function(SaveNoteTestCallable.declaration())
+            .with_stream_function_call_arguments(true)
+            .create_stream_with_auto_functions();
+
+        let mut pieces = Vec::new();
+        let mut ids = std::collections::BTreeSet::new();
+        // The first round that calls the function: its id and its calls.
+        let mut round = None;
+        let mut executions = Vec::new();
+        let mut completed = false;
+        while let Some(event) = stream.next().await {
+            match event.expect("the stream failed").chunk {
+                AutoFunctionStreamChunk::Delta { delta, .. } if round.is_none() => {
+                    pieces.extend(delta.as_arguments_delta().map(str::to_string));
+                }
+                AutoFunctionStreamChunk::ExecutingFunctions {
+                    response,
+                    pending_calls,
+                    ..
+                } => {
+                    ids.extend(response.id.clone());
+                    round.get_or_insert((response.id, pending_calls));
+                }
+                AutoFunctionStreamChunk::FunctionResults(results) => executions.extend(results),
+                AutoFunctionStreamChunk::Complete { response, .. } => {
+                    ids.extend(response.id);
+                    completed = true;
+                }
+                _ => {}
+            }
+        }
+        assert!(completed, "the loop did not finish");
+        let (id, calls) = round.expect("the model called no function");
+
+        // Calls stream one after the other, so their pieces join into one
+        // JSON object per call.
+        let joined: Vec<serde_json::Value> = serde_json::Deserializer::from_str(&pieces.concat())
+            .into_iter()
+            .collect::<Result<_, _>>()
+            .expect("the pieces join into JSON");
+        let whole: Vec<_> = calls.iter().map(|call| call.args.clone()).collect();
+        assert_eq!(joined, whole);
+        assert!(
+            pieces.len() > calls.len(),
+            "{} call(s) came in {} piece(s)",
+            calls.len(),
+            pieces.len()
+        );
+
+        assert_eq!(executions[0].name, "save_note_test");
+        assert!(executions[0].is_success(), "{:?}", executions[0]);
+
+        let stored = stored_echo(
+            &client,
+            &id.expect("a stored round has an id"),
+            "/generation_config",
+        )
+        .await;
+        assert_stored(
+            "stream_function_call_arguments",
+            &json!({"stream_function_call_arguments": true}),
+            stored,
+        );
+
+        for id in ids {
+            if let Err(e) = client.interactions().delete(&id).await {
+                println!("interactions().delete({id}) failed (tolerated): {e}");
+            }
+        }
+    })
+    .await;
 }

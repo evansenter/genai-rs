@@ -2,10 +2,14 @@
 //!
 //! `create_stream_with_auto_functions()` streams model output as it arrives,
 //! pauses to run the requested `#[tool]` functions between rounds, and
-//! resumes streaming the model's answer. Function-call arguments stream too,
-//! as `StepDelta::ArgumentsDelta` fragments before the call executes.
+//! resumes streaming the model's answer.
 //!
-//! The tools return stub data; a real tool would call a weather API.
+//! `with_stream_function_call_arguments(true)` streams a call's arguments too,
+//! as `StepDelta::ArgumentsDelta` pieces, so the note below shows as the model
+//! writes it. A piece is raw JSON text split anywhere, so it does not parse
+//! alone; the loop runs the function on the whole.
+//!
+//! The tools are stubs; a real one would call a weather API or save a file.
 //!
 //! Run with: `cargo run --example streaming_auto_functions`
 
@@ -28,10 +32,10 @@ fn get_weather(city: String) -> serde_json::Value {
     serde_json::json!({"city": city, "temperature_c": 22, "conditions": "partly cloudy"})
 }
 
-/// Gets the local time for an IANA timezone
-#[tool(timezone(description = "IANA timezone, e.g. Asia/Tokyo"))]
-fn get_time(timezone: String) -> serde_json::Value {
-    serde_json::json!({"timezone": timezone, "local_time": "14:30"})
+/// Saves a travel note
+#[tool(text(description = "The note's full text"))]
+fn save_note(text: String) -> serde_json::Value {
+    serde_json::json!({"saved": true, "characters": text.chars().count()})
 }
 
 #[tokio::main]
@@ -39,7 +43,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let api_key = env::var("GEMINI_API_KEY").expect("GEMINI_API_KEY must be set");
     let client = Client::builder(api_key).build()?;
 
-    let prompt = "What's the weather in Tokyo, and what time is it there?";
+    let prompt = "Check the weather in Tokyo, then save a 100-word note on what to pack for it.";
     println!("User: {prompt}\n");
 
     let mut stream = client
@@ -48,24 +52,26 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .with_text(prompt)
         .add_functions(vec![
             GetWeatherCallable.declaration(),
-            GetTimeCallable.declaration(),
+            SaveNoteCallable.declaration(),
         ])
+        .with_stream_function_call_arguments(true)
         .create_stream_with_auto_functions();
 
-    let mut executed = 0;
+    let (mut pieces, mut executed) = (0, 0);
     while let Some(event) = stream.next().await {
         match event?.chunk {
             AutoFunctionStreamChunk::Delta { delta, .. } => {
                 if let Some(text) = delta.as_text() {
                     print!("{text}");
-                } else if let Some(fragment) = delta.as_arguments_delta() {
-                    eprint!("[args {fragment}]");
+                } else if let Some(piece) = delta.as_arguments_delta() {
+                    print!("{piece}|");
+                    pieces += 1;
                 }
                 stdout().flush()?;
             }
             AutoFunctionStreamChunk::ExecutingFunctions { pending_calls, .. } => {
                 for call in &pending_calls {
-                    eprintln!("\n[executing {}({})]", call.name, call.args);
+                    eprintln!("\n[executing {}]", call.name);
                 }
             }
             AutoFunctionStreamChunk::FunctionResults(results) => {
@@ -90,6 +96,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     if executed == 0 {
         return Err("the model answered without calling either tool".into());
+    }
+    if pieces <= executed {
+        return Err(format!("{executed} calls streamed in only {pieces} pieces").into());
     }
     Ok(())
 }

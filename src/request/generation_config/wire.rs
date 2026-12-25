@@ -31,6 +31,7 @@ impl Serialize for GenerationConfig {
             image_config,
             video_config,
             transcription_config,
+            stream_function_call_arguments,
             extra,
         } = self;
         let mut map = serializer.serialize_map(None)?;
@@ -79,6 +80,9 @@ impl Serialize for GenerationConfig {
         }
         if let Some(value) = transcription_config {
             map.serialize_entry("transcription_config", value)?;
+        }
+        if let Some(value) = stream_function_call_arguments {
+            map.serialize_entry("stream_function_call_arguments", value)?;
         }
         for (key, value) in extra {
             map.serialize_entry(key, value)?;
@@ -134,6 +138,7 @@ impl<'de> Deserialize<'de> for GenerationConfig {
             image_config: Option<ImageConfig>,
             video_config: Option<VideoConfig>,
             transcription_config: Option<TranscriptionConfig>,
+            stream_function_call_arguments: Option<bool>,
             #[serde(flatten)]
             extra: Map<String, Value>,
         }
@@ -157,6 +162,7 @@ impl<'de> Deserialize<'de> for GenerationConfig {
             image_config: raw.image_config,
             video_config: raw.video_config,
             transcription_config: raw.transcription_config,
+            stream_function_call_arguments: raw.stream_function_call_arguments,
             extra: raw.extra,
         })
     }

@@ -13,8 +13,8 @@ use futures_util::stream::BoxStream;
 use tracing::debug;
 
 use crate::streaming::{AutoFunctionResult, AutoFunctionStreamChunk, AutoFunctionStreamEvent};
-pub(crate) use round::DEFAULT_MAX_FUNCTION_CALL_LOOPS;
 use round::{AutoFunctionLoop, Round};
+pub(crate) use round::{DEFAULT_MAX_FUNCTION_CALL_LOOPS, no_loops_allowed};
 
 use super::InteractionBuilder;
 
@@ -36,6 +36,10 @@ impl<'a> InteractionBuilder<'a> {
     ///
     /// Functions are auto-discovered from the global registry (via `#[tool]` macro)
     /// or can be explicitly provided via `.add_function()` or `.with_tools()`.
+    /// A chained turn with
+    /// [`with_system_input()`](InteractionBuilder::with_system_input) and no
+    /// tools set is the exception: it first reads the previous interaction
+    /// and repeats its tools.
     ///
     /// The loop automatically stops when:
     /// - Model returns text without function calls
@@ -169,7 +173,9 @@ impl<'a> InteractionBuilder<'a> {
         let timeout = self.timeout;
         let max_loops = self.max_function_call_loops;
         let tool_service = self.tool_service.clone();
-        let mut state = AutoFunctionLoop::new(self.build()?, tool_service.as_ref());
+        let request = self.build()?;
+        let mut state =
+            AutoFunctionLoop::start(client, request, tool_service.as_ref(), timeout).await?;
         let mut executions = Vec::new();
 
         for round in 1..=max_loops {
@@ -347,7 +353,8 @@ impl<'a> InteractionBuilder<'a> {
             .and_then(|()| self.build());
 
         Box::pin(async_stream::try_stream! {
-            let mut state = AutoFunctionLoop::new(request?, tool_service.as_ref());
+            let mut state =
+                AutoFunctionLoop::start(&client, request?, tool_service.as_ref(), timeout).await?;
 
             for round in 1..=max_loops {
                 debug!("Auto-function streaming round {round}/{max_loops}");

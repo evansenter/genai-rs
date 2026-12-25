@@ -25,10 +25,6 @@ pub(super) const GAPS: &[Allowed] = &[
     ("Environment.mode", GAP_FIELD),
     ("interactions.Environment.custom_config", GAP_FIELD),
     ("interactions.Environment.mode", GAP_FIELD),
-    (
-        "interactions.GenerationConfig.stream_function_call_arguments",
-        GAP_FIELD,
-    ),
     ("interactions.ImageConfig.person_generation", GAP_FIELD),
     ("interactions.ImageConfig.prominent_people", GAP_FIELD),
     ("interactions.ImageConfig.task", GAP_FIELD),
@@ -48,8 +44,6 @@ pub(super) const GAPS: &[Allowed] = &[
     ),
     ("interactions.ImageResponseFormat.image_size=8K", GAP_VALUE),
     ("ImageResponseFormat.image_size=8K", GAP_VALUE),
-    ("interactions.SystemInputStep.type=system_input", GAP_VALUE),
-    ("SystemInputStep.type=system_input", GAP_VALUE),
     ("interactions.Function.type=function", GAP_VALUE),
     (
         "interactions.ImageAnnotationDelta.type=image_annotation_delta",

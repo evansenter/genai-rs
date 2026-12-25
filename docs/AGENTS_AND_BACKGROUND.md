@@ -165,6 +165,13 @@ let env_id = response.environment_id.clone().expect("assigned environment");
   offer fails the interaction with 404 `not_found`. Which of those were
   probed is under AntigravityConfig in
   [Enum Wire Formats](ENUM_WIRE_FORMATS.md#antigravityconfig).
+- **`max_total_tokens` is a stop threshold, not a hard cap.** It is checked
+  between steps, so a run can use several times a small budget. A run it stops
+  ends `Incomplete` with no `errors` and no answer
+  ([measured runs](INTERACTIONS_API_GAP.md#agents-and-environments)).
+- **A refused request can leave an environment behind.** A 400 on an agent
+  interaction with an inline environment does not name the environment it may
+  have created; find it with `environments().list()`.
 - **An existing environment**: `RemoteEnvironment::new().with_environment_id(id)`
   runs the interaction in that environment, with its files (an ID from
   `environments().create()` or a previous interaction's `environment_id`).
@@ -514,7 +521,7 @@ at the deadline, so it can cancel the run. The crate's own
 | `RequiresAction` | Waiting for input |
 | `Incomplete` | Ended before completion (for example a token limit); inspect partial results. On a model that supports continuation (`CONTINUATION_MODEL`) it carries a `continuation_token` to resume the decode |
 | `RequiresContinuation` | In the spec, never observed: continuable responses report `Incomplete` |
-| `BudgetExceeded` | Deprecated in the spec, never observed: an Antigravity run that went past its `max_total_tokens` ended `Incomplete` |
+| `BudgetExceeded` | Deprecated in the spec, never observed: an Antigravity run stopped by its `max_total_tokens` ends `Incomplete` |
 | `Queued` | Accepted, not started. In the bindings, never observed: background interactions report `InProgress` from their create response on |
 
 Persist the interaction id as soon as `create()` returns, so a restart can

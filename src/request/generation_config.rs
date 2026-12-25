@@ -118,6 +118,11 @@ pub struct GenerationConfig {
     /// Controls language hints, diarization, custom vocabulary and
     /// timestamp granularity when transcribing audio input.
     pub transcription_config: Option<TranscriptionConfig>,
+    /// Streams a function call's arguments in pieces as the model writes
+    /// them, instead of whole in one delta. Only a streaming request may set
+    /// it to `true`; see
+    /// [`InteractionBuilder::with_stream_function_call_arguments`](crate::InteractionBuilder::with_stream_function_call_arguments).
+    pub stream_function_call_arguments: Option<bool>,
     /// Fields this crate does not model, sent flat beside the modeled ones
     /// and kept from a deserialized config, such as the
     /// [`generation_config`](crate::InteractionResponse::generation_config)

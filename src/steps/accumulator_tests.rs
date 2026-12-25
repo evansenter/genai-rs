@@ -789,3 +789,45 @@ fn tool_search_steps_build_from_their_deltas() {
         ])
     );
 }
+
+/// With `stream_function_call_arguments` the pieces of a call's arguments
+/// are split anywhere: inside an escape, between the halves of a surrogate
+/// pair, or between two multi-byte characters.
+#[test]
+fn arguments_join_wherever_they_are_split() {
+    let text = r#"{"body":"say \"hi\"\\\n\u00e9\ud83d\ude00 日本語 😀é","n":[1.5e3,{"ok":true}]}"#;
+    let expected: Value = serde_json::from_str(text).unwrap();
+    assert_eq!(expected["body"], "say \"hi\"\\\né😀 日本語 😀é");
+
+    let joined = |pieces: &[&str]| {
+        let mut acc = StepAccumulator::new();
+        acc.start(0, Step::function_call("c1", "save", json!({})));
+        for piece in pieces {
+            acc.apply_delta(
+                0,
+                &StepDelta::ArgumentsDelta {
+                    arguments: (*piece).to_string(),
+                    extra: Default::default(),
+                },
+            );
+        }
+        acc.stop(0);
+        match acc.finish().remove(0) {
+            Step::FunctionCall { arguments, .. } => arguments,
+            other => panic!("expected a function call, got {other:?}"),
+        }
+    };
+
+    let characters: Vec<&str> = text
+        .char_indices()
+        .map(|(i, c)| &text[i..i + c.len_utf8()])
+        .collect();
+    assert_eq!(joined(&characters), expected, "one character at a time");
+    for (at, _) in text.char_indices() {
+        assert_eq!(
+            joined(&[&text[..at], "", &text[at..]]),
+            expected,
+            "split at {at}"
+        );
+    }
+}

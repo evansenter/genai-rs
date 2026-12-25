@@ -54,6 +54,7 @@ does **not** carry over the request configuration:
 | Conversation history | ✅ Yes | The model answers from earlier turns (`test_multiturn_tools_not_inherited` checks both halves) |
 | `system_instruction` | ❌ No | A follow-up that omits it is stored with no system instruction (`test_system_instruction_not_inherited`) |
 | `tools` | ❌ No | With tools omitted, the model makes no calls (`test_multiturn_tools_not_inherited`) |
+| A system input's instructions and functions | ✅ Yes | They are part of the history (`test_system_input_adds_and_removes_a_function_mid_conversation`) |
 
 So set `with_system_instruction()` and the tools on **every** turn that should
 have them. `model` (or `agent`) is required on every request anyway.
@@ -90,6 +91,55 @@ let response = client
 # Ok(())
 # }
 ```
+
+## Changing instructions or functions mid-conversation
+
+`with_system_input()` gives the model new instructions, or adds and removes
+functions, from this turn on. It becomes part of the conversation, so later
+turns keep it without sending it again:
+
+```rust,no_run
+use genai_rs::{FunctionDeclaration, SystemInput};
+
+# async fn example(client: &genai_rs::Client, previous_id: &str, refund_order: FunctionDeclaration) -> Result<(), genai_rs::GenaiError> {
+let response = client
+    .interaction()
+    .with_model(genai_rs::DEFAULT_MODEL)
+    .with_previous_interaction(previous_id)
+    .with_system_input(
+        SystemInput::new()
+            .with_text("The customer is verified. You may now issue refunds.")
+            .add_function(refund_order)
+            .remove_function("verify_customer"),
+    )
+    .with_text("Please refund my last order.")
+    .create()
+    .await?;
+# let _ = response;
+# Ok(())
+# }
+```
+
+For instructions alone, pass a string:
+`.with_system_input("From now on, reply in French.")`. In a history built by
+hand, use `Step::system_input()` or `.system()` on `conversation()`.
+
+What the API accepts ([live record](INTERACTIONS_API_GAP.md#system-input-live-2026-12-25)):
+
+- **Models:** `DEFAULT_MODEL` and the Gemini 4 models. Gemini 3.8 and older
+  refuse it, as do the agents.
+- **Place:** directly before a user input, one per turn. A turn that sends
+  function results cannot carry one, so an auto-function loop takes it on its
+  first round only; the crate sends it there.
+- **Functions only:** built-in and MCP tools cannot be added or removed. A
+  function that is already active cannot be added, and one that is not cannot
+  be removed.
+- **Chained turns:** send the same `tools` as the turn before. Changing them
+  in a request that has a system input is refused. The auto-function loops
+  [see to it](FUNCTION_CALLING.md#adding-a-function-mid-conversation) when you
+  set no tools.
+
+It takes precedence over a conflicting `with_system_instruction()`.
 
 ## Stateless: history as steps
 
@@ -230,7 +280,9 @@ fn trim(history: &mut Vec<Step>) {
     }
     let mut cut = history.len() - MAX_STEPS;
     // Advance to the next user turn so no call/result pair is split
-    while cut < history.len() && !matches!(history[cut], Step::UserInput { .. }) {
+    while cut < history.len()
+        && !matches!(history[cut], Step::UserInput { .. } | Step::SystemInput { .. })
+    {
         cut += 1;
     }
     history.drain(..cut);
@@ -314,7 +366,7 @@ an array of steps tagged by `type`:
 |---------|-------|
 | `stateful_interaction` | Chaining with `previous_interaction_id` |
 | `explicit_turns` | Stateless history and `conversation()` |
-| `system_instructions` | System instructions across turns |
+| `system_instructions` | System instructions across turns, and a system input that changes them |
 | `multi_turn_agent_auto` (`examples/real_world/`) | Stateful agent with the auto-function loop |
 | `multi_turn_agent_manual_stateless` (`examples/real_world/`) | Stateless agent with a manual function loop |
 

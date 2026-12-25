@@ -96,6 +96,7 @@ pub(super) fn generation_configs() -> Vec<GenerationConfig> {
             }),
             extra: Default::default(),
         }),
+        stream_function_call_arguments: Some(true),
     };
     let mut modes = full.clone();
     modes.tool_choice = Some(ToolChoice::Mode(FunctionCallingMode::Auto));

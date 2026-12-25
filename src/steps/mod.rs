@@ -2,8 +2,8 @@
 //!
 //! Under API revision 2026-05-20 the response body carries a `steps` array
 //! instead of the launch-era `outputs` array. Each [`Step`] is a typed record
-//! of one unit of work in the interaction: user input, model output, internal
-//! reasoning (thoughts), and calls/results for client-side functions and
+//! of one unit of work in the interaction: user input, system input, model
+//! output, internal reasoning (thoughts), and calls/results for client-side functions and
 //! server-side tools.
 //!
 //! Content (text, images, audio, video, documents) is nested inside the
@@ -29,11 +29,13 @@ mod delta_serde;
 mod extra;
 mod payload;
 mod step_serde;
+mod system_input;
 
 pub(crate) use accumulator::StepAccumulator;
 pub use code_execution::CodeExecutionOutput;
 pub use delta::StepDelta;
 pub use payload::{FunctionResultPayload, StepError};
+pub use system_input::SystemInput;
 
 // =============================================================================
 // Step
@@ -77,6 +79,19 @@ pub enum Step {
     UserInput {
         /// Content blocks that make up the user input.
         content: Vec<Content>,
+        /// Unmodeled wire fields, kept for round trip ([`Step::extra`]).
+        extra: serde_json::Map<String, serde_json::Value>,
+    },
+    /// Instructions and tool changes given during the conversation (`type:
+    /// "system_input"`). Build one with [`Step::system_input`]; where it may
+    /// go is under [`SystemInput`].
+    SystemInput {
+        /// The instructions; empty when the step only changes tools.
+        content: Vec<Content>,
+        /// Functions the model can call from here on.
+        added_tools: Vec<Tool>,
+        /// Functions taken away from here on. The API reads the `name`.
+        removed_tools: Vec<Tool>,
         /// Unmodeled wire fields, kept for round trip ([`Step::extra`]).
         extra: serde_json::Map<String, serde_json::Value>,
     },
@@ -554,11 +569,13 @@ impl Step {
     // =========================================================================
 
     /// Returns the content blocks if this step carries content
-    /// (`user_input` / `model_output`).
+    /// (`user_input` / `system_input` / `model_output`).
     #[must_use]
     pub fn content(&self) -> Option<&[Content]> {
         match self {
-            Self::UserInput { content, .. } | Self::ModelOutput { content, .. } => Some(content),
+            Self::UserInput { content, .. }
+            | Self::SystemInput { content, .. }
+            | Self::ModelOutput { content, .. } => Some(content),
             _ => None,
         }
     }
@@ -606,6 +623,7 @@ impl Step {
     pub fn step_type(&self) -> &str {
         match self {
             Self::UserInput { .. } => "user_input",
+            Self::SystemInput { .. } => "system_input",
             Self::ModelOutput { .. } => "model_output",
             Self::Thought { .. } => "thought",
             Self::FunctionCall { .. } => "function_call",
