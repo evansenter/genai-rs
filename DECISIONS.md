@@ -2986,8 +2986,8 @@ path parameter is matched by its position), a request body's required
 flag, a response's schema reference against the type the verb returns
 (the response oracle maps crate types to spec schemas, not to
 operations), and a request body against the binding class the crate sends
-(D-040). The diff of the last two is tracked in #558; the first two stay
-watched only (amended 2026-11-14, below). The two update wrappers (#550)
+(D-040). All four stay watched only (amended 2026-11-14 and 2026-12-25,
+below). The two update wrappers (#550)
 were probed on 2026-11-13: both are a `400 Unknown parameter`, with or
 without `id` and `update_mask`, and the flat bodies the crate sends apply
 (`docs/INTERACTIONS_API_GAP.md`, "Spec-only query parameters"), so the
@@ -3007,7 +3007,7 @@ for a probe to settle (D-010).
   required, and each verb that calls one of those operations sends its
   value as the body, so the flag asks nothing the crate does not do. A
   body made optional asks nothing new; a body given to an operation that
-  had none is a request body, which the diff tracked in #558 covers.
+  had none is a drift the daily watch reports.
 - **A parameter's schema.** Each parameter a verb sends has the type the
   spec gives it, but for one set: the voices list filters (`accent`,
   `context`, `gender`, `language_code`, `persona`, `pitch`, `region_code`
@@ -3101,6 +3101,10 @@ the API honoring it, a setter comes back with that probe's test.
 **Amended 2026-11-14.** No probe of whether the endpoints take an access
 token is made unless OAuth support is wanted: the owner's decision, which
 keeps the API key the crate's one credential, as above.
+
+**Amended 2026-12-25.** The diff of request bodies and response references
+(#558) is not made: the daily watch reports a change to either, and a
+second offline check would catch the same drift.
 
 ## D-061 — The request oracle builds no value through a constructor, and checks request-only enumeration values (2026-11-09)
 
