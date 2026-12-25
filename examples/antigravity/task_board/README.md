@@ -66,7 +66,7 @@ export GEMINI_API_KEY=...
 cargo run --example task_board --features antigravity
 ```
 
-It takes about two minutes and 0.7M tokens. It stops as a failure at 8
+It takes two to three minutes and about 0.7M tokens. It stops as a failure at 8
 minutes, 3M tokens or 24 sessions, and on Ctrl-C or a SIGTERM. None of these
 leaves a process or a temporary file behind.
 

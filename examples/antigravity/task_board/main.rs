@@ -36,8 +36,8 @@
 //! - The logs lead to the wrong service if only some are read. No prompt
 //!   hints at the answer, and agents see a copy of `fixture/` and nothing
 //!   else. They cannot run commands or write files.
-//! - Cost: about 0.7M tokens and two minutes, of which at least 45 seconds is
-//!   the lost worker's lease. `CEILINGS` stops a run that needs far more.
+//! - Cost: about 0.7M tokens and two to three minutes, of which at least 45
+//!   seconds is the lost worker's lease. `CEILINGS` stops a run that needs far more.
 //! - Ctrl-C or a SIGTERM stops it as a failure, and leaves no process and no
 //!   temporary file behind.
 //!
