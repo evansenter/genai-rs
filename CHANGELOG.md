@@ -67,7 +67,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     that panics.
 - **Breaking: a panic in an Antigravity tool or hook no longer reaches the
   caller.** A tool's is a tool error the model reads; a pre-tool hook's, a
-  pre-turn hook's or a policy's denies; any other hook's is logged.
+  pre-turn hook's or a policy's denies; any other hook's is logged. Migration:
+  drop a `catch_unwind` around `chat`, and return an error from the tool.
 - An Antigravity tool call runs on a thread of its own, so one that blocks
   no longer holds the turn deadline or a runtime worker.
 
