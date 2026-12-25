@@ -224,6 +224,7 @@ fn debug_never_prints_a_secret() {
                 "{:?}",
                 Environment {
                     network: Some(NetworkConfig::allowlist(vec![allowlist.clone()])),
+                    environment_key: Some(SECRET.to_string()),
                     ..Default::default()
                 }
             ),

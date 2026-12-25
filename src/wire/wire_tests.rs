@@ -248,6 +248,19 @@ fn test_redact_fields_webhook_signing_secrets() {
 }
 
 #[test]
+fn test_redact_environment_key() {
+    // `environments().create` returns a self-hosted environment's key.
+    let mut value = serde_json::json!({
+        "id": "env-1",
+        "mode": "self_hosted",
+        "environment_key": "env-key-secret",
+    });
+    truncate_long_fields(&mut value);
+    assert_eq!(value["environment_key"], "[REDACTED]");
+    assert_eq!(value["id"], "env-1");
+}
+
+#[test]
 fn test_redact_header_values_keep_header_names() {
     // An MCP server's headers and an environment allowlist's transforms
     // carry secrets as header *values*; the names are worth seeing.
