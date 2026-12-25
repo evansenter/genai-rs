@@ -595,7 +595,7 @@ impl HarnessProcess {
     /// terminates the harness process alone, and the `run_command` commands
     /// it started keep running. Stdio MCP servers exit when their stdin
     /// closes with the harness on Linux and macOS; on Windows that is
-    /// unverified (tracked in #536).
+    /// unverified (#536).
     fn signal(&mut self, signal: Signal) {
         let Some(child) = self.child.as_mut() else {
             return;

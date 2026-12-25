@@ -232,7 +232,10 @@ where
             // deferred until the turn ends. Missed intervals collapse into
             // this single deferred delivery (overlap suppression).
             if let Err(e) = context.send(config.message.clone()).await {
-                tracing::debug!("Interval trigger stopping: {e}");
+                tracing::debug!(
+                    "Interval trigger stopping: {}",
+                    crate::errors::ErrorChain(&e)
+                );
                 return;
             }
             tracing::debug!(
@@ -251,7 +254,10 @@ pub(crate) fn spawn_custom_trigger(
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         if let Err(e) = trigger(context).await {
-            tracing::warn!("A custom trigger ended with an error: {e}");
+            tracing::warn!(
+                "A custom trigger ended with an error: {}",
+                crate::errors::ErrorChain(&e)
+            );
         }
     })
 }

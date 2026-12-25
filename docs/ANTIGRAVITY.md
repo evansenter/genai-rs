@@ -193,7 +193,7 @@ running after a dropped agent, a failed `spawn()` or an escalated
 shutdown. Only the graceful exit stops them there, so call `shutdown()`
 and let it finish. Stdio MCP servers are not affected on Linux and macOS:
 they exit at the end of their stdin, which closes when the harness dies.
-That is unverified on Windows (tracked in #536).
+That is unverified on Windows (#536).
 
 ### Images, documents and slash commands
 
@@ -939,8 +939,10 @@ turn with an error of its own) ends the whole session instead (see
 [Errors](#errors)). Until that next call the
 harness may keep working on the abandoned turn, so use `cancel()` to stop
 a turn at once and keep its partial output.
-`next_trigger_turn` does not halt anything first: called after an abandoned
-turn, it consumes what is left of that turn. The key-free tests in
+`next_trigger_turn` halts and discards an abandoned turn the same way before
+it waits, so it returns only a trigger's turn. When that turn will not stop
+within five seconds (or a shorter turn timeout), it fails with `Timeout`, and
+the next call halts it again. The key-free tests in
 `tests/antigravity_scripted/cancel.rs` abandon a turn each way, with a tool
 hanging, a pre-tool hook pending or the model slow, and check that the next
 two chats get their own replies and that only the first of them halts.

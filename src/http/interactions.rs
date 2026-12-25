@@ -4,7 +4,7 @@ use super::common::{
 use super::context::HttpContext;
 use super::error_helpers::{deserialize_with_context, not_an_event_stream};
 use super::sse_parser::parse_sse_stream;
-use crate::errors::GenaiError;
+use crate::errors::{ErrorChain, GenaiError};
 use crate::steps::StepAccumulator;
 use crate::wire_streaming::{InteractionStreamEvent, keep_rest};
 use crate::{InteractionRequest, InteractionResponse, StreamChunk, StreamEvent};
@@ -359,12 +359,16 @@ async fn drain_tail(body: impl Stream<Item = Result<bytes::Bytes, reqwest::Error
                 Err(error) if error.is_timeout() => {
                     warn!(
                         "a client timeout ended the read of the stream's tail after its terminal \
-                         event: {error}. The stored interaction may not be readable for a moment"
+                         event: {}. The stored interaction may not be readable for a moment",
+                        ErrorChain(&error)
                     );
                     break;
                 }
                 Err(error) => {
-                    debug!("the body failed after the terminal event (ignored): {error}");
+                    debug!(
+                        "the body failed after the terminal event (ignored): {}",
+                        ErrorChain(&error)
+                    );
                     break;
                 }
             }

@@ -10,10 +10,12 @@ use super::{
     AgentBuilder, AgentEvent, AgentEventStream, AntigravityError, ChatResponse, PostToolHook,
     PreToolHook, QuestionHook, TurnFailure, triggers,
 };
+use crate::errors::ErrorChain;
 use std::sync::Arc;
 use std::time::Duration;
 
 mod session_lifecycle;
+mod trigger_turn;
 
 /// Overall budget for halting-and-draining an orphaned harness turn (one
 /// that timed out, or one started by a trigger) before giving up.
@@ -384,97 +386,6 @@ impl AntigravityAgent {
         self.harness.shutdown().await
     }
 
-    /// Waits for the next turn the agent starts on its own — a
-    /// [trigger](AgentBuilder::add_trigger) delivery — for up to `wait`,
-    /// drives it to completion and returns its response: the consumer for
-    /// trigger-turn output. `Ok(None)` when no turn started in time.
-    ///
-    /// Triggers keep delivering while this waits (the agent counts as
-    /// idle). Once the turn's first event arrives the agent is busy, so
-    /// further deliveries wait for it to finish; the turn timeout applies
-    /// from then. A turn that is already running or finished when this is
-    /// called is consumed from where it stands.
-    ///
-    /// The next `chat`/`send_streaming` still makes sure no other trigger
-    /// turn is running before it sends (a halt, which does nothing when no
-    /// turn runs, and up to half a second of draining).
-    ///
-    /// # Errors
-    ///
-    /// [`AntigravityError::ConnectionClosed`] when the harness closes the
-    /// connection while this waits, and at once, without waiting, once the
-    /// session has ended (as for `chat`); and a failed turn's errors, as
-    /// for [`chat`](Self::chat).
-    ///
-    /// ```rust,no_run
-    /// # use std::time::Duration;
-    /// # async fn run(mut agent: genai_rs::antigravity::AntigravityAgent) -> Result<(), genai_rs::antigravity::AntigravityError> {
-    /// // React to whatever the triggers start, between user turns.
-    /// while let Some(response) = agent.next_trigger_turn(Duration::from_secs(60)).await? {
-    ///     println!("trigger turn: {}", response.text());
-    /// }
-    /// # Ok(())
-    /// # }
-    /// ```
-    pub async fn next_trigger_turn(
-        &mut self,
-        wait: Duration,
-    ) -> Result<Option<ChatResponse>, AntigravityError> {
-        self.fail_if_session_ended().await?;
-        let first = match tokio::time::timeout(wait, self.session.next_event()).await {
-            Err(_) => return Ok(None),
-            Ok(Ok(Some(event))) => event,
-            Ok(Ok(None)) => {
-                let stderr = self.harness.stderr_tail().await;
-                return Err(AntigravityError::ConnectionClosed {
-                    message: "harness closed the WebSocket while waiting for a trigger turn"
-                        .to_string(),
-                    stderr,
-                });
-            }
-            Ok(Err(e)) => return Err(e),
-        };
-        // Busy from here: later deliveries wait for this turn. The flag is
-        // left set, so the next chat still checks for a turn a racing
-        // delivery may have started. The turn's deadline starts with its
-        // first event, before the wait for a delivery in flight.
-        let mut turn = TurnState::new(self.turn_timeout, None);
-        self.turn_unfinished = true;
-        let sync = self.lock_turn_sync(&turn).await?;
-        turn.hold(TurnGuard::begin(&self.idle));
-        drop(sync);
-        self.process_turn_event(first, &mut turn).await?;
-        loop {
-            match self.next_turn_event(&mut turn).await? {
-                Some(AgentEvent::Finished(response)) => return Ok(Some(*response)),
-                Some(_) => {}
-                None => {
-                    return Err(AntigravityError::protocol(
-                        "trigger turn ended without a Finished event".to_string(),
-                    ));
-                }
-            }
-        }
-    }
-
-    /// The delivery function trigger tasks share: flag the agent, then send
-    /// the message through the out-of-band sink.
-    pub(super) fn trigger_delivery(&self) -> triggers::Deliver {
-        let sink = self.session.sink_handle();
-        let fired = Arc::clone(&self.trigger_fired);
-        Arc::new(move |message| {
-            let sink = sink.clone();
-            let fired = Arc::clone(&fired);
-            Box::pin(async move {
-                // Flag before sending so the next chat can never miss an
-                // in-flight delivery (a false positive on send failure only
-                // costs a no-op drain).
-                fired.store(true, std::sync::atomic::Ordering::SeqCst);
-                sink.send(&InputEvent::AutomatedTrigger(message)).await
-            })
-        })
-    }
-
     // -------------------------------------------------------------------
     // Turn loop
     // -------------------------------------------------------------------
@@ -512,35 +423,48 @@ impl AntigravityAgent {
             if turn.finished {
                 return Ok(None);
             }
-            // The deadline covers handling the event as well as waiting for
-            // it: custom tools and hooks run inside `process_event`, and a
-            // hung one would otherwise hold the turn past its budget.
-            let deadline = turn.deadline;
-            let step = self.receive_and_process(turn);
-            match deadline {
-                Some(deadline) => match tokio::time::timeout_at(deadline, step).await {
-                    Ok(result) => result?,
-                    Err(_) => {
-                        // The harness is still driving this turn. Without a
-                        // halt, its remaining events (including its terminal
-                        // trajectory-idle) would be consumed by the *next*
-                        // turn and desync every turn after it. A drain that
-                        // ran out of budget leaves the turn unfinished, so
-                        // the next turn halts and drains again.
-                        let drained = self
-                            .halt_and_drain("recovering from a turn timeout", None)
-                            .await;
-                        self.turn_unfinished = !drained;
-                        let stderr = self.harness.stderr_tail().await;
-                        return Err(AntigravityError::Timeout {
-                            operation: turn.stall_diagnosis(&stderr, self.harness.version()),
-                            timeout: turn.timeout.unwrap_or_default(),
-                        });
-                    }
-                },
-                None => step.await?,
-            }
+            self.step_in_time(turn, None).await?;
         }
+    }
+
+    /// Handles `event`, or the next one the harness sends, within the turn's
+    /// deadline. Past it, halts and drains the turn and fails with its
+    /// `Timeout`.
+    async fn step_in_time(
+        &mut self,
+        turn: &mut TurnState,
+        event: Option<OutputEvent>,
+    ) -> Result<(), AntigravityError> {
+        // The deadline covers handling the event as well as waiting for it:
+        // custom tools and hooks run inside `process_event`, and a hung one
+        // would otherwise hold the turn past its budget.
+        let deadline = turn.deadline;
+        let step = async {
+            match event {
+                Some(event) => self.process_turn_event(event, turn).await,
+                None => self.receive_and_process(turn).await,
+            }
+        };
+        let Some(deadline) = deadline else {
+            return step.await;
+        };
+        if let Ok(result) = tokio::time::timeout_at(deadline, step).await {
+            return result;
+        }
+        // The harness is still driving this turn. Without a halt, its
+        // remaining events (including its terminal trajectory-idle) would be
+        // consumed by the *next* turn and desync every turn after it. A
+        // drain that ran out of budget leaves the turn unfinished, so the
+        // next turn halts and drains again.
+        let drained = self
+            .halt_and_drain("recovering from a turn timeout", None)
+            .await;
+        self.turn_unfinished = !drained;
+        let stderr = self.harness.stderr_tail().await;
+        Err(AntigravityError::Timeout {
+            operation: turn.stall_diagnosis(&stderr, self.harness.version()),
+            timeout: turn.timeout.unwrap_or_default(),
+        })
     }
 
     /// Waits for the next harness event and handles it.
@@ -692,7 +616,10 @@ impl AntigravityAgent {
             Ok(Err(e)) => {
                 // Read on: a harness that ended its run, so the write drew
                 // its reset, may have left why, and a close, in the socket.
-                tracing::warn!("Failed to send halt request while {why}: {e}");
+                tracing::warn!(
+                    "Failed to send halt request while {why}: {}",
+                    ErrorChain(&e)
+                );
                 false
             }
             Err(_) if deadline < budget => {
@@ -753,7 +680,10 @@ impl AntigravityAgent {
                             }
                         }
                         Err(e) => {
-                            tracing::warn!("Error while draining stale turn ({why}): {e}");
+                            tracing::warn!(
+                                "Error while draining stale turn ({why}): {}",
+                                ErrorChain(&e)
+                            );
                             return false;
                         }
                     }
@@ -764,7 +694,10 @@ impl AntigravityAgent {
                     return false;
                 }
                 Ok(Err(e)) => {
-                    tracing::warn!("Transport error while draining stale turn ({why}): {e}");
+                    tracing::warn!(
+                        "Transport error while draining stale turn ({why}): {}",
+                        ErrorChain(&e)
+                    );
                     return false;
                 }
             }

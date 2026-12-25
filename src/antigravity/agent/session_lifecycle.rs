@@ -7,6 +7,7 @@ use std::time::Duration;
 use crate::antigravity::protocol::{self, InputEvent, OutputPayload};
 use crate::antigravity::turn::TurnState;
 use crate::antigravity::{AntigravityAgent, AntigravityError};
+use crate::errors::ErrorChain;
 
 /// How long the initialization may take, sending its message included,
 /// until the `initializeConversationResponse` arrives (and, separately, how
@@ -94,7 +95,10 @@ impl AntigravityAgent {
         match self.session.send_before(&request, deadline).await {
             Ok(Ok(())) => {}
             Ok(Err(e)) => {
-                tracing::warn!("Could not ask the harness to end the session: {e}");
+                tracing::warn!(
+                    "Could not ask the harness to end the session: {}",
+                    ErrorChain(&e)
+                );
                 return;
             }
             Err(_) => {
@@ -126,7 +130,10 @@ impl AntigravityAgent {
             }
             match tokio::time::timeout_at(deadline, self.process_event(event, &mut state)).await {
                 Ok(Ok(())) => state.queue.clear(),
-                Ok(Err(e)) => tracing::debug!("Ignoring a late event during session end: {e}"),
+                Ok(Err(e)) => tracing::debug!(
+                    "Ignoring a late event during session end: {}",
+                    ErrorChain(&e)
+                ),
                 Err(_) => {
                     tracing::warn!(
                         "The session-end hook did not finish within {SESSION_END_TIMEOUT:?}."

@@ -127,6 +127,51 @@ fn a_red_push_to_main_escalates() {
     );
 }
 
+/// `audit.yml` runs on the pushes that touch a manifest, and fails there on
+/// an advisory. What it lacks to escalate a red push to main (#542).
+fn audit_push_problems(workflow: &str) -> Vec<String> {
+    let mut problems = Vec::new();
+    for (script, outcome) in [
+        ("report_scheduled_failure.sh", "failure()"),
+        ("resolve_scheduled_failure.sh", "success()"),
+    ] {
+        let gate =
+            format!("{outcome} && github.event_name == 'push' && github.ref == 'refs/heads/main'");
+        let whole = jobs(workflow)
+            .iter()
+            .flat_map(|(_, body)| steps(body))
+            .any(|step| {
+                yaml::step_value(&step, "if").ok().flatten().as_deref() == Some(gate.as_str())
+                    && command_lines(&step).any(|line| line.contains(script))
+                    && step
+                        .lines()
+                        .any(|line| line.trim() == "ESCALATION_TRIGGER: push")
+            });
+        if !whole {
+            problems.push(format!(
+                "no step gated by `{gate}` calls {script} with `ESCALATION_TRIGGER: push`"
+            ));
+        }
+    }
+    problems
+}
+
+#[test]
+fn a_red_audit_of_a_push_to_main_escalates() {
+    let workflow = read(&root().join(".github/workflows/audit.yml"));
+    let problems = audit_push_problems(&workflow);
+    assert!(problems.is_empty(), "audit.yml: {problems:#?}");
+
+    for broken in [
+        workflow.replace("ESCALATION_TRIGGER: push", "ESCALATION_TRIGGER: schedule"),
+        workflow.replace("failure() && github.event_name == 'push'", "false"),
+        workflow.replace("success() && github.event_name == 'push'", "always()"),
+    ] {
+        assert_ne!(broken, workflow, "a mutation did not apply");
+        assert!(!audit_push_problems(&broken).is_empty(), "went unnoticed");
+    }
+}
+
 #[test]
 fn the_escalation_check_catches_what_it_claims_to() {
     let workflow = read(&root().join(".github/workflows/rust.yml"));

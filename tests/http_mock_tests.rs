@@ -1516,3 +1516,27 @@ async fn read_timeout_ends_a_stalled_stream() {
     );
     assert!(rest[0].as_ref().unwrap_err().is_retryable());
 }
+
+#[tokio::test]
+async fn an_error_body_cut_short_says_why() {
+    // #568: the message named the failed read, not its cause.
+    let stub = Stub::start(|_, _| {
+        let mut reply = Reply::text(400, "half a bo").header("content-length", "1000");
+        reply.content_length = false;
+        reply
+    })
+    .await;
+    let error = stub
+        .client()
+        .interactions()
+        .get("some-id")
+        .await
+        .expect_err("a 400 is an error");
+    let GenaiError::Api { message, .. } = &error else {
+        panic!("expected an Api error: {error:?}");
+    };
+    let (_, cause) = message
+        .split_once("Failed to read error body: ")
+        .unwrap_or_else(|| panic!("{message}"));
+    assert!(cause.contains(": "), "no cause below the read: {message}");
+}

@@ -1,7 +1,7 @@
 //! Error handling utilities for HTTP responses and error context formatting.
 
 use super::context::HttpContext;
-use crate::errors::GenaiError;
+use crate::errors::{ErrorChain, GenaiError};
 use crate::wire::{WireEvent, truncate_utf8};
 use reqwest::Response;
 use serde::Deserialize;
@@ -121,7 +121,7 @@ async fn read_error_parts(response: Response) -> ErrorParts {
     let body = response
         .text()
         .await
-        .unwrap_or_else(|e| format!("Failed to read error body: {e}"));
+        .unwrap_or_else(|e| format!("Failed to read error body: {}", ErrorChain(&e)));
 
     ErrorParts {
         status_code,

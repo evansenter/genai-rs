@@ -34,12 +34,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `resolution` and `processing`, and `content_layers`). Migration: build them
   with the `Content` constructors and `VideoProcessing::segment()`, or set the
   new fields to `None`; end a pattern that lists every field with `..`.
+- `AntigravityAgent::next_trigger_turn` halts and discards a turn that never
+  ended before it waits, as `chat` does. It adds half a second to five to
+  that call alone (#537).
 
 ### Fixed
 
 - **A self-hosted environment's key stays out of logs.** Creating one returns
   a secret `environment_key`, which `Debug` and `LOUD_WIRE` printed. Both now
   print `[REDACTED]`; read it from the new `Environment::environment_key`.
+- **`next_trigger_turn` no longer returns the rest of an abandoned `chat` as
+  a trigger's turn**, or waits behind its hung tool. The turn timeout now
+  covers the trigger turn's first event too (#537).
+- The message of an API error whose body could not be read, and the warnings
+  for a failed harness connection, name the underlying cause (#568).
 
 ## [0.17.0] - 2026-12-24
 
