@@ -4454,10 +4454,11 @@ refuses a template beside nearly every other field. `with_update_mask`
 follows `WebhookUpdate`'s, though this endpoint applies the mask, and clears
 what it names and the body leaves out.
 
-The types are in `src/agents/`, beside `src/agents.rs`. Two moves made room
+The types are in `src/agents/`, beside `src/agents.rs`. Three moves made room
 under D-014 and D-008 (D-011):
 
 | Was in | Now in |
 |--------|--------|
 | `agents()`, `src/coverage_oracle/request/bodies.rs` | `src/coverage_oracle/request/agents.rs` |
 | `verbs_with_a_body_are_found_*`, `tests/request_wire_oracle.rs` | `tests/request_wire_oracle/body_verbs.rs` |
+| the agents resource's live tests, `tests/webhooks_and_agents_tests.rs` | `tests/agents_tests.rs` |
