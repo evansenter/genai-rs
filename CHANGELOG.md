@@ -35,6 +35,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with the `Content` constructors and `VideoProcessing::segment()`, or set the
   new fields to `None`; end a pattern that lists every field with `..`.
 
+### Fixed
+
+- **A self-hosted environment's key stays out of logs.** Creating one returns
+  a secret `environment_key`, which `Debug` and `LOUD_WIRE` printed. Both now
+  print `[REDACTED]`; read it from the new `Environment::environment_key`.
+
 ## [0.17.0] - 2026-12-24
 
 Tracks the Interactions API as of `google-genai` 3.12.0 (swept 2026-12-24;

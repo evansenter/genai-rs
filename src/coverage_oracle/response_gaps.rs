@@ -21,8 +21,6 @@ pub(super) const GAPS: &[Allowed] = &[
     ("Agent.template", GAP_FIELD),
     ("environments.Environment.custom_config", GAP_FIELD),
     ("Environment.custom_config", GAP_FIELD),
-    ("environments.Environment.environment_key", GAP_FIELD),
-    ("Environment.environment_key", GAP_FIELD),
     ("environments.Environment.mode", GAP_FIELD),
     ("Environment.mode", GAP_FIELD),
     ("interactions.Environment.custom_config", GAP_FIELD),
