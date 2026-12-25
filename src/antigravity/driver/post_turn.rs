@@ -11,6 +11,7 @@
 
 use std::collections::VecDeque;
 use std::pin::Pin;
+use std::sync::Arc;
 
 use tokio::time::Instant;
 
@@ -63,6 +64,11 @@ impl PostTurns {
             .collect()
     }
 
+    /// Whether the hook under way is this turn's.
+    fn is_under_way(&self, turn: TurnId) -> bool {
+        self.hook.is_some() && self.closing.front().is_some_and(|c| c.turn == turn)
+    }
+
     /// Takes a turn out, abandoning its hook if that is the one under way.
     fn take(&mut self, turn: TurnId) -> Option<ChatResponse> {
         let at = self.closing.iter().position(|c| c.turn == turn)?;
@@ -106,10 +112,7 @@ impl Driver {
         ) else {
             return;
         };
-        let end = TurnEnd {
-            response_text: closing.response.text().to_string(),
-            trajectory_id: self.segments.main_trajectory().map(str::to_owned),
-        };
+        let end = self.turn_end(&closing.response);
         self.post_turns.hook = Some(Box::pin(observe("post-turn", move || hook(&end))));
     }
 
@@ -137,10 +140,15 @@ impl Driver {
     /// Fails the turns whose deadline passed before their hook returned.
     pub(super) fn expire_post_turns(&mut self, now: Instant) {
         for turn in self.post_turns.expired(now) {
+            let is_running = self.post_turns.is_under_way(turn);
             self.post_turns.take(turn);
+            let at_work = if is_running {
+                "the post-turn hook was still running"
+            } else {
+                "an earlier turn's post-turn hook was still running"
+            };
             let error = AntigravityError::Timeout {
-                operation: "agent turn (the post-turn hook was still running at the deadline)"
-                    .to_string(),
+                operation: format!("agent turn ({at_work} at the deadline)"),
                 timeout: self.turn_timeout.unwrap_or_default(),
             };
             self.end_turn(turn, Err(error));
@@ -149,11 +157,36 @@ impl Driver {
     }
 
     /// Hands every such turn its response without waiting for the hook, as
-    /// the session is over.
+    /// the session is over. The hook still runs for each, one at a time.
     pub(super) fn release_post_turns(&mut self) {
-        let PostTurns { closing, .. } = std::mem::take(&mut self.post_turns);
+        let PostTurns { closing, hook } = std::mem::take(&mut self.post_turns);
+        let post_turn = self.client.lifecycle.post_turn.clone();
+        // The first turn's hook is the one under way.
+        let ends: Vec<_> = closing
+            .iter()
+            .skip(usize::from(hook.is_some()))
+            .map(|closing| self.turn_end(&closing.response))
+            .collect();
+        if let Some(post_turn) = post_turn.filter(|_| !ends.is_empty()) {
+            tokio::spawn(async move {
+                if let Some(hook) = hook {
+                    hook.await;
+                }
+                for end in ends {
+                    let post_turn = Arc::clone(&post_turn);
+                    observe("post-turn", move || post_turn(&end)).await;
+                }
+            });
+        }
         for closing in closing {
             self.end_turn(closing.turn, Ok(closing.response));
+        }
+    }
+
+    fn turn_end(&self, response: &ChatResponse) -> TurnEnd {
+        TurnEnd {
+            response_text: response.text().to_string(),
+            trajectory_id: self.segments.main_trajectory().map(str::to_owned),
         }
     }
 }

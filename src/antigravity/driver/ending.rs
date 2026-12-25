@@ -92,13 +92,12 @@ impl Driver {
     /// Ends every pending turn and trigger's message. A turn that waits only
     /// for its post-turn hook has its response.
     fn fail_pending(&mut self, why: &str, mut error: Option<AntigravityError>) {
-        self.release_post_turns();
         let by_caller = [SHUT_DOWN, SHUTTING_DOWN].contains(&why);
         let waiting = self.segments.close();
         for effect in self.segments.take_effects() {
             match effect {
                 Effect::Event(id, event) => self.event(id, event),
-                Effect::Reply { turn, response, .. } => self.end_turn(turn, Ok(response)),
+                Effect::Reply { turn, response, .. } => self.turn_replied(turn, response, None),
                 Effect::End(id, outcome) => self.end_turn(id, outcome),
                 Effect::Background(..)
                 | Effect::Withdraw(_)
@@ -109,6 +108,7 @@ impl Driver {
                 | Effect::GiveUp(_) => {}
             }
         }
+        self.release_post_turns();
         for id in waiting {
             let error = error.take().unwrap_or_else(|| self.connection_closed(why));
             if by_caller && self.readers.get(&id).is_none_or(UnboundedSender::is_closed) {

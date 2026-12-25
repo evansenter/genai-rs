@@ -424,6 +424,61 @@ fn test_a_post_turn_hook_that_panics_is_logged_and_ends_nothing() {
     assert!(logs(&messages, "hook panic 4501"), "{messages:?}");
 }
 
+/// Starts a turn whose post-turn hook is slow and leaves a task at work, then
+/// has the agent's own turn end behind that hook.
+async fn two_ended_turns(
+    agent: &AntigravityAgent,
+    harness: &mut StandIn,
+    hooked: &Hooked,
+) -> AgentTurn {
+    let first = agent.start_turn("one");
+    harness.expect("userInput").await;
+    harness.echo_user().await;
+    harness.say("slow 1").await;
+    harness.state("STATE_WAITING_FOR_TASKS").await;
+    hooked.called.notified().await;
+    harness.wake("stand-in/task-2").await;
+    harness.finish("task").await;
+    // Read by the driver before anything the test does next.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(*hooked.texts.lock().unwrap(), ["slow 1"]);
+    first
+}
+
+#[tokio::test]
+async fn test_a_turn_behind_anothers_post_turn_hook_has_its_own_when_the_session_ends() {
+    let (builder, hooked) = post_turns(AntigravityAgent::builder());
+    let (agent, mut harness) = StandIn::spawn(builder).await;
+    let mut background = agent.background_turns();
+    let first = two_ended_turns(&agent, &mut harness, &hooked).await;
+    stop(&agent).await;
+    assert_eq!(first.response().await.unwrap().text(), "slow 1");
+    let second = background.next().await.expect("the agent's own turn");
+    assert_eq!(second.response().await.unwrap().text(), "task");
+    // One at a time, after the session too.
+    assert_eq!(*hooked.texts.lock().unwrap(), ["slow 1"]);
+    drop(hooked.release);
+    hooked.called.notified().await;
+    assert_eq!(*hooked.texts.lock().unwrap(), ["slow 1", "task"]);
+}
+
+#[tokio::test]
+async fn test_a_turn_behind_anothers_post_turn_hook_says_so_at_its_deadline() {
+    let turn_timeout = Duration::from_secs(1);
+    let builder = AntigravityAgent::builder().with_turn_timeout(turn_timeout);
+    let (builder, hooked) = post_turns(builder);
+    let (agent, mut harness) = StandIn::spawn(builder).await;
+    let mut background = agent.background_turns();
+    let first = two_ended_turns(&agent, &mut harness, &hooked).await;
+    let second = background.next().await.expect("the agent's own turn");
+    let (first, second) = tokio::join!(first.response(), second.response());
+    let operation = timed_out(&first, turn_timeout);
+    assert!(operation.contains("(the post-turn hook"), "{operation}");
+    let operation = timed_out(&second, turn_timeout);
+    assert!(operation.contains("(an earlier turn's"), "{operation}");
+    drop(hooked.release);
+}
+
 #[tokio::test]
 async fn test_a_session_that_ends_does_not_wait_for_the_post_turn_hook() {
     for shuts_down in [true, false] {
