@@ -171,7 +171,10 @@ impl AgentBuilder {
     /// [`was_cancelled`](crate::antigravity::ChatResponse::was_cancelled)
     /// true, and halts nothing. If the session ends first, by a shutdown
     /// included, the turn returns its response without waiting. In each case
-    /// the hook runs on, on its own thread. One that panics is logged.
+    /// the hook runs on, on its own thread. A turn still waiting behind
+    /// another's hook gets its own call only if it returns its response: when
+    /// the session ends, not when it is cancelled or times out first. A hook
+    /// that panics is logged.
     #[must_use]
     pub fn on_post_turn(mut self, hook: impl Fn(&TurnEnd) + Send + Sync + 'static) -> Self {
         self.lifecycle.post_turn = Some(Arc::new(hook));
