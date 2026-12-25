@@ -276,7 +276,9 @@ impl TurnDecision {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct TurnEnd {
-    /// The turn's final response text.
+    /// The turn's final response text, as
+    /// [`ChatResponse::text`](crate::antigravity::ChatResponse::text)
+    /// gives it.
     pub response_text: String,
     /// The trajectory the turn ran on.
     pub trajectory_id: Option<String>,
@@ -376,14 +378,15 @@ pub(crate) struct LifecycleHooks {
 }
 
 impl LifecycleHooks {
-    /// The harness lifecycle points these hooks need callbacks for.
+    /// The harness lifecycle points these hooks need callbacks for. The
+    /// post-turn hook needs none: the driver runs it, since asking for that
+    /// callback can hang the harness (see `driver/post_turn.rs`).
     pub(crate) fn enabled(&self) -> Vec<crate::antigravity::protocol::LifecycleHook> {
         use crate::antigravity::protocol::LifecycleHook as Hook;
         [
             (self.session_start.is_some(), Hook::OnSessionStart),
             (self.session_end.is_some(), Hook::OnSessionEnd),
             (self.pre_turn.is_some(), Hook::PreTurn),
-            (self.post_turn.is_some(), Hook::PostTurn),
             (self.tool_error.is_some(), Hook::OnToolError),
             (self.compaction.is_some(), Hook::OnCompaction),
             (self.stop.is_some(), Hook::Stop),
@@ -398,6 +401,7 @@ impl std::fmt::Debug for LifecycleHooks {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LifecycleHooks")
             .field("enabled", &self.enabled())
+            .field("post_turn", &self.post_turn.is_some())
             .finish()
     }
 }

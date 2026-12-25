@@ -7,7 +7,7 @@ use std::task::{Context, Poll};
 use futures_util::Stream;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
-use super::driver::{Command, TurnId, TurnMessage};
+use super::driver::{Command, TurnId, TurnMessage, ending};
 use super::{AgentEvent, AntigravityError, ChatResponse};
 use crate::errors::ErrorChain;
 
@@ -237,7 +237,7 @@ impl AgentTurn {
             }
             None => {
                 self.over = true;
-                Err(agent_gone())
+                Err(ending::closed(ending::SHUT_DOWN, String::new()))
             }
         }))
     }
@@ -259,20 +259,14 @@ impl Drop for AgentTurn {
     }
 }
 
-/// The error of a call on an agent that no longer runs.
-pub(super) fn agent_gone() -> AntigravityError {
-    AntigravityError::ConnectionClosed {
-        message: "the agent was shut down or dropped".to_string(),
-        stderr: String::new(),
-    }
-}
-
 /// Cancels one turn, from anywhere. Obtain it with
 /// [`AgentTurn::cancel_handle`]; cheap to clone.
 ///
 /// A cancel belongs to its turn. Before the turn's message is sent, it drops
 /// the message. While the turn runs, it stops it. Once the turn is over, it
-/// does nothing, whatever the agent is doing by then.
+/// does nothing, whatever the agent is doing by then. A turn that waits only
+/// for its [post-turn hook](super::AgentBuilder::on_post_turn) ends at once,
+/// with its whole response, and nothing is halted.
 ///
 /// Stopping a turn aborts the custom tools running for it, refuses the calls
 /// it and its subagents still make, however late, and halts the harness. A

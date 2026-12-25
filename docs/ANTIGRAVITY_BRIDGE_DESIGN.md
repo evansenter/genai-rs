@@ -31,7 +31,8 @@ Deviations from this design in phase 1:
   nested subagents).
 - Hooks are synchronous closures, each run on a thread of its own; one with
   async work blocks on the runtime there (`Handle::current().block_on`).
-  Every Python SDK lifecycle hook is modeled (#493). Policies follow the
+  Every Python SDK lifecycle hook is modeled (#493); the post-turn one is
+  run by this client, not on the harness's callback (D-085). Policies follow the
   harness evaluator's precedence (named over server-wide over wildcard,
   then deny over ask over allow) and support conditions, ask-user handlers
   and the harness-side auto policy; they are evaluated client-side in the
@@ -221,10 +222,12 @@ src/antigravity/
   agent_turn.rs    AgentTurn, CancelHandle, BackgroundTurns, TurnOrigin
   driver/          The task that owns the connection: mod.rs (the loop, its
                    writes and tool and hook tasks), ending.rs (the session's
-                   end), echo.rs (reads an input's echo step), segments.rs
-                   and its segments/receive.rs (which turn each message
-                   belongs to) and segments/stop.rs (stopping one before its
-                   end); no I/O in the last three
+                   end), echo.rs (reads an input's echo step), post_turn.rs
+                   (the post-turn hook), segments.rs and its
+                   segments/receive.rs (which turn each message belongs to),
+                   segments/states.rs (what the trajectories' states end) and
+                   segments/stop.rs (stopping a turn before its end); no I/O
+                   in the last four
   builder/         AgentBuilder: mod.rs (setters, spawn), hooks.rs (hook
                    setters), options.rs (model, subagent and harness option
                    setters), workspaces.rs (workspace setters), validate.rs
@@ -587,9 +590,31 @@ harness closes the WebSocket. No other ending looks so: a turn that ends on a
 tool call or a budget has a model step or a `stopReason`, and an empty model
 answer is retried ("Model produced invalid output").
 
+The post-turn callback (0.1.24, 2026-12-25, scripted model). This client does
+not subscribe to it (D-085):
+
+- The harness calls it once per run, not per turn, for the main trajectory
+  only, just before `STATE_FULLY_IDLE`, with the run's last text. A turn that
+  ends at `STATE_WAITING_FOR_SUBAGENTS` or `STATE_WAITING_FOR_TASKS`, or as
+  another input joins its run, gets no call. A run started by a trigger, a
+  background command or a subagent's report does.
+- It makes no call for a run that was halted while `STATE_RUNNING`, denied or
+  failed. The text is empty for a budget stop, and for a structured `finish`,
+  whose `ChatResponse::text()` is `Finished`.
+- It goes idle, and takes the next message, only once it has the answer.
+- A `haltRequest` at `STATE_WAITING_FOR_SUBAGENTS` makes it stop the subagents
+  and call back, and then it does nothing more, whatever it is sent: 12 of 12
+  runs, answered at once. Without the subscription it recovered every time,
+  with a stop, post-tool or tool-error subscription too. A
+  `sessionEndRequest` meets the same end, and its hook never comes.
+
+An `automatedTrigger` of `""` is refused as an "unknown input type" and ends
+the session; one of `" "` or a newline runs a turn, and so does an empty
+`userInput` (0.1.24, 2026-12-25).
+
 A halt while a request is out (0.1.24, 2026-12-25, scripted model): the harness
-asks the stop and post-turn callbacks only when it is about to go idle, and
-until the callback is answered it acts on no halt. It drops its own wait for a
+asks the stop callback only when it is about to go idle, and until the callback
+is answered it acts on no halt. It drops its own wait for a
 pre-tool, tool-error, compaction, policy or question answer, or a custom
 tool's result, and stops at once. A `haltRequest` and then a
 `userInput`, both sent ahead of a stop callback's answer, left it hanging for
@@ -886,7 +911,7 @@ own:
 | `AgentConfig.hooks` | the `on_*` setters | One hook per kind (Python takes a list); combine in the closure. Python's `HookContext` state store is not modeled: closures carry their own state. |
 | `hooks.on_session_start`, `hooks.on_session_end` | `on_session_start`, `on_session_end` | Start runs before `spawn()` returns; end during `shutdown()`. |
 | `hooks.pre_turn` | `on_pre_turn` | `TurnDecision::Deny` fails the turn and keeps the agent usable. |
-| `hooks.post_turn` | `on_post_turn` | |
+| `hooks.post_turn` | `on_post_turn` | Run by this client for each turn with a response; the Python SDK's is called by the harness, once per run |
 | `hooks.pre_tool_call_decide`, `HookResult.allow`, `HookResult.message`, `HookResult.modified_args` | `on_pre_tool` → `PreToolDecision::Allow / Deny / Modify` | |
 | `hooks.post_tool_call` | `on_post_tool` | |
 | `hooks.on_tool_error` | `on_tool_error` | Returning text replaces the error the model sees. |

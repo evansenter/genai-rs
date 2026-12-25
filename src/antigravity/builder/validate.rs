@@ -163,6 +163,11 @@ impl AgentBuilder {
                 trigger.message
             )));
         }
+        if self.triggers.iter().any(|t| t.message.is_empty()) {
+            return Err(config(
+                "add_trigger(..) has an empty message, on which the harness would end the session",
+            ));
+        }
         // The likeliest first-time misconfiguration: with the builtin
         // disabled the hook never runs, which would read as an agent that
         // chose not to ask. A subagent may be the one that asks.

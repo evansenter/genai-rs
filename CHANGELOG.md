@@ -123,6 +123,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   alone: a later message could have been given its reply.
 - An Antigravity tool call runs on a thread of its own, so one that blocks
   no longer holds the turn deadline or a runtime worker.
+- **An Antigravity agent's `on_post_turn` hook runs once for each turn that
+  ends with a response**, before the response is returned. The harness called
+  it once each time it came to rest, so a turn that ended with a background
+  command still running got no call. Its text is `ChatResponse::text()`, which
+  for a structured result was empty.
 - **Breaking: `AgentBuilder::add_tool` takes the tool, not its declaration**,
   and `add_tool_service` a service rather than an `Arc` of one. The agent
   calls exactly the tools you add, no longer the process's `#[tool]` registry,
@@ -175,7 +180,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   longer fails the turn and the session.** It arrives as an
   `AgentEvent::Error`, and the agent's answer decides the turn.
 - Cancelling, dropping or timing out an Antigravity turn while its `on_stop`
-  or `on_post_turn` hook runs no longer breaks the session.
+  or `on_post_turn` hook runs no longer breaks the session. Nor does stopping
+  one that waits on a subagent with `on_post_turn` set, and `shutdown()` then
+  runs `on_session_end` at once.
+- An Antigravity trigger's empty message no longer ends the session.
+  `TriggerContext::send` refuses it with `AntigravityError::Config`, and so
+  does `spawn()` for a `TriggerConfig`.
 - `on_tool_error` fires for an Antigravity custom tool that fails, and its
   text replaces the error. It fired only for the harness's own tools.
 - An Antigravity subagent's structured output and thoughts no longer appear

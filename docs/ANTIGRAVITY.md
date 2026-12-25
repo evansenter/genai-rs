@@ -694,7 +694,7 @@ by the turn deadline like the rest:
 | `on_session_start` | once, before `spawn()` returns | — |
 | `on_session_end` | during `shutdown()` (not on drop) | — |
 | `on_pre_turn` | before each turn, with the user's text; not consulted on the turns the agent starts itself, for a trigger, a timer or a background command (see [Background turns](#background-turns)) | `TurnDecision::Deny` fails the turn with `AntigravityError::Turn` of kind `TurnFailure::Denied`, the reason as its message; the agent stays usable |
-| `on_post_turn` | after each turn, with its response text | — |
+| `on_post_turn` | as each turn ends with a response, with its text, before `chat` or the stream returns it | — |
 | `on_tool_error` | when a tool call fails, a custom tool's included | `Some(text)` replaces the error the model sees |
 | `on_compaction` | when the harness compacts the history | — |
 | `on_stop` | when a turn is about to end | `StopDecision::Continue { reason }` adds `reason` as an instruction and calls the model again, in the same turn |
@@ -717,9 +717,18 @@ by the turn deadline like the rest:
 ```
 
 `on_stop` must stop eventually: check `continuation_count`, or the turn runs
-until its deadline. The order within a turn, as 0.1.23 calls them: pre-turn
-(except on a turn the agent starts itself), then the tool hooks and tool errors as calls
-happen, then stop (again after each continue), then post-turn.
+until its deadline. The order within a turn: pre-turn (except on a turn the
+agent starts itself), then the tool hooks and tool errors as calls happen, then
+stop (again after each continue), then post-turn. Harness 0.1.24 consults stop
+only when it is about to go idle, so a turn that ends with a background command
+or another turn's subagent still at work skips it. Post-turn does not depend on
+the harness: this client runs it for every turn that ends with a response, the
+agent's own included, and not for one that failed or was cancelled.
+
+The next message to the agent waits for `on_post_turn` too, so a hook that
+itself waits on a `chat` with this agent holds both up until the turn timeout.
+A turn cancelled while it waits only for that hook ends at once with its whole
+response, and a session that ends does not wait for the hook.
 
 A turn that is over on this side (cancelled, dropped, or past its
 `with_turn_timeout`) runs no more hooks: its tool calls and pre-turn check
@@ -1040,8 +1049,8 @@ told apart otherwise. A harness that does not stop within 35 seconds, or is
 not working and leaves such a message for 30, ends the session: what is
 pending fails with `ConnectionClosed`, which says why. The key-free tests in
 `tests/antigravity_scripted/cancel.rs` stop a turn each way, with a tool
-hanging, a pre-tool, stop or post-turn hook pending or the model slow, and check that the next
-two chats get their own replies.
+hanging, a pre-tool, stop or post-turn hook pending or the model slow, and
+check that the next two chats get their own replies.
 
 On the wire, every harness from 0.1.10 through the pinned 0.1.24 answers a
 halt with `STATE_FULLY_IDLE`, the state of a natural end, not
@@ -1295,6 +1304,9 @@ Delivery semantics (see `antigravity::triggers` for details):
 - The first firing happens after the first interval elapses, not
   immediately. A `TriggerConfig` interval must be non-zero (`spawn()`
   validates); a file watch's `poll_interval` is raised to 10 ms instead.
+- An empty message is refused, by `spawn()` for a `TriggerConfig` and by
+  `TriggerContext::send` for a custom trigger: the harness would end the
+  session on it.
 - A trigger can fire before the first turn on harness 0.1.23, which runs it
   as a normal turn. Harnesses 0.1.10 and 0.1.18 aborted the agent run
   instead (`earliest step index is out of bounds: 0 vs 0`) and closed the

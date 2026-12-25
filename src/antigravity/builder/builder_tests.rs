@@ -259,6 +259,19 @@ async fn test_spawn_rejects_zero_interval_trigger() {
     assert!(message.contains("tick"));
 }
 
+#[tokio::test]
+async fn test_spawn_rejects_a_trigger_with_an_empty_message() {
+    let err = AntigravityAgent::builder()
+        .add_trigger(TriggerConfig::new("", Duration::from_secs(1)))
+        .spawn()
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, AntigravityError::Config(m) if m.contains("empty message")),
+        "got {err:?}"
+    );
+}
+
 #[test]
 fn test_spawn_warns_of_what_a_hook_is_not_asked_about() {
     // spawn() warns before it looks for the harness, so a path that names
@@ -540,6 +553,32 @@ fn test_post_tool_hook_enables_post_tool_lifecycle_hook() {
     assert_eq!(
         config.enabled_hooks,
         vec![protocol::LifecycleHook::PostTool]
+    );
+}
+
+/// Harness 0.1.24 hangs for good when a halt finds it waiting for a subagent
+/// and it makes the post-turn call, so it must never be asked to.
+#[test]
+fn test_the_harness_is_not_asked_to_call_the_post_turn_hook() {
+    let builder = AntigravityAgent::builder()
+        .on_session_start(|| {})
+        .on_session_end(|| {})
+        .on_pre_turn(|_| crate::antigravity::TurnDecision::Allow)
+        .on_post_turn(|_| {})
+        .on_tool_error(|_| None)
+        .on_compaction(|_| {})
+        .on_stop(|_| crate::antigravity::StopDecision::Stop);
+    let config = builder.build_harness_config(&ToolDispatcher::new(&[], &[]));
+    assert_eq!(
+        config.enabled_hooks,
+        vec![
+            protocol::LifecycleHook::OnSessionStart,
+            protocol::LifecycleHook::OnSessionEnd,
+            protocol::LifecycleHook::PreTurn,
+            protocol::LifecycleHook::OnToolError,
+            protocol::LifecycleHook::OnCompaction,
+            protocol::LifecycleHook::Stop,
+        ]
     );
 }
 

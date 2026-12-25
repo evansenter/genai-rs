@@ -110,6 +110,7 @@ impl Session {
         for effect in self.segments.take_effects() {
             match effect {
                 Effect::Event(id, event) => self.events.push((id, event)),
+                Effect::Reply { turn, response, .. } => self.ends.push((turn, Ok(response))),
                 Effect::End(id, outcome) => self.ends.push((id, outcome)),
                 Effect::Background(id, origin) => self.background.push((id, origin)),
                 Effect::Withdraw(sender) => self.withdrawn.push(sender),

@@ -256,7 +256,7 @@ fn test_an_inspector_that_panics_is_logged_and_ends_nothing() {
 #[tokio::test]
 async fn test_a_driver_that_breaks_ends_the_session_and_says_so() {
     let (agent, mut harness) = StandIn::spawn(AntigravityAgent::builder()).await;
-    let deliver = trigger_delivery(&agent.commands);
+    let deliver = trigger_delivery(&agent.commands, &agent.life);
     let turn = agent.start_turn("one");
     harness.expect("userInput").await;
     let trigger = tokio::spawn(deliver("tick".to_string()));
@@ -271,7 +271,179 @@ async fn test_a_driver_that_breaks_ends_the_session_and_says_so() {
     assert!(!agent.is_alive());
     let late = agent.chat("three").await.expect_err("nobody runs it");
     assert!(late.to_string().contains(cause), "{late}");
+    let late = deliver("tock".to_string()).await.expect_err("nor this");
+    assert!(late.to_string().contains(cause), "{late}");
     agent.shutdown().await.unwrap();
+}
+
+// =============================================================================
+// The post-turn hook
+// =============================================================================
+
+/// What a post-turn hook saw.
+struct Hooked {
+    texts: Arc<Mutex<Vec<String>>>,
+    called: Arc<Notify>,
+    /// Dropping it lets the calls that block return.
+    release: std::sync::mpsc::Sender<()>,
+}
+
+/// Adds a post-turn hook that records each text it is given, blocks on a
+/// "slow" one and panics on a "panic" one.
+fn post_turns(builder: AgentBuilder) -> (AgentBuilder, Hooked) {
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let released = Mutex::new(released);
+    let hooked = Hooked {
+        texts: Arc::default(),
+        called: Arc::default(),
+        release,
+    };
+    let (texts, called) = (Arc::clone(&hooked.texts), Arc::clone(&hooked.called));
+    let builder = builder.on_post_turn(move |turn| {
+        assert_eq!(turn.trajectory_id.as_deref(), Some(MAIN));
+        texts.lock().unwrap().push(turn.response_text.clone());
+        called.notify_one();
+        if turn.response_text.contains("slow") {
+            let _ = released.lock().unwrap().recv();
+        }
+        assert!(!turn.response_text.contains("panic"), "hook panic 4501");
+    });
+    (builder, hooked)
+}
+
+#[tokio::test]
+async fn test_a_response_and_the_next_message_wait_for_the_post_turn_hook() {
+    let builder = AntigravityAgent::builder().without_turn_timeout();
+    let (builder, hooked) = post_turns(builder);
+    let (agent, mut harness) = StandIn::spawn(builder).await;
+    let mut first = agent.start_turn("one");
+    harness.answer("slow 1").await;
+    hooked.called.notified().await;
+    let second = agent.start_turn("two");
+    harness.expect_silence().await;
+    // The reply's events are out; its end is not.
+    assert!(matches!(
+        first.next().await,
+        Some(Ok(AgentEvent::TextDelta { .. }))
+    ));
+    let early = tokio::time::timeout(Duration::from_millis(50), first.next()).await;
+    assert!(early.is_err(), "{early:?}");
+    drop(hooked.release);
+    let response = first.response().await.unwrap();
+    assert_eq!(response.text(), "slow 1");
+    assert!(!response.was_cancelled());
+    harness.answer("2").await;
+    assert_eq!(second.response().await.unwrap().text(), "2");
+    assert_eq!(*hooked.texts.lock().unwrap(), ["slow 1", "2"]);
+}
+
+/// The harness makes no call for these: the run goes on, or rests.
+#[tokio::test]
+async fn test_the_post_turn_hook_runs_for_every_turn_that_ends_with_a_response() {
+    let (builder, hooked) = post_turns(AntigravityAgent::builder());
+    let (agent, mut harness) = StandIn::spawn(builder).await;
+    let first = agent.start_turn("one");
+    harness.expect("userInput").await;
+    harness.echo_user().await;
+    harness.say("1").await;
+    harness.state("STATE_WAITING_FOR_TASKS").await;
+    assert!(first.response().await.unwrap().has_pending_tasks());
+    assert_eq!(*hooked.texts.lock().unwrap(), ["1"]);
+    // The agent's own turn, which nobody reads, and a chat after it.
+    harness.wake("stand-in/task-2").await;
+    harness.finish("task").await;
+    let second = agent.start_turn("two");
+    harness.answer("2").await;
+    second.response().await.unwrap();
+    assert_eq!(*hooked.texts.lock().unwrap(), ["1", "task", "2"]);
+    // Not for one that was cancelled, or that failed.
+    let third = agent.start_turn("three");
+    harness.expect("userInput").await;
+    harness.echo_user().await;
+    harness.say("3").await;
+    third.cancel();
+    harness.expect("haltRequest").await;
+    harness.state("STATE_FULLY_IDLE").await;
+    assert!(third.response().await.unwrap().was_cancelled());
+    let fourth = agent.start_turn("four");
+    harness.expect("userInput").await;
+    harness.echo_user().await;
+    harness.fail_backend(400).await;
+    fourth.response().await.expect_err("the backend failed");
+    assert_eq!(hooked.texts.lock().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn test_a_post_turn_hook_past_the_deadline_fails_its_turn_alone() {
+    let turn_timeout = Duration::from_secs(1);
+    let builder = AntigravityAgent::builder().with_turn_timeout(turn_timeout);
+    let (builder, hooked) = post_turns(builder);
+    let (agent, mut harness) = StandIn::spawn(builder).await;
+    let turn = agent.start_turn("one");
+    harness.answer("slow 1").await;
+    let failed = turn.response().await;
+    let operation = timed_out(&failed, turn_timeout);
+    assert!(operation.contains("post-turn hook"), "{operation}");
+    // The harness was done: nothing is halted, and the next turn runs, its
+    // hook beside the one left behind.
+    let next = agent.start_turn("two");
+    harness.answer("2").await;
+    assert_eq!(next.response().await.unwrap().text(), "2");
+    drop(hooked.release);
+}
+
+#[tokio::test]
+async fn test_a_cancel_during_the_post_turn_hook_halts_nothing() {
+    let (builder, hooked) = post_turns(AntigravityAgent::builder());
+    let (agent, mut harness) = StandIn::spawn(builder).await;
+    let turn = agent.start_turn("one");
+    harness.answer("slow 1").await;
+    hooked.called.notified().await;
+    let next = agent.start_turn("two");
+    turn.cancel();
+    let response = turn.response().await.unwrap();
+    assert!(response.was_cancelled());
+    assert_eq!(response.text(), "slow 1");
+    harness.answer("2").await;
+    assert_eq!(next.response().await.unwrap().text(), "2");
+    drop(hooked.release);
+    assert_eq!(*hooked.texts.lock().unwrap(), ["slow 1", "2"]);
+}
+
+#[test]
+fn test_a_post_turn_hook_that_panics_is_logged_and_ends_nothing() {
+    let ((), messages) = logged(async {
+        let (builder, _hooked) = post_turns(AntigravityAgent::builder());
+        let (agent, mut harness) = StandIn::spawn(builder).await;
+        for text in ["panic 1", "2"] {
+            let turn = agent.start_turn("go");
+            harness.answer(text).await;
+            assert_eq!(turn.response().await.unwrap().text(), text);
+        }
+    });
+    assert!(logs(&messages, "hook panic 4501"), "{messages:?}");
+}
+
+#[tokio::test]
+async fn test_a_session_that_ends_does_not_wait_for_the_post_turn_hook() {
+    for shuts_down in [true, false] {
+        let (builder, hooked) = post_turns(AntigravityAgent::builder());
+        let (agent, mut harness) = StandIn::spawn(builder).await;
+        let turn = agent.start_turn("one");
+        harness.answer("slow 1").await;
+        hooked.called.notified().await;
+        let behind = agent.start_turn("two");
+        if shuts_down {
+            stop(&agent).await;
+        } else {
+            harness.hang_up().await;
+        }
+        let response = turn.response().await.expect("the agent had answered");
+        assert_eq!(response.text(), "slow 1");
+        behind.response().await.expect_err("never sent");
+        assert!(!agent.is_alive());
+        drop(hooked.release);
+    }
 }
 
 // =============================================================================

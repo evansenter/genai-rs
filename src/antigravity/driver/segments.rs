@@ -7,7 +7,8 @@
 //! cuts the conversation into turns at those echoes. It does no I/O: the
 //! driver feeds it what arrived and carries out the [`Effect`]s it asks for.
 //! What each harness message does to the turns is in `segments/receive.rs`,
-//! and how a turn is stopped before its end in `segments/stop.rs`.
+//! how they end as the harness comes to rest in `segments/states.rs`, and how
+//! one is stopped before that in `segments/stop.rs`.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -25,6 +26,7 @@ use crate::antigravity::{
 };
 
 mod receive;
+mod states;
 mod stop;
 
 /// How long the harness gets to act on something it always answers at once:
@@ -73,7 +75,14 @@ pub(super) struct Input {
 pub(super) enum Effect {
     /// Hand the turn's reader an event.
     Event(TurnId, AgentEvent),
-    /// The turn is over.
+    /// The turn is over, with the agent's reply. The post-turn hook runs for
+    /// such a turn, still by the turn's deadline.
+    Reply {
+        turn: TurnId,
+        response: ChatResponse,
+        deadline: Option<Instant>,
+    },
+    /// The turn failed or was stopped.
     End(TurnId, Result<ChatResponse, AntigravityError>),
     /// The agent started this turn itself.
     Background(TurnId, TurnOrigin),
@@ -513,6 +522,11 @@ impl Segments {
             .get(&id)
             .filter(|turn| turn.dead.is_none())
             .and_then(|turn| turn.deadline)
+    }
+
+    /// The main trajectory's id, once known.
+    pub(super) fn main_trajectory(&self) -> Option<&str> {
+        self.main.as_deref()
     }
 
     /// The turn's state, for a diagnosis.

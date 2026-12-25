@@ -70,7 +70,8 @@ type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct TriggerConfig {
-    /// Message injected into the conversation on each firing.
+    /// Message injected into the conversation on each firing. Must not be
+    /// empty (validated at `spawn()` time).
     pub message: String,
     /// Interval between firings. Must be non-zero (validated at
     /// `spawn()` time).
@@ -123,12 +124,20 @@ impl TriggerContext {
     ///
     /// # Errors
     ///
+    /// [`AntigravityError::Config`], sending nothing, for an empty message,
+    /// on which the harness would end the session (a blank one it takes);
     /// [`AntigravityError::ConnectionClosed`] once the agent is shut down
     /// or dropped or its session is over, and [`AntigravityError::Timeout`]
     /// when the harness does not take the message within 30 seconds. A
-    /// trigger should stop on either.
+    /// trigger should stop on either of the last two.
     pub async fn send(&self, message: impl Into<String>) -> Result<(), AntigravityError> {
-        (self.deliver)(message.into()).await
+        let message = message.into();
+        if message.is_empty() {
+            return Err(AntigravityError::Config(
+                "a trigger's message must not be empty".to_string(),
+            ));
+        }
+        (self.deliver)(message).await
     }
 
     /// Whether the agent is between turns right now.

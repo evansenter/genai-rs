@@ -1,7 +1,7 @@
 //! The agent's handle: starting turns, subscribing to the agent's own, and
 //! shutting down. The task that does the work is in `driver/`.
 
-use super::agent_turn::{AgentTurn, BackgroundTurns, agent_gone};
+use super::agent_turn::{AgentTurn, BackgroundTurns};
 use super::driver::ending::Life;
 use super::driver::{Command, Connection, Driver, Shared};
 use super::process::HarnessProcess;
@@ -115,7 +115,7 @@ impl AntigravityAgent {
                 usage: opening.usage.clone(),
             },
         );
-        let context = triggers::TriggerContext::new(watch_idle, trigger_delivery(&commands));
+        let context = triggers::TriggerContext::new(watch_idle, trigger_delivery(&commands, &life));
         let mut trigger_tasks = triggers::TriggerTasks::default();
         for trigger in interval_triggers {
             trigger_tasks.push(triggers::spawn_trigger_task(trigger, context.clone()));
@@ -337,7 +337,9 @@ impl AntigravityAgent {
     /// its trajectory), closes stdin (EOF triggers the harness's clean
     /// exit), then escalates to SIGTERM and SIGKILL if it lingers.
     ///
-    /// Turns still pending fail with [`AntigravityError::ConnectionClosed`].
+    /// Turns still pending fail with [`AntigravityError::ConnectionClosed`],
+    /// but one that waits only for its
+    /// [post-turn hook](AgentBuilder::on_post_turn) returns its response.
     /// A second call waits for the first, if it is still at it, and returns
     /// `Ok`.
     ///
@@ -383,16 +385,16 @@ impl AntigravityAgent {
 }
 
 /// Sends a trigger's message through the driver.
-fn trigger_delivery(commands: &UnboundedSender<Command>) -> triggers::Deliver {
-    let commands = commands.clone();
+fn trigger_delivery(commands: &UnboundedSender<Command>, life: &Arc<Life>) -> triggers::Deliver {
+    let (commands, life) = (commands.clone(), Arc::clone(life));
     Arc::new(move |message| {
-        let commands = commands.clone();
+        let (commands, life) = (commands.clone(), Arc::clone(&life));
         Box::pin(async move {
             let (written, sent) = oneshot::channel();
             commands
                 .send(Command::Trigger { message, written })
-                .map_err(|_| agent_gone())?;
-            sent.await.unwrap_or_else(|_| Err(agent_gone()))
+                .map_err(|_| life.gone())?;
+            sent.await.unwrap_or_else(|_| Err(life.gone()))
         })
     })
 }

@@ -48,11 +48,12 @@ impl Life {
     }
 }
 
-const SHUT_DOWN: &str = "the agent was shut down or dropped";
+/// Why the driver is gone when the caller let it go.
+pub(in crate::antigravity) const SHUT_DOWN: &str = "the agent was shut down or dropped";
 const SHUTTING_DOWN: &str = "the agent was shut down";
 const BROKE: &str = "the agent's own task panicked, a bug in genai-rs; spawn a new agent";
 
-fn closed(why: &str, stderr: String) -> AntigravityError {
+pub(in crate::antigravity) fn closed(why: &str, stderr: String) -> AntigravityError {
     AntigravityError::ConnectionClosed {
         message: why.to_string(),
         stderr,
@@ -88,13 +89,16 @@ impl Driver {
         self.fail_pending(why, error);
     }
 
-    /// Ends every pending turn and trigger's message.
+    /// Ends every pending turn and trigger's message. A turn that waits only
+    /// for its post-turn hook has its response.
     fn fail_pending(&mut self, why: &str, mut error: Option<AntigravityError>) {
+        self.release_post_turns();
         let by_caller = [SHUT_DOWN, SHUTTING_DOWN].contains(&why);
         let waiting = self.segments.close();
         for effect in self.segments.take_effects() {
             match effect {
                 Effect::Event(id, event) => self.event(id, event),
+                Effect::Reply { turn, response, .. } => self.end_turn(turn, Ok(response)),
                 Effect::End(id, outcome) => self.end_turn(id, outcome),
                 Effect::Background(..)
                 | Effect::Withdraw(_)

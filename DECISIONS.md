@@ -4524,11 +4524,20 @@ because one tool ran at a time.
 - A cancel, a drop and the turn timeout all end a turn one way: its tools are
   aborted, the requests they were to answer and its later ones refused, and
   the harness halted. The refusals go out ahead of the halt, and cover every
-  turn's requests: at a stop or post-turn hook the harness acts on no halt
-  until it has the hook's answer. Supersedes
+  turn's requests: at a stop hook the harness acts on no halt until it has the
+  hook's answer. Supersedes
   D-041, whose reason for doing nothing on drop (a halt sent from a spawned
   task could land in the next turn) does not hold once one task sends
   everything.
+- The post-turn hook is the driver's to run, and the harness's callback for it
+  is not subscribed to. Harness 0.1.24 hangs for good when it makes that call
+  after a halt that found it waiting for a subagent, and nothing sent
+  afterwards helps. It also calls once per run, so a turn that ends while
+  another's subagents work got none. The driver runs the hook for each turn
+  that ends with a response, one at a time, and holds the response and the next
+  message until it returns, as the harness did. The turn's deadline still
+  bounds it. A stop during it, or the session's end, returns the response
+  without it: the harness has finished, so there is nothing to halt.
 - After a halt nothing is sent until the harness is seen idle, since an input
   into a run being halted ends the session. The stopped turns' callers wait
   for that idle for five seconds. After 30 more the session ends, with a
@@ -4573,8 +4582,8 @@ so. Replays of captured frames (`tests/fixtures/antigravity/`) hold the
 cutting, and `background.rs`, `cancel.rs` and `delegation.rs` in
 `tests/antigravity_scripted/` the bugs above. The orders of
 events are too many to list, so a property test
-(`driver/segments/model_tests.rs`) runs the turns against a simulated harness
-through random sessions and checks what callers are promised. Change the
+(`driver/segments/session_tests.rs`) runs the turns against a simulated harness
+(`model_tests.rs` beside it) through random sessions and checks what callers are promised. Change the
 simulated rules only with a harness observation that shows it. Per D-011:
 
 | Was in | Now in |
@@ -4587,8 +4596,10 @@ simulated rules only with a harness observation that shows it. Per D-011:
 | `next_trigger_turn`, `trigger_delivery`, `src/antigravity/agent/trigger_turn.rs` | removed |
 
 Within the driver, for D-014's bar, the session's end is in
-`driver/ending.rs` rather than `driver/mod.rs`, and stopping a turn in
-`driver/segments/stop.rs` rather than `driver/segments.rs`.
+`driver/ending.rs` and the post-turn hook in `driver/post_turn.rs` rather than
+`driver/mod.rs`. Stopping a turn is in `driver/segments/stop.rs`, and what the
+trajectories' states end in `driver/segments/states.rs`, rather than
+`driver/segments.rs` or `driver/segments/receive.rs`.
 
 ## D-086 — Antigravity settings that would do nothing fail at spawn, and usage is per turn (2026-12-25)
 

@@ -8,8 +8,8 @@
 //! nothing here may stop the reading.
 //!
 //! Which turn a message belongs to is decided in `segments.rs`, which asks
-//! for [`Effect`]s; this file carries them out. How a session ends is in
-//! `ending.rs`.
+//! for [`Effect`]s; this file carries them out. The post-turn hook is run in
+//! `post_turn.rs`, and how a session ends is in `ending.rs`.
 
 use std::collections::{HashMap, VecDeque};
 use std::pin::Pin;
@@ -23,6 +23,7 @@ use tokio::task::{AbortHandle, JoinError, JoinSet};
 use tokio::time::Instant;
 
 use self::ending::Life;
+use self::post_turn::PostTurns;
 use self::segments::{Effect, Input, REFUSED, Segments, Sender};
 use super::harness_stderr::{StderrRing, lock_ring};
 use super::protocol::{InputEvent, OutputEvent};
@@ -34,6 +35,7 @@ use crate::errors::ErrorChain;
 
 mod echo;
 pub(super) mod ending;
+mod post_turn;
 mod segments;
 
 /// Names a turn for the agent's lifetime.
@@ -157,6 +159,7 @@ pub(super) struct Driver {
     triggers_seen: u64,
     work: JoinSet<(InputEvent, Note)>,
     jobs: HashMap<tokio::task::Id, Job>,
+    post_turns: PostTurns,
     outbox: VecDeque<Outgoing>,
     writing: Option<Writing>,
     /// The first write that failed, and when to stop reading for its cause.
@@ -176,6 +179,7 @@ enum Wake {
     Read(Box<Result<Option<OutputEvent>, AntigravityError>>),
     Worked(Box<Worked>),
     Written(Result<(), AntigravityError>),
+    PostTurnHook,
     Time,
 }
 
@@ -205,6 +209,7 @@ impl Driver {
             triggers_seen: 0,
             work: JoinSet::new(),
             jobs: HashMap::new(),
+            post_turns: PostTurns::default(),
             outbox: VecDeque::new(),
             writing: None,
             write_failure: None,
@@ -222,12 +227,14 @@ impl Driver {
                 .next_deadline()
                 .into_iter()
                 .chain(self.write_failure.as_ref().map(|(_, until)| *until))
+                .chain(self.post_turns.next_deadline())
                 .min();
             let wake = tokio::select! {
                 command = self.commands.recv() => Wake::Command(command),
                 read = self.session.next_event(), if self.connected => Wake::Read(Box::new(read)),
                 Some(done) = self.work.join_next_with_id() => Wake::Worked(Box::new(done)),
                 Some(written) = finish_write(&mut self.writing) => Wake::Written(written),
+                Some(()) = self.post_turns.hook_returned() => Wake::PostTurnHook,
                 () = sleep_until(due) => Wake::Time,
             };
             match wake {
@@ -241,6 +248,7 @@ impl Driver {
                 Wake::Read(read) => self.read(*read).await,
                 Wake::Worked(done) => self.worked(*done),
                 Wake::Written(written) => self.written(written).await,
+                Wake::PostTurnHook => self.post_turn_hook_returned(),
                 Wake::Time => self.time_passed().await,
             }
         }
@@ -274,7 +282,11 @@ impl Driver {
                 self.triggers.insert(self.triggers_seen, written);
                 self.segments.trigger(self.triggers_seen, message);
             }
-            Command::Cancel(id) => self.segments.cancel(id, Instant::now()),
+            Command::Cancel(id) => {
+                if !self.cancel_post_turn(id) {
+                    self.segments.cancel(id, Instant::now());
+                }
+            }
             Command::Subscribe(subscriber) => {
                 // Dropping it at once ends the stream of a session that is
                 // over.
@@ -406,6 +418,7 @@ impl Driver {
             };
             self.segments.fail(id, error, now);
         }
+        self.expire_post_turns(now);
         self.segments.tick(now);
         if self
             .write_failure
@@ -482,7 +495,7 @@ impl Driver {
             }
         }
         self.start_write();
-        let quiet = self.segments.is_quiet();
+        let quiet = self.segments.is_quiet() && self.post_turns.is_empty();
         self.shared.idle.send_if_modified(|idle| {
             let changed = *idle != quiet;
             *idle = quiet;
@@ -499,6 +512,11 @@ impl Driver {
         }
         match effect {
             Effect::Event(id, event) => self.event(id, event),
+            Effect::Reply {
+                turn,
+                response,
+                deadline,
+            } => self.turn_replied(turn, response, deadline),
             Effect::End(id, outcome) => self.end_turn(id, outcome),
             Effect::Background(id, origin) => self.deliver(id, origin),
             Effect::Withdraw(sender) => {
@@ -511,7 +529,7 @@ impl Driver {
                 // tests/antigravity_scripted/cancel.rs counts halts by this
                 // line.
                 tracing::debug!("Halting the harness to stop agent turn {id}.");
-                // It acts on nothing else while it waits at some hooks, and
+                // It acts on nothing else while it waits at a stop hook, and
                 // what another turn's hook would answer has no effect now.
                 self.refuse_jobs(|_| true);
                 self.outbox.push_back(Outgoing {
@@ -619,7 +637,8 @@ impl Driver {
 
     /// Starts writing the next message, one at a time: what the outbox
     /// holds, then the next input. An input stays in its queue until then,
-    /// so one that is stopped before is never sent.
+    /// so one that is stopped before is never sent. None goes out while an
+    /// ended turn's post-turn hook runs.
     ///
     /// A message once in the socket cannot be taken back, so its write goes
     /// on whatever happens to its turn. Its bound is the point where the
@@ -631,7 +650,9 @@ impl Driver {
         }
         let (outgoing, handed) = if let Some(outgoing) = self.outbox.pop_front() {
             (outgoing, Arc::default())
-        } else if let Some(input) = self.segments.next_input(Instant::now()) {
+        } else if self.post_turns.is_empty()
+            && let Some(input) = self.segments.next_input(Instant::now())
+        {
             let Input {
                 sender,
                 event,

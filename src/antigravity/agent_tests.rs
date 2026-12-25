@@ -127,6 +127,24 @@ async fn test_an_empty_prompt_fails_its_turn_unsent() {
 }
 
 #[tokio::test]
+async fn test_a_triggers_empty_message_is_refused_unsent() {
+    let (told, refused) = oneshot::channel();
+    let builder = AntigravityAgent::builder().add_custom_trigger(|context| async move {
+        let _ = told.send(context.send("").await);
+        // The harness takes a blank one.
+        context.send(" ").await
+    });
+    let (agent, mut harness) = StandIn::spawn(builder).await;
+    let error = refused.await.unwrap().expect_err("nothing to send");
+    assert!(
+        matches!(&error, AntigravityError::Config(m) if m.contains("must not be empty")),
+        "{error:?}"
+    );
+    assert_eq!(harness.expect("automatedTrigger").await, json!(" "));
+    assert!(agent.is_alive());
+}
+
+#[tokio::test]
 async fn test_a_message_the_client_cannot_read_fails_the_turn_at_work_alone() {
     let (agent, mut harness) = StandIn::spawn(AntigravityAgent::builder()).await;
     let first = agent.start_turn("one");
@@ -317,7 +335,7 @@ async fn test_a_chat_behind_the_agents_own_turn_waits_without_halting_it() {
 #[tokio::test]
 async fn test_a_triggers_delivery_waits_for_the_turn_at_work() {
     let (agent, mut harness) = StandIn::spawn(AntigravityAgent::builder()).await;
-    let deliver = trigger_delivery(&agent.commands);
+    let deliver = trigger_delivery(&agent.commands, &agent.life);
     let turn = agent.start_turn("hi");
     harness.expect("userInput").await;
     harness.echo_user().await;
@@ -500,7 +518,7 @@ async fn test_a_turn_timeout_too_large_for_the_clock_runs_without_a_deadline() {
 #[tokio::test]
 async fn test_when_the_session_ends_every_turn_fails_with_why() {
     let (agent, mut harness) = StandIn::spawn(AntigravityAgent::builder()).await;
-    let deliver = trigger_delivery(&agent.commands);
+    let deliver = trigger_delivery(&agent.commands, &agent.life);
     let first = agent.start_turn("one");
     let second = agent.start_turn("two");
     let trigger = tokio::spawn(deliver("tick".to_string()));

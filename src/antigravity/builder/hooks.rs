@@ -154,7 +154,24 @@ impl AgentBuilder {
         self
     }
 
-    /// Runs `hook` after each turn with its final response text.
+    /// Runs `hook` as each turn ends with a response, with the response's
+    /// text, before `chat` or the turn's stream returns it. The turns the
+    /// agent starts itself are included, read or not, and so are those that
+    /// leave timers, background commands or another turn's subagents at work.
+    /// It does not run for a turn that failed or was cancelled, nor for a
+    /// subagent.
+    ///
+    /// It runs for one turn at a time, in the order they end, and the next
+    /// message to the agent waits for it: a hook that itself waits for a
+    /// `chat` with this agent holds both up until the turn timeout. A
+    /// hook still running then fails the turn with
+    /// [`AntigravityError::Timeout`](crate::antigravity::AntigravityError::Timeout),
+    /// though the agent had answered. Cancelling the turn while the hook runs
+    /// ends it at once, with the whole response and
+    /// [`was_cancelled`](crate::antigravity::ChatResponse::was_cancelled)
+    /// true, and halts nothing. If the session ends first, by a shutdown
+    /// included, the turn returns its response without waiting. In each case
+    /// the hook runs on, on its own thread. One that panics is logged.
     #[must_use]
     pub fn on_post_turn(mut self, hook: impl Fn(&TurnEnd) + Send + Sync + 'static) -> Self {
         self.lifecycle.post_turn = Some(Arc::new(hook));

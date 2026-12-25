@@ -391,10 +391,11 @@ impl AgentBuilder {
     /// The budget includes custom tools and hooks. Each call runs on a
     /// thread of its own, so one that blocks holds up nothing else. At the
     /// deadline an async tool is dropped at its next `.await`; a hook, or a
-    /// synchronous tool body that blocks, cannot be stopped, and runs to its
-    /// end with its result discarded. Dropping the runtime (the end of
-    /// `#[tokio::main]`) waits for it, so a tool that may block for long
-    /// should bound itself.
+    /// synchronous tool body that blocks, cannot be stopped, and runs on with
+    /// its result discarded. Dropping the runtime (the end of
+    /// `#[tokio::main]`) waits for such a tool body, so one that may block for
+    /// long should bound itself. It does not wait for a hook, whose thread is
+    /// detached: the process can exit with the hook part-way.
     #[must_use]
     pub fn with_turn_timeout(mut self, timeout: Duration) -> Self {
         self.turn_timeout = TurnBudget::Explicit(timeout);
@@ -442,8 +443,8 @@ impl AgentBuilder {
     /// [`triggers`] for the full delivery semantics and
     /// lifecycle guarantees.
     ///
-    /// Intervals must be non-zero; `spawn()` fails with
-    /// [`AntigravityError::Config`] otherwise.
+    /// The interval must be non-zero and the message not empty; `spawn()`
+    /// fails with [`AntigravityError::Config`] otherwise.
     #[must_use]
     pub fn add_trigger(mut self, trigger: TriggerConfig) -> Self {
         self.triggers.push(trigger);

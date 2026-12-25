@@ -13,7 +13,8 @@
 //!
 //! A halt is session-wide, so these tests also count halts: a turn dropped
 //! or timed out while it runs is halted once, by its own end, and no other
-//! turn sends one.
+//! turn sends one. One that waits only for its post-turn hook, which is this
+//! client's to run, has nothing to halt.
 
 use super::*;
 use genai_rs::antigravity::{StopDecision, TurnDecision, TurnOrigin};
@@ -101,7 +102,7 @@ enum Blocker {
     SlowModel,
     /// A stop hook, which the harness acts on no halt behind.
     StopHook,
-    /// A post-turn hook, likewise.
+    /// A post-turn hook, which the harness knows nothing of.
     PostTurnHook,
 }
 
@@ -167,7 +168,8 @@ fn blocks_once(
 
 /// Starts the first turn, abandons it `abandon`'s way once it is blocked on
 /// `blocker`, then checks that the next two chats each get their own reply
-/// within [`NEXT_TURN_LIMIT`], and that the abandoned turn is halted once.
+/// within [`NEXT_TURN_LIMIT`], and that the abandoned turn is halted once if
+/// the harness was still at it.
 async fn assert_next_turns_survive(blocker: Blocker, abandon: Abandon) {
     let halts = Halts::default();
     let _recording = halts.install();
@@ -262,7 +264,10 @@ async fn assert_next_turns_survive(blocker: Blocker, abandon: Abandon) {
 
     // The abandoned turn is halted while the next waits for it, and the
     // one after that follows a finished turn.
-    for (prompt, reply, expected_halts) in [(SECOND, SECOND_REPLY, 1), (THIRD, THIRD_REPLY, 0)] {
+    let own_halt = usize::from(!matches!(blocker, Blocker::PostTurnHook));
+    for (prompt, reply, expected_halts) in
+        [(SECOND, SECOND_REPLY, own_halt), (THIRD, THIRD_REPLY, 0)]
+    {
         let turn_start = Instant::now();
         let response = tokio::time::timeout(NEXT_TURN_LIMIT, agent.chat(prompt))
             .await

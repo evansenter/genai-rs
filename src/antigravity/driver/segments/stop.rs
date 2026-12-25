@@ -123,8 +123,8 @@ impl Segments {
 
     /// Stops the client's own work for a turn, now and for good. The driver
     /// refuses what that work was to answer, always ahead of the halt: at an
-    /// `on_stop` or `on_post_turn` hook the harness acts on no halt until it
-    /// has its answer (0.1.24).
+    /// `on_stop` hook the harness acts on no halt until it has its answer
+    /// (0.1.24).
     pub(super) fn abandon_work(&mut self, id: TurnId) {
         self.stopped.insert(id);
         self.effects.push(Effect::AbortWork(id));
