@@ -6,17 +6,19 @@
 //! the main trajectory as it hands the input to the model. [`Segments`]
 //! cuts the conversation into turns at those echoes. It does no I/O: the
 //! driver feeds it what arrived and carries out the [`Effect`]s it asks for.
-//! What each harness message does to the turns is in `segments/receive.rs`.
+//! What each harness message does to the turns is in `segments/receive.rs`,
+//! how they end as the harness comes to rest in `segments/states.rs`, and how
+//! one is stopped before that in `segments/stop.rs`.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::time::Duration;
 
 use tokio::time::Instant;
 
 use super::TurnId;
-use crate::antigravity::protocol::{CallHookRequest, InputEvent, TrajectoryState};
+use crate::antigravity::protocol::{InputEvent, TrajectoryState};
 use crate::antigravity::turn::{StepKey, TurnState, non_blank, step_key};
 use crate::antigravity::turn_requests::{Note, Request};
 use crate::antigravity::{
@@ -24,11 +26,29 @@ use crate::antigravity::{
 };
 
 mod receive;
+mod states;
+mod stop;
 
 /// How long the harness gets to act on something it always answers at once:
-/// a halt, a denied message, or a message whose turn is already over. Past
-/// it the client goes on without the answer.
+/// a halt, or a denied message. Past it a halted turn ends for its caller,
+/// and a denied message's end is no longer waited for.
 pub(super) const SETTLE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long the client holds back its inputs for something it cannot go on
+/// without: the echo of a message whose turn is over, which it would take for
+/// the next message's, or the end of a halted run, into which an input would
+/// end the session (harness 0.1.24). Past it the session is given up, hence
+/// longer than [`SETTLE_TIMEOUT`].
+pub(super) const GIVE_UP_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Why the session ends when a message nobody waits for any more, or a
+/// trigger's, is never echoed.
+const ECHO_LOST: &str = "the harness never took up a message it was sent, so its next reply \
+                         could be that message's; spawn a new agent";
+
+/// Why it ends when a halted run does not.
+const HALT_LOST: &str = "the harness did not come to rest after a turn was stopped, and would \
+                         not take another message until then; spawn a new agent";
 
 /// Whose message is on its way to the harness.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,20 +60,38 @@ pub(super) enum Sender {
     Trigger(u64),
 }
 
+/// An input to write now.
+#[derive(Debug)]
+pub(super) struct Input {
+    pub(super) sender: Sender,
+    pub(super) event: InputEvent,
+    /// For the write to set as the message goes into the socket: from then
+    /// on the harness may get it.
+    pub(super) handed: Arc<AtomicBool>,
+}
+
 /// What the driver has to do.
 #[derive(Debug)]
 pub(super) enum Effect {
     /// Hand the turn's reader an event.
     Event(TurnId, AgentEvent),
-    /// The turn is over.
+    /// The turn is over, with the agent's reply. The post-turn hook runs for
+    /// such a turn, still by the turn's deadline.
+    Reply {
+        turn: TurnId,
+        response: ChatResponse,
+        deadline: Option<Instant>,
+    },
+    /// The turn failed or was stopped.
     End(TurnId, Result<ChatResponse, AntigravityError>),
     /// The agent started this turn itself.
     Background(TurnId, TurnOrigin),
-    /// Send an input.
-    Send(Sender, InputEvent),
+    /// Drop the write of this input, none of which is in the socket yet.
+    Withdraw(Sender),
     /// Halt the harness, to stop this turn.
     Halt(TurnId),
-    /// Stop the client's own work (tools, hooks) for the turn.
+    /// Stop the client's own work (tools, hooks) for the turn, and refuse
+    /// the requests it was for.
     AbortWork(TurnId),
     /// Answer a harness request, or refuse it for the reason given.
     Answer {
@@ -63,6 +101,9 @@ pub(super) enum Effect {
     },
     /// The harness ends the session after this failure.
     SessionOver(TurnFailure),
+    /// The harness never did what the client has to wait for, so the session
+    /// ends, for the reason given.
+    GiveUp(&'static str),
 }
 
 /// What the harness's run is doing, from the main trajectory's states.
@@ -83,16 +124,25 @@ enum Dead {
     Ended,
 }
 
+/// How far the model is with the latest input of a turn: its message, or a
+/// subagent's report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reply {
+    /// It has not gone on with it.
+    Due,
+    Working,
+    /// The run came to rest with no completed answer.
+    Rested,
+    /// The answer is complete, at this step, or is another turn's reply.
+    Answered(u32),
+}
+
 #[derive(Debug)]
 struct Turn {
     origin: TurnOrigin,
     state: TurnState,
     deadline: Option<Instant>,
-    /// The step of its latest completed answer, unless the model has gone
-    /// on since.
-    answer_at: Option<u32>,
-    /// The harness's run came to rest while it was open.
-    at_rest: bool,
+    reply: Reply,
     shared_with: Vec<TurnOrigin>,
     /// A halt stopped it before it was done.
     cut_short: bool,
@@ -105,38 +155,93 @@ impl Turn {
             origin,
             state: TurnState::default(),
             deadline,
-            answer_at: None,
-            at_rest: false,
+            reply: Reply::Due,
             shared_with: Vec::new(),
             cut_short: false,
             dead: None,
         }
     }
+
+    /// Whether it was stopped: itself, or by another turn's halt.
+    const fn is_stopped(&self) -> bool {
+        self.cut_short || self.dead.is_some()
+    }
+
+    const fn is_answered(&self) -> bool {
+        matches!(self.reply, Reply::Answered(_))
+    }
 }
 
-/// An input the harness was sent and has not echoed.
+/// An input being written, or written and not echoed.
 #[derive(Debug)]
 struct Awaiting {
     sender: Sender,
+    /// Whether any of it is in the socket (see [`Input::handed`]).
+    handed: Arc<AtomicBool>,
+    /// Whether all of it is.
+    written: bool,
     /// When to stop waiting for the echo.
     give_up: Option<Instant>,
-    /// The pre-turn hook request it is held at.
-    pre_turn: Option<Box<CallHookRequest>>,
+    /// Whether it is held at the pre-turn hook, which is being run.
+    at_hook: bool,
+    /// Whether a halt went out behind it.
+    halted: bool,
+}
+
+/// What the model has heard of a subagent's work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Heard {
+    Nothing,
+    /// A message it sent while at work. The harness then reports only a
+    /// failure of it (0.1.24), but another message may be on its way.
+    Message,
+    /// Not yet that it failed, which the harness reports behind any message
+    /// it sent (0.1.24).
+    AllButItsFailure,
+    /// Nothing more comes of it.
+    All,
 }
 
 #[derive(Debug)]
 struct Subagent {
     owner: Option<TurnId>,
     state: Option<TrajectoryState>,
+    heard: Heard,
 }
 
 impl Subagent {
-    fn is_live(&self) -> bool {
-        !matches!(
+    const fn new(owner: Option<TurnId>) -> Self {
+        Self {
+            owner,
+            state: None,
+            heard: Heard::Nothing,
+        }
+    }
+
+    /// Whether something may still come of its work.
+    const fn is_live(&self) -> bool {
+        !(self.has_ended() && matches!(self.heard, Heard::All))
+    }
+
+    /// Whether its state says that it is done.
+    const fn has_ended(&self) -> bool {
+        matches!(
             self.state,
             Some(TrajectoryState::Idle | TrajectoryState::Cancelled)
         )
     }
+}
+
+/// A halt whose run has not been seen to end. While one is out no input goes
+/// to the harness, and nothing is run for it.
+#[derive(Debug)]
+struct Halted {
+    /// The turn it was sent for.
+    turn: TurnId,
+    /// When to stop waiting: first for the callers, then for good.
+    due: Instant,
+    /// The callers have their outcomes.
+    overdue: bool,
 }
 
 /// The turns of one session, and the harness state that decides them.
@@ -147,7 +252,8 @@ pub(super) struct Segments {
     main: Option<String>,
     run: Run,
     turns: BTreeMap<TurnId, Turn>,
-    /// The turn the main trajectory is working for.
+    /// The turn the main trajectory is working for. One that is not in
+    /// `turns` was stopped, and the model has gone back to it.
     current: Option<TurnId>,
     /// Which turn owns the main trajectory's steps from an index on.
     cuts: Vec<(u32, TurnId)>,
@@ -155,8 +261,18 @@ pub(super) struct Segments {
     queue: VecDeque<(Sender, InputEvent)>,
     awaiting: Option<Awaiting>,
     subagents: HashMap<String, Subagent>,
-    /// Set while a halt is out: when to stop waiting for the harness.
-    halting: Option<Instant>,
+    /// Subagents delegated to again before the model heard how the last time
+    /// went, with the turn that hears it.
+    unheard: Vec<(String, TurnId, Heard)>,
+    /// Set from a halt until the main trajectory is idle.
+    halted: Option<Halted>,
+    /// Set from a halt until the harness takes up an input sent after it.
+    /// The idle that clears `halted` may be of a run that ended by itself
+    /// as the halt was on its way, and the halt then stops the next one.
+    halt_unread: bool,
+    /// Every turn stopped before its end. Kept after the turns are gone: the
+    /// harness may still ask something for one, its subagents above all.
+    stopped: HashSet<TurnId>,
     /// Set while the harness still has to report a denied message's end.
     denying: Option<Instant>,
     /// The latest pre-turn denial's reason, which the harness repeats as
@@ -166,7 +282,8 @@ pub(super) struct Segments {
     handled_waits: HashSet<(StepKey, &'static str)>,
     ids: Arc<AtomicU64>,
     background_timeout: Option<Duration>,
-    /// How long a trigger's message may go without an echo.
+    /// How long a trigger's message may go without an echo: as long as a
+    /// chat's, which its turn's timeout and then [`GIVE_UP_TIMEOUT`] bound.
     trigger_patience: Duration,
     effects: Vec<Effect>,
 }
@@ -190,23 +307,25 @@ impl Segments {
             queue: VecDeque::new(),
             awaiting: None,
             subagents: HashMap::new(),
-            halting: None,
+            unheard: Vec::new(),
+            halted: None,
+            halt_unread: false,
+            stopped: HashSet::new(),
             denying: None,
             denial: None,
             handled_waits: HashSet::new(),
             ids,
             background_timeout,
             trigger_patience: background_timeout
-                .unwrap_or(crate::antigravity::DEFAULT_TURN_TIMEOUT),
+                .unwrap_or(crate::antigravity::DEFAULT_TURN_TIMEOUT)
+                .saturating_add(GIVE_UP_TIMEOUT),
             effects: Vec::new(),
         }
     }
 
-    /// Takes what the driver has to do, in order. Inputs that can go out
-    /// now are sent, one at a time.
-    pub(super) fn take_effects(&mut self, now: Instant) -> Vec<Effect> {
+    /// Takes what the driver has to do, in order.
+    pub(super) fn take_effects(&mut self) -> Vec<Effect> {
         self.flush_events();
-        self.pump(now);
         std::mem::take(&mut self.effects)
     }
 
@@ -234,126 +353,48 @@ impl Segments {
             .retain(|(sender, _)| *sender != Sender::Trigger(number));
     }
 
-    /// Forgets an input that did not reach the harness.
-    pub(super) fn not_sent(&mut self, sender: Sender) {
-        if self.awaiting.as_ref().is_some_and(|a| a.sender == sender) {
-            self.awaiting = None;
-            if let Sender::Turn(id) = sender {
-                self.turns.remove(&id);
-            }
+    /// The next input to write, when the harness is ready for one. From
+    /// here on it is on its way, and no other follows until its echo.
+    ///
+    /// One at a time, each only once the last was echoed and the run is at
+    /// rest: harness 0.1.24 can end the session on an input that arrives as
+    /// another starts a run, or just after a halt.
+    pub(super) fn next_input(&mut self, now: Instant) -> Option<Input> {
+        if self.run == Run::Running
+            || self.awaiting.is_some()
+            || self.halted.is_some()
+            || self.denying.is_some()
+        {
+            return None;
         }
+        let (sender, event) = self.queue.pop_front()?;
+        let handed = Arc::new(AtomicBool::new(false));
+        self.awaiting = Some(Awaiting {
+            sender,
+            handed: Arc::clone(&handed),
+            written: false,
+            give_up: match sender {
+                Sender::Turn(_) => None,
+                Sender::Trigger(_) => now.checked_add(self.trigger_patience),
+            },
+            at_hook: false,
+            halted: false,
+        });
+        Some(Input {
+            sender,
+            event,
+            handed,
+        })
     }
 
-    /// Cancels a turn: it resolves with what it has. Nothing happens to one
-    /// that is over.
-    pub(super) fn cancel(&mut self, id: TurnId, now: Instant) {
-        self.stop(id, None, now);
-    }
-
-    /// Ends a turn at once with `error` and stops its work. Nothing
-    /// happens to one that is over.
-    pub(super) fn fail(&mut self, id: TurnId, error: AntigravityError, now: Instant) {
-        self.stop(id, Some(error), now);
-    }
-
-    fn stop(&mut self, id: TurnId, error: Option<AntigravityError>, now: Instant) {
-        let sender = Sender::Turn(id);
-        let queued = self.queue.iter().any(|(who, _)| *who == sender);
-        let sent = self.awaiting.as_ref().is_some_and(|a| a.sender == sender);
-        let Some(turn) = self.turns.get_mut(&id) else {
-            return;
-        };
-        if turn.dead.is_some() {
-            // Timed out while the harness was stopping it for a cancel.
-            if turn.dead == Some(Dead::Cancelled)
-                && let Some(error) = error
-            {
-                turn.dead = Some(Dead::Ended);
-                self.effects.push(Effect::End(id, Err(error)));
-            }
-            return;
+    /// The whole of this input is in the socket.
+    pub(super) fn written(&mut self, sender: Sender, now: Instant) {
+        if let Some(awaiting) = &mut self.awaiting
+            && awaiting.sender == sender
+        {
+            awaiting.written = true;
+            self.expect_echo(now);
         }
-        if queued {
-            self.queue.retain(|(who, _)| *who != sender);
-            turn.dead = Some(Dead::Cancelled);
-            self.end_with(id, error);
-            self.turns.remove(&id);
-            return;
-        }
-        if sent {
-            // The harness has the message but has not started on it, so
-            // there is no output to wait for. Its echo, if it still comes,
-            // is halted then (`open`).
-            turn.dead = Some(Dead::Cancelled);
-            self.end_with(id, error);
-            self.effects.push(Effect::AbortWork(id));
-            if let Some(awaiting) = &mut self.awaiting {
-                awaiting.give_up = Some(now + SETTLE_TIMEOUT);
-                if let Some(request) = awaiting.pre_turn.take() {
-                    self.effects.push(Effect::Answer {
-                        turn: Some(id),
-                        request: Request::Hook(request),
-                        refused: Some(REFUSED),
-                    });
-                    self.message_denied(REFUSED, now);
-                }
-            }
-            return;
-        }
-        // The events that led up to a failure go out before it.
-        self.flush_events();
-        if let Some(turn) = self.turns.get_mut(&id) {
-            turn.dead = Some(Dead::Cancelled);
-        }
-        if error.is_some() {
-            self.end_with(id, error);
-        }
-        self.effects.push(Effect::AbortWork(id));
-        self.halt(id, now);
-    }
-
-    /// Ends a dead turn for its reader, who hears nothing more of it.
-    fn end_with(&mut self, id: TurnId, error: Option<AntigravityError>) {
-        let Some(turn) = self.turns.get_mut(&id) else {
-            return;
-        };
-        if turn.dead.replace(Dead::Ended) == Some(Dead::Ended) {
-            return;
-        }
-        let outcome = match error {
-            Some(error) => Err(error),
-            None => {
-                let mut response = turn.state.take_response();
-                response.cancelled = true;
-                response.shared_with = std::mem::take(&mut turn.shared_with);
-                Ok(response)
-            }
-        };
-        self.effects.push(Effect::End(id, outcome));
-    }
-
-    /// Halts the harness for `id`, unless a halt is out or its run is over.
-    /// The halt stops every turn that is still at work.
-    fn halt(&mut self, id: TurnId, now: Instant) {
-        if self.run == Run::Idle {
-            self.settle(None);
-            return;
-        }
-        if self.halting.is_some() {
-            return;
-        }
-        let working: Vec<TurnId> = self
-            .open_turns()
-            .filter(|(id, turn)| turn.answer_at.is_none() || self.has_live_subagents(**id))
-            .map(|(id, _)| *id)
-            .collect();
-        for id in working {
-            if let Some(turn) = self.turns.get_mut(&id) {
-                turn.cut_short = true;
-            }
-        }
-        self.halting = Some(now + SETTLE_TIMEOUT);
-        self.effects.push(Effect::Halt(id));
     }
 
     // ---------------------------------------------------------------------
@@ -370,8 +411,7 @@ impl Segments {
                 let held = self
                     .awaiting
                     .as_mut()
-                    .and_then(|awaiting| awaiting.pre_turn.take())
-                    .is_some();
+                    .is_some_and(|awaiting| std::mem::take(&mut awaiting.at_hook));
                 let (true, Some(reason), Some(id)) = (held, denied, turn) else {
                     return;
                 };
@@ -380,6 +420,11 @@ impl Segments {
                     let error = AntigravityError::turn(TurnFailure::Denied, reason.clone());
                     self.end_with(id, Some(error));
                     self.message_denied(&reason, now);
+                }
+            }
+            Note::GoesOn => {
+                if let Some(turn) = turn.and_then(|id| self.turns.get_mut(&id)) {
+                    turn.reply = Reply::Working;
                 }
             }
             Note::Dispatched {
@@ -422,23 +467,6 @@ impl Segments {
         }
     }
 
-    /// The message being sent was refused before the model saw it, so no
-    /// echo follows. On a harness at rest its run then ends with the
-    /// reason; one that is running says nothing (harness 0.1.24).
-    fn message_denied(&mut self, reason: &str, now: Instant) {
-        if let Some(Awaiting {
-            sender: Sender::Turn(id),
-            ..
-        }) = self.awaiting.take()
-        {
-            self.turns.remove(&id);
-        }
-        self.denial = Some(reason.to_string());
-        if self.run != Run::Running {
-            self.denying = Some(now + SETTLE_TIMEOUT);
-        }
-    }
-
     // ---------------------------------------------------------------------
     // Time
     // ---------------------------------------------------------------------
@@ -454,40 +482,13 @@ impl Segments {
             .collect()
     }
 
-    /// Goes on without what the harness should have reported by now.
-    pub(super) fn tick(&mut self, now: Instant) {
-        if self.halting.is_some_and(|until| until <= now) {
-            tracing::warn!(
-                "The harness did not come to rest within {SETTLE_TIMEOUT:?} of a halt; going on."
-            );
-            self.settle(None);
-        }
-        if self.denying.is_some_and(|until| until <= now) {
-            self.denying = None;
-        }
-        if let Some(awaiting) = &mut self.awaiting
-            && awaiting.give_up.is_some_and(|until| until <= now)
-        {
-            if self.run == Run::Running {
-                // It joins the run at the next model call.
-                awaiting.give_up = Some(now + SETTLE_TIMEOUT);
-            } else {
-                tracing::warn!("The harness never took up a message it was sent; going on.");
-                if let Sender::Turn(id) = awaiting.sender {
-                    self.turns.remove(&id);
-                }
-                self.awaiting = None;
-            }
-        }
-    }
-
     /// When [`expired`](Self::expired) or [`tick`](Self::tick) is next due.
     pub(super) fn next_deadline(&self) -> Option<Instant> {
         self.turns
             .values()
             .filter(|turn| turn.dead != Some(Dead::Ended))
             .filter_map(|turn| turn.deadline)
-            .chain(self.halting)
+            .chain(self.halted.as_ref().map(|halted| halted.due))
             .chain(self.denying)
             .chain(self.awaiting.as_ref().and_then(|a| a.give_up))
             .min()
@@ -523,6 +524,11 @@ impl Segments {
             .and_then(|turn| turn.deadline)
     }
 
+    /// The main trajectory's id, once known.
+    pub(super) fn main_trajectory(&self) -> Option<&str> {
+        self.main.as_deref()
+    }
+
     /// The turn's state, for a diagnosis.
     pub(super) fn state(&self, id: TurnId) -> Option<&TurnState> {
         self.turns.get(&id).map(|turn| &turn.state)
@@ -531,7 +537,9 @@ impl Segments {
     /// The turn a failure of the connection is about: the one at work, or
     /// else the one whose message is on its way.
     pub(super) fn current(&self) -> Option<TurnId> {
-        self.current.or_else(|| self.awaited())
+        self.current
+            .filter(|id| self.turns.contains_key(id))
+            .or_else(|| self.awaited())
     }
 
     fn awaited(&self) -> Option<TurnId> {
@@ -557,7 +565,8 @@ impl Segments {
         self.current = None;
         self.cuts.clear();
         self.subagents.clear();
-        self.halting = None;
+        self.unheard.clear();
+        self.halted = None;
         self.denying = None;
         self.run = Run::Idle;
         waiting
@@ -575,18 +584,28 @@ impl Segments {
             None if self.main.is_none() => self.main = Some(id.to_string()),
             Some(parent) if !self.subagents.contains_key(id) => {
                 let owner = self.owner(Some(parent), None);
-                self.subagents
-                    .insert(id.to_string(), Subagent { owner, state: None });
+                self.subagents.insert(id.to_string(), Subagent::new(owner));
             }
             None | Some(_) => {}
         }
     }
 
-    /// The turn a trajectory works for now.
+    /// The turn a trajectory works for now. What a halted run still does is
+    /// the stopped turn's, a trajectory nobody announced included.
     fn owner(&self, id: Option<&str>, parent: Option<&str>) -> Option<TurnId> {
-        id.and_then(|id| self.subagents.get(id))
+        let (id, parent) = (non_blank(id), non_blank(parent));
+        if let Some(subagent) = id
+            .and_then(|id| self.subagents.get(id))
             .or_else(|| parent.and_then(|parent| self.subagents.get(parent)))
-            .map_or(self.current, |subagent| subagent.owner)
+        {
+            return subagent.owner;
+        }
+        let unannounced =
+            self.main.is_some() && id.is_some_and(|id| self.main.as_deref() != Some(id));
+        match &self.halted {
+            Some(halted) if unannounced || self.current.is_none() => Some(halted.turn),
+            _ => self.current,
+        }
     }
 
     /// The turn a main-trajectory step belongs to, which for a late update
@@ -597,6 +616,7 @@ impl Segments {
             .rev()
             .find(|(start, _)| *start <= index)
             .map(|(_, id)| *id)
+            .or_else(|| self.halted.as_ref().map(|halted| halted.turn))
     }
 
     /// Says whose trajectory `id` is, as far as is known.
@@ -617,10 +637,19 @@ impl Segments {
         }
     }
 
-    fn has_live_subagents(&self, id: TurnId) -> bool {
-        self.subagents
-            .values()
-            .any(|subagent| subagent.owner == Some(id) && subagent.is_live())
+    /// Whether a subagent works for the turn, or has and the model is still
+    /// to hear of it: the turn's answer comes after that.
+    fn is_delegating(&self, id: TurnId) -> bool {
+        self.unheard.iter().any(|(_, owner, _)| *owner == id)
+            || self
+                .subagents
+                .values()
+                .any(|subagent| subagent.owner == Some(id) && subagent.is_live())
+    }
+
+    /// Whether the turn still has an answer to come.
+    fn is_unfinished(&self, id: TurnId) -> bool {
+        self.is_delegating(id) || self.turns.get(&id).is_some_and(|turn| !turn.is_answered())
     }
 
     /// The turns whose input the model has seen.
@@ -642,36 +671,12 @@ impl Segments {
             }
         }
     }
-
-    /// Sends the next input, when the harness is ready for one.
-    ///
-    /// One at a time, each only once the last was echoed and the run is at
-    /// rest: harness 0.1.24 can end the session on an input that arrives as
-    /// another starts a run, or just after a halt.
-    fn pump(&mut self, now: Instant) {
-        if self.run == Run::Running
-            || self.awaiting.is_some()
-            || self.halting.is_some()
-            || self.denying.is_some()
-        {
-            return;
-        }
-        let Some((sender, input)) = self.queue.pop_front() else {
-            return;
-        };
-        let give_up = match sender {
-            Sender::Turn(_) => None,
-            Sender::Trigger(_) => now.checked_add(self.trigger_patience),
-        };
-        self.awaiting = Some(Awaiting {
-            sender,
-            give_up,
-            pre_turn: None,
-        });
-        self.effects.push(Effect::Send(sender, input));
-    }
 }
 
 #[cfg(test)]
 #[path = "segments_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "segments/model_tests.rs"]
+mod model_tests;

@@ -73,7 +73,7 @@
 
 use futures_util::StreamExt;
 use genai_rs::antigravity::{
-    AgentEvent, AntigravityAgent, Capabilities, PreToolDecision, ToolAction, policy,
+    AgentEvent, AntigravityAgent, Capabilities, PreToolDecision, ToolAction, ToolInvocation, policy,
 };
 use genai_rs_macros::tool;
 use std::sync::{Arc, Mutex};
@@ -92,6 +92,38 @@ fn record_finding(file: String, note: String) -> String {
     // identifier or a backslash is likely rather than contrived, and
     // hand-built JSON breaks on both.
     serde_json::json!({ "recorded": true, "file": file, "note": note }).to_string()
+}
+
+/// The builtins this agent has that read the workspace. Each works on a
+/// path, so a call without a readable one is refused.
+const FILE_TOOLS: [&str; 4] = [
+    "list_directory",
+    "view_file",
+    "search_directory",
+    "find_file",
+];
+
+/// Why a call must not run, if it touches a secret or may do so unseen.
+///
+/// The hook is consulted for harness builtins too, so this covers reading a
+/// secret as well as recording one: the custom tool's arguments, the
+/// finders', and the path a file tool works on.
+fn refusal(call: &ToolInvocation) -> Option<String> {
+    let path = call.path().map(|path| path.to_string_lossy());
+    // No readable path (it is missing, or named twice) says nothing about
+    // which file would be opened, so it must not pass as harmless.
+    if path.is_none() && FILE_TOOLS.contains(&call.name.as_str()) {
+        return Some(format!("{} needs one readable path", call.name));
+    }
+    let looks_secret = ["note", "file", "Pattern", "Query"]
+        .iter()
+        .filter_map(|key| call.args[*key].as_str())
+        .chain(path.as_deref())
+        .any(|s| {
+            let s = s.to_lowercase();
+            s.contains("secret") || s.contains("api_key") || s.contains("password")
+        });
+    looks_secret.then(|| format!("refusing to touch a secret value via {}", call.name))
 }
 
 /// One observed event, for the end-of-run audit trail.
@@ -166,20 +198,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // Dynamic gate: policies match on *names*, so they cannot express
         // "this particular call is bad". Content-based refusal lives here.
         .on_pre_tool(move |call| {
-            // The hook is consulted for harness builtins too, so it covers
-            // reading a secret as well as recording one: the custom tool's
-            // arguments, the finders', and the path a file tool works on.
-            let path = call.path().map(|path| path.to_string_lossy());
-            let looks_secret = ["note", "file", "Pattern", "Query"]
-                .iter()
-                .filter_map(|key| call.args[*key].as_str())
-                .chain(path.as_deref())
-                .any(|s| {
-                    let s = s.to_lowercase();
-                    s.contains("secret") || s.contains("api_key") || s.contains("password")
-                });
-            if looks_secret {
-                let reason = format!("refusing to touch a secret value via {}", call.name);
+            if let Some(reason) = refusal(call) {
                 println!("[DENIED] {}: {reason}", call.name);
                 hook_audit.lock().unwrap().push(Audit::Denied {
                     name: call.name.clone(),

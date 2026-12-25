@@ -115,14 +115,14 @@ async fn test_a_policy_that_panics_denies() {
 async fn test_an_observer_that_panics_changes_nothing() {
     let mut client = bare_client();
     client.post_tool = Some(Arc::new(|_| panic!("observer panic 7207")));
-    client.lifecycle.post_turn = Some(Arc::new(|_| panic!("observer panic 7208")));
+    client.lifecycle.compaction = Some(Arc::new(|_| panic!("observer panic 7208")));
     client.lifecycle.stop = Some(Arc::new(|_| panic!("observer panic 7209")));
     for (args, result) in [
         (
             json!({"postToolArgs": {"toolName": "view_file"}}),
             "emptyResult",
         ),
-        (json!({"postTurnArgs": {}}), "emptyResult"),
+        (json!({"onCompactionArgs": {}}), "emptyResult"),
         (json!({"stopArgs": {}}), "stopResult"),
     ] {
         let (reply, _) = answer(&client, hook_request(args)).await;

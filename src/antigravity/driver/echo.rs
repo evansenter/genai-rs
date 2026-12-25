@@ -28,7 +28,9 @@ pub(super) fn echo_of(step: &StepUpdate) -> Option<Echo> {
                 text: text.to_string(),
             })
         }
-        _ => None,
+        Some(StepSource::Unspecified | StepSource::Model | StepSource::Unknown { .. }) | None => {
+            None
+        }
     }
 }
 

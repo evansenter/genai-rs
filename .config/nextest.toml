@@ -11,13 +11,14 @@
 slow-timeout = { period = "120s", terminate-after = 5 }
 fail-fast = false
 
-# The Antigravity tests start the harness and the processes it runs, and stop
-# them on drop by signalling their process groups without waiting. Under
-# load, a test process occasionally ended before that teardown let go of its
-# output, and nextest marked the test LEAK after its default 100 ms (seen
-# twice in wave A, 2026-11-04; not reproduced in 15 stress runs of every
-# offline test on 2026-11-05). A LEAK still passes; the longer window keeps
-# slow teardown from reading as one.
+# On macOS, nextest marks some of these tests LEAK in parallel runs (6 of 20
+# runs of the scripted suite, and none run serially, 2026-12-25), though they
+# leave no process behind. LEAK means that a test's output pipe is still open
+# after it exits. What holds it is another test process that nextest started
+# at the same moment, and the harness that one runs: lsof showed the pipe
+# open in both, inherited as they were launched. So a test that starts no
+# harness is marked too. A LEAK still passes; the longer window lets such a
+# neighbor finish first.
 [[profile.default.overrides]]
 filter = 'binary(antigravity_harness) | binary(antigravity_scripted) | (kind(lib) & test(/^antigravity::/))'
 leak-timeout = "1s"

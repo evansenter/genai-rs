@@ -341,7 +341,7 @@ pub struct InitializeConversationResponse {
     pub trajectory_usage: Vec<TrajectoryUsageEntry>,
     /// Whether the OS command sandbox can be enforced (new in harness
     /// 0.1.18). Only meaningful when `run_command` sandboxing was
-    /// requested, which this crate does not do yet.
+    /// requested.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sandbox_status: Option<SandboxStatus>,
     /// Unrecognized fields, preserved for roundtrip (Evergreen).

@@ -1,8 +1,9 @@
 //! WebSocket transport to the harness: connect (with retry), proto-JSON
 //! send/receive, and wire inspection.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use futures_util::stream::{SplitSink, SplitStream};
@@ -17,6 +18,7 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 use super::AntigravityError;
 use super::protocol::OutputEvent;
+use super::tools::panic_message;
 use crate::wire::{WireEvent, WireInspector};
 
 type WsStream = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -86,13 +88,18 @@ impl WireContext {
     /// Fans an event out to the inspectors. The closure is only invoked
     /// when at least one inspector is installed, so event construction is
     /// free in the default configuration.
+    ///
+    /// An inspector is the caller's code, run on the task that reads the
+    /// connection: one that panics is logged, and ends nothing.
     pub(crate) fn emit(&self, make: impl FnOnce() -> WireEvent) {
         if self.inspectors.is_empty() {
             return;
         }
         let event = make();
         for inspector in self.inspectors.iter() {
-            inspector.on_event(&event);
+            if let Err(panic) = catch_unwind(AssertUnwindSafe(|| inspector.on_event(&event))) {
+                tracing::warn!("A wire inspector panicked: {}", panic_message(&*panic));
+            }
         }
     }
 }
@@ -204,7 +211,11 @@ impl Session {
             Ok(value) => value,
             Err(e) => return Ok(Err(e)),
         };
-        tokio::time::timeout_at(deadline, write_json(&self.sink, &self.wire, value)).await
+        tokio::time::timeout_at(
+            deadline,
+            write_json(&self.sink, &self.wire, value, &AtomicBool::new(false)),
+        )
+        .await
     }
 
     /// Reads the next [`OutputEvent`]. Returns `Ok(None)` when the harness
@@ -290,14 +301,27 @@ fn encode(message: &impl serde::Serialize) -> Result<serde_json::Value, Antigrav
 }
 
 /// Writes `value` as one text frame, the wait for the sink included. It
-/// has no bound of its own: every caller puts one around it. A write that
-/// its bound abandons leaves the rest of its frame queued in the sink,
-/// ahead of the next message.
+/// has no bound of its own: every caller puts one around it.
+///
+/// `handed` is set as the frame goes into the sink. A write abandoned before
+/// that has sent nothing. One abandoned after it leaves the rest of its
+/// frame in the sink, ahead of whatever is written next, so the harness may
+/// still get the message.
 async fn write_json(
     sink: &tokio::sync::Mutex<SplitSink<WsStream, Message>>,
     wire: &WireContext,
     value: serde_json::Value,
+    handed: &AtomicBool,
 ) -> Result<(), AntigravityError> {
+    let failed = |e| AntigravityError::WebSocket {
+        message: "send failed".to_string(),
+        source: Box::new(e),
+    };
+    let text = value.to_string();
+    let mut sink = sink.lock().await;
+    std::future::poll_fn(|cx| sink.poll_ready_unpin(cx))
+        .await
+        .map_err(failed)?;
     // The inspection copy is redacted by the wire's own walk (the harness
     // receives the original): the Gemini `apiKey` in a model endpoint, and
     // the values of an MCP server's `env` and `headers` and an endpoint's
@@ -306,15 +330,10 @@ async fn write_json(
         id: wire.id(),
         payload: crate::redact::json(&value),
     });
-    let text = value.to_string();
-    sink.lock()
-        .await
-        .send(Message::Text(text.into()))
-        .await
-        .map_err(|e| AntigravityError::WebSocket {
-            message: "send failed".to_string(),
-            source: Box::new(e),
-        })
+    handed.store(true, Ordering::Release);
+    sink.start_send_unpin(Message::Text(text.into()))
+        .map_err(failed)?;
+    sink.flush().await.map_err(failed)
 }
 
 /// The write half of a [`Session`].
@@ -345,8 +364,20 @@ impl SinkHandle {
         event: &impl serde::Serialize,
         deadline: tokio::time::Instant,
     ) -> Result<(), AntigravityError> {
+        self.hand_over(event, deadline, &AtomicBool::new(false))
+            .await
+    }
+
+    /// [`send_before`](Self::send_before), setting `handed` once the harness
+    /// may get the message, whatever becomes of this call.
+    pub(crate) async fn hand_over(
+        &self,
+        event: &impl serde::Serialize,
+        deadline: tokio::time::Instant,
+        handed: &AtomicBool,
+    ) -> Result<(), AntigravityError> {
         let started = tokio::time::Instant::now();
-        let write = write_json(&self.sink, &self.wire, encode(event)?);
+        let write = write_json(&self.sink, &self.wire, encode(event)?, handed);
         tokio::time::timeout_at(deadline, write)
             .await
             .unwrap_or_else(|_| {

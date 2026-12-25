@@ -259,8 +259,21 @@ async fn test_spawn_rejects_zero_interval_trigger() {
     assert!(message.contains("tick"));
 }
 
+#[tokio::test]
+async fn test_spawn_rejects_a_trigger_with_an_empty_message() {
+    let err = AntigravityAgent::builder()
+        .add_trigger(TriggerConfig::new("", Duration::from_secs(1)))
+        .spawn()
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, AntigravityError::Config(m) if m.contains("empty message")),
+        "got {err:?}"
+    );
+}
+
 #[test]
-fn test_spawn_warns_that_trigger_turns_skip_the_pre_turn_hook() {
+fn test_spawn_warns_of_what_a_hook_is_not_asked_about() {
     // spawn() warns before it looks for the harness, so a path that names
     // no file ends the call right after.
     let missing = std::env::temp_dir().join("agy-no-such-harness-3460");
@@ -302,11 +315,55 @@ fn test_spawn_warns_that_trigger_turns_skip_the_pre_turn_hook() {
     };
     assert!(warned_of_timers(timers(pre_turn())));
     assert!(!warned_of_timers(timers(AntigravityAgent::builder())));
+    // Nor does a pre-tool hook see the timers being set.
+    let warned_of_calls = |builder| {
+        spawn_messages(builder)
+            .iter()
+            .any(|m| m.contains("on_pre_tool") && m.contains("BuiltinTool::Schedule"))
+    };
+    let pre_tool = || AntigravityAgent::builder().on_pre_tool(|_| PreToolDecision::Allow);
+    assert!(warned_of_calls(timers(pre_tool())));
+    assert!(!warned_of_calls(pre_tool()));
     // Either alone is fine.
     assert!(!warned(spawn_messages(pre_turn())));
     assert!(!warned(spawn_messages(
         AntigravityAgent::builder().add_trigger(tick())
     )));
+}
+
+#[cfg(unix)]
+#[test]
+fn test_spawn_warns_that_commands_fail_without_the_sandbox_asked_for() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let warned = |available: bool| {
+        let mut builder = AntigravityAgent::builder()
+            .with_capabilities(
+                Capabilities::none()
+                    .enable(BuiltinTool::RunCommand)
+                    .with_run_command(
+                        crate::antigravity::RunCommandOptions::new().with_sandbox(true),
+                    ),
+            )
+            .add_policy(policy::allow_all());
+        let response = serde_json::json!({
+            "cascadeId": "c",
+            "sandboxStatus": {"available": available, "unavailableReason": "no-userns-3470"}
+        });
+        crate::test_subscriber::capture_messages(|| {
+            runtime.block_on(crate::antigravity::stand_in::StandIn::open_with(
+                &mut builder,
+                response,
+            ));
+        })
+        .into_iter()
+        .find(|message| message.contains("no-userns-3470"))
+    };
+    let message = warned(false).expect("a warning");
+    assert!(message.contains("commands will fail"), "{message}");
+    assert_eq!(warned(true), None);
 }
 
 #[test]
@@ -496,6 +553,32 @@ fn test_post_tool_hook_enables_post_tool_lifecycle_hook() {
     assert_eq!(
         config.enabled_hooks,
         vec![protocol::LifecycleHook::PostTool]
+    );
+}
+
+/// Harness 0.1.24 hangs for good when a halt finds it waiting for a subagent
+/// and it makes the post-turn call, so it must never be asked to.
+#[test]
+fn test_the_harness_is_not_asked_to_call_the_post_turn_hook() {
+    let builder = AntigravityAgent::builder()
+        .on_session_start(|| {})
+        .on_session_end(|| {})
+        .on_pre_turn(|_| crate::antigravity::TurnDecision::Allow)
+        .on_post_turn(|_| {})
+        .on_tool_error(|_| None)
+        .on_compaction(|_| {})
+        .on_stop(|_| crate::antigravity::StopDecision::Stop);
+    let config = builder.build_harness_config(&ToolDispatcher::new(&[], &[]));
+    assert_eq!(
+        config.enabled_hooks,
+        vec![
+            protocol::LifecycleHook::OnSessionStart,
+            protocol::LifecycleHook::OnSessionEnd,
+            protocol::LifecycleHook::PreTurn,
+            protocol::LifecycleHook::OnToolError,
+            protocol::LifecycleHook::OnCompaction,
+            protocol::LifecycleHook::Stop,
+        ]
     );
 }
 

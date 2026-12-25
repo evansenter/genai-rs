@@ -116,6 +116,32 @@ async fn test_scripted_a_custom_triggers_turn_is_a_background_turn() {
     agent.shutdown().await.expect("shutdown");
 }
 
+/// Harness 0.1.24 ends the session on an empty message, so it is not sent.
+#[tokio::test]
+#[ignore = "Requires localharness binary"]
+async fn test_scripted_a_triggers_empty_message_is_refused_and_the_session_goes_on() {
+    let fake = FakeGemini::start(vec![ModelTurn::text("trigger-reply-3421")]).await;
+    let refused: Arc<Mutex<Option<AntigravityError>>> = Arc::default();
+    let told = Arc::clone(&refused);
+    let agent = scripted_agent(&fake)
+        .add_custom_trigger(move |ctx| async move {
+            *told.lock().unwrap() = ctx.send("").await.err();
+            ctx.send("custom-trigger-3420").await
+        })
+        .spawn()
+        .await
+        .expect("spawn");
+    let mut turns = agent.background_turns();
+    let response = next_turn(&mut turns).await.response().await;
+    assert_eq!(response.expect("trigger turn").text(), "trigger-reply-3421");
+    let refused = refused.lock().unwrap().take();
+    assert!(
+        matches!(&refused, Some(AntigravityError::Config(m)) if m.contains("must not be empty")),
+        "{refused:?}"
+    );
+    agent.shutdown().await.expect("shutdown");
+}
+
 /// Harness 0.1.23 never asks the pre-turn hook about a trigger turn: a
 /// gate there does not see it, though the turn's other hooks run. `spawn()`
 /// warns about the pair for that reason. This fails the day the harness

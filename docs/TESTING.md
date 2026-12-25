@@ -8,7 +8,7 @@ follow.
 | Kind | Where | Needs a key | Run with |
 |------|-------|-------------|----------|
 | Unit | `#[cfg(test)]` modules and `src/*_tests.rs` | No | `make test` |
-| Property (proptest) | `src/proptest_tests.rs` and `src/proptest_<feature>.rs` | No | `make test` (or `cargo test proptest`) |
+| Property (proptest) | `src/proptest_tests.rs` and `src/proptest_<feature>.rs`; for the Antigravity turns, `src/antigravity/driver/segments/model_tests.rs`, random sessions against a simulated harness (`PROPTEST_CASES=300000` for a long run) | No | `make test` (or `cargo test proptest`) |
 | Offline HTTP | `tests/http_mock_tests.rs`, `tests/http_mock_resources.rs` (and `tests/http_mock_resources/`), `tests/reliability_tests.rs` | No | `make test` |
 | Offline values | Builders and the macro: `tests/interaction_builder_tests.rs`, `tests/function_declaration_builder_tests.rs`, `tests/macro_tests.rs`. Serde against the documented wire: `tests/wire_format_verification_tests.rs`, `tests/unknown_variant_tests.rs`, `tests/round_trip_fidelity_tests.rs`, `tests/envelope_extra.rs`, and `tests/strict_unknown_tests.rs` (both modes) | No | `make test` (and `make test-strict`) |
 | Captured responses | `tests/captured_fixtures.rs` over `tests/fixtures/captured/` (see [Captured fixtures](#captured-fixtures)) | No | `make test` |
@@ -198,7 +198,9 @@ The Python SDK options the bridge models are proved in
 hooks, lifecycle (the harness dying mid-turn), MCP, policies, triggers,
 cancellation). `background.rs` and `schedule.rs` cover the turns the agent
 starts itself: which turn each reply belongs to, and that a session nobody
-reads stays up. `parity.rs` holds the guard on the parity table in
+reads stays up. `gated_tools.rs` calls every tool the harness declares and
+holds the ones it asks about to the names `spawn()` takes in a policy.
+`parity.rs` holds the guard on the parity table in
 `docs/ANTIGRAVITY_BRIDGE_DESIGN.md`: `.github/scripts/dump_sdk_options.py`
 reads the installed wheel's sources with `ast` (never importing them), and
 the test fails when the wheel exposes an option the table lacks or the

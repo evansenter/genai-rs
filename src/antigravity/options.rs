@@ -306,7 +306,7 @@ impl RunCommandOptions {
     /// Runs commands inside the OS sandbox. Where the harness reports none
     /// available ([`AntigravityAgent::sandbox_status`](super::AntigravityAgent::sandbox_status)
     /// `available: Some(false)`, as on GitHub's Ubuntu 24.04 runners), a
-    /// command fails instead of running unsandboxed (harness 0.1.23).
+    /// command fails instead of running unsandboxed.
     ///
     /// Set it on the agent: it then holds for the commands of its subagents
     /// too. Set in a subagent's own capabilities it does nothing (0.1.24).

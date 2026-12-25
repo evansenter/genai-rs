@@ -1,7 +1,8 @@
 //! The agent's handle: starting turns, subscribing to the agent's own, and
 //! shutting down. The task that does the work is in `driver/`.
 
-use super::agent_turn::{AgentTurn, BackgroundTurns, agent_gone};
+use super::agent_turn::{AgentTurn, BackgroundTurns};
+use super::driver::ending::Life;
 use super::driver::{Command, Connection, Driver, Shared};
 use super::process::HarnessProcess;
 use super::prompt::{Prompt, user_input};
@@ -9,7 +10,7 @@ use super::protocol::{self, StepUpdate};
 use super::usage::UsageLedger;
 use super::{AgentBuilder, AntigravityError, ChatResponse, TurnOrigin, triggers};
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
@@ -31,7 +32,9 @@ pub(super) use opening::Opening;
 /// A task of the agent's own reads the harness and runs the tools, hooks and
 /// policies, whether or not anything waits on a turn. So the methods take
 /// `&self`, and one agent can be shared between tasks in an [`Arc`].
-/// Messages are answered one at a time, in the order they were sent.
+/// Messages are sent to the agent one at a time, in order, and answered in
+/// that order but for one case: while a turn waits on its subagents the next
+/// message goes through, and may be answered first.
 ///
 /// Call [`shutdown`](Self::shutdown) for a graceful exit (the harness then
 /// persists trajectories); dropping the agent kills the harness process
@@ -46,7 +49,7 @@ pub struct AntigravityAgent {
     /// The next turn's id, shared with the driver, which names the turns
     /// the agent starts itself.
     ids: Arc<AtomicU64>,
-    alive: Arc<AtomicBool>,
+    life: Arc<Life>,
     turn_timeout: Option<Duration>,
     conversation_id: Option<String>,
     initial_history: Vec<StepUpdate>,
@@ -92,7 +95,7 @@ impl AntigravityAgent {
         let harness_version = opening.harness.version().map(str::to_owned);
         let (commands, receiver) = unbounded_channel();
         let ids = Arc::new(AtomicU64::new(1));
-        let alive = Arc::new(AtomicBool::new(true));
+        let life = Arc::new(Life::default());
         let (idle, watch_idle) = watch::channel(true);
         let driver = Driver::new(
             Connection {
@@ -107,12 +110,12 @@ impl AntigravityAgent {
             Shared {
                 commands: commands.clone(),
                 ids: Arc::clone(&ids),
-                alive: Arc::clone(&alive),
+                life: Arc::clone(&life),
                 idle,
                 usage: opening.usage.clone(),
             },
         );
-        let context = triggers::TriggerContext::new(watch_idle, trigger_delivery(&commands));
+        let context = triggers::TriggerContext::new(watch_idle, trigger_delivery(&commands, &life));
         let mut trigger_tasks = triggers::TriggerTasks::default();
         for trigger in interval_triggers {
             trigger_tasks.push(triggers::spawn_trigger_task(trigger, context.clone()));
@@ -126,7 +129,7 @@ impl AntigravityAgent {
             harness_version,
             commands,
             ids,
-            alive,
+            life,
             turn_timeout,
             conversation_id: opening.conversation_id,
             initial_history: opening.initial_history,
@@ -154,8 +157,9 @@ impl AntigravityAgent {
     /// Whether the harness can run `run_command` inside the OS sandbox, as
     /// it reported at start-up. With
     /// [`RunCommandOptions::with_sandbox`](super::RunCommandOptions::with_sandbox)
-    /// on and `available` false, commands run unsandboxed (`spawn()` also
-    /// logs a `warn!`). `None` when the harness reported nothing.
+    /// on and `available` false, commands fail rather than run unsandboxed
+    /// (`spawn()` also logs a `warn!`). `None` when the harness reported
+    /// nothing.
     #[must_use]
     pub fn sandbox_status(&self) -> Option<&protocol::SandboxStatus> {
         self.sandbox_status.as_ref()
@@ -210,18 +214,24 @@ impl AntigravityAgent {
     /// Whether the session can still run a turn. False once it is over: the
     /// agent was shut down, a turn's failure ended the session
     /// ([`TurnFailure::ends_session`](super::TurnFailure::ends_session)), or
-    /// the harness went away. Every later turn then fails with
+    /// the harness went away or stopped reading. Every later turn then fails with
     /// [`AntigravityError::ConnectionClosed`]; spawn a new agent.
     #[must_use]
     pub fn is_alive(&self) -> bool {
-        self.alive.load(Ordering::Acquire)
+        self.life.is_alive()
     }
 
     /// Sends a message and waits for the agent's answer.
     ///
     /// The message is a string, or a [`Prompt`] of text, [`Media`] and
     /// [`SlashCommand`](super::SlashCommand)s. It waits its turn behind the
-    /// messages sent before it, and behind a turn the agent started itself.
+    /// messages sent before it, and behind a turn the agent started itself,
+    /// but not behind a turn that waits on its subagents: it may be answered
+    /// before that one, and cancelling it then ends that one too. Rarely,
+    /// harness 0.1.24 drops a message that arrives just as such a subagent
+    /// reports back. The turn then fails with
+    /// [`TurnFailure::Trajectory`](super::TurnFailure::Trajectory), and the
+    /// session is over.
     ///
     /// `chat` resolves once the agent has answered. Timers and background
     /// commands the agent has set may still be pending
@@ -247,7 +257,7 @@ impl AntigravityAgent {
     /// [turn timeout](AgentBuilder::with_turn_timeout), which starts with
     /// the call (a harness that stopped reading fails here too, its
     /// `operation` naming the message it did not take; with no turn timeout,
-    /// each send gives up after 30 seconds);
+    /// a send it has not taken after 30 seconds fails, and ends the session);
     /// [`AntigravityError::ConnectionClosed`] or
     /// [`AntigravityError::WebSocket`] when the connection to the harness
     /// fails, and `ConnectionClosed`, without sending the message, once the
@@ -278,14 +288,15 @@ impl AntigravityAgent {
         let deadline = self
             .turn_timeout
             .and_then(|timeout| tokio::time::Instant::now().checked_add(timeout));
-        // Failing means the driver is gone. The reader goes with the
-        // command then, and the turn says so when it is read.
-        let _ = self.commands.send(Command::Start {
+        let start = Command::Start {
             id,
             input,
             deadline,
             reader,
-        });
+        };
+        if self.commands.send(start).is_err() {
+            return turn.refused(self.life.gone());
+        }
         turn
     }
 
@@ -326,7 +337,9 @@ impl AntigravityAgent {
     /// its trajectory), closes stdin (EOF triggers the harness's clean
     /// exit), then escalates to SIGTERM and SIGKILL if it lingers.
     ///
-    /// Turns still pending fail with [`AntigravityError::ConnectionClosed`].
+    /// Turns still pending fail with [`AntigravityError::ConnectionClosed`],
+    /// but one that waits only for its
+    /// [post-turn hook](AgentBuilder::on_post_turn) returns its response.
     /// A second call waits for the first, if it is still at it, and returns
     /// `Ok`.
     ///
@@ -363,7 +376,7 @@ impl AntigravityAgent {
         if self.commands.send(Command::Shutdown(done)).is_ok() {
             let _ = stopped.await;
         }
-        self.alive.store(false, Ordering::Release);
+        self.life.end();
         match harness.take() {
             Some(harness) => harness.shutdown().await,
             None => Ok(()),
@@ -372,16 +385,16 @@ impl AntigravityAgent {
 }
 
 /// Sends a trigger's message through the driver.
-fn trigger_delivery(commands: &UnboundedSender<Command>) -> triggers::Deliver {
-    let commands = commands.clone();
+fn trigger_delivery(commands: &UnboundedSender<Command>, life: &Arc<Life>) -> triggers::Deliver {
+    let (commands, life) = (commands.clone(), Arc::clone(life));
     Arc::new(move |message| {
-        let commands = commands.clone();
+        let (commands, life) = (commands.clone(), Arc::clone(&life));
         Box::pin(async move {
             let (written, sent) = oneshot::channel();
             commands
                 .send(Command::Trigger { message, written })
-                .map_err(|_| agent_gone())?;
-            sent.await.unwrap_or_else(|_| Err(agent_gone()))
+                .map_err(|_| life.gone())?;
+            sent.await.unwrap_or_else(|_| Err(life.gone()))
         })
     })
 }

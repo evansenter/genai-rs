@@ -84,6 +84,8 @@ pub(super) enum Note {
     PreTurn {
         denied: Option<String>,
     },
+    /// The stop hook has the model go on past its reply.
+    GoesOn,
     /// A custom tool ran.
     Dispatched {
         name: String,

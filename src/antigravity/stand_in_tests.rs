@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
-use tokio_tungstenite::tungstenite::protocol::Message;
+use tokio_tungstenite::tungstenite::protocol::{Message, WebSocketConfig};
 
 use super::agent::Opening;
 use super::session::SinkHandle;
@@ -97,7 +97,12 @@ impl StandIn {
         let port = listener.local_addr().unwrap().port();
         let peer = tokio::spawn(async move {
             let (socket, _) = listener.accept().await.unwrap();
-            let mut ws = tokio_tungstenite::accept_async(socket).await.unwrap();
+            let unlimited = WebSocketConfig::default()
+                .max_frame_size(None)
+                .max_message_size(None);
+            let mut ws = tokio_tungstenite::accept_async_with_config(socket, Some(unlimited))
+                .await
+                .unwrap();
             ws.next().await.unwrap().unwrap();
             let answer = json!({"initializeConversationResponse": response});
             ws.send(Message::Text(answer.to_string().into()))
@@ -152,10 +157,27 @@ impl StandIn {
             .clone()
     }
 
+    /// The client's next message, which must refuse the tool call `id` as its
+    /// turn is over.
+    pub(super) async fn expect_refusal(&mut self, id: &str) {
+        let refused = self.expect("toolResponse").await;
+        assert_eq!(refused["id"], id, "{refused}");
+        assert!(refused.to_string().contains("cancelled"), "{refused}");
+    }
+
     /// Asserts that the client has nothing to say for a while.
     pub(super) async fn expect_silence(&mut self) {
         let quiet = tokio::time::timeout(Duration::from_millis(200), self.ws.next()).await;
         assert!(quiet.is_err(), "the client sent {quiet:?}");
+    }
+
+    /// Asserts that the client closes the connection without another message.
+    pub(super) async fn expect_closed(&mut self) {
+        let next = tokio::time::timeout(PROMPTLY, self.ws.next()).await;
+        assert!(
+            matches!(next, Ok(None | Some(Ok(Message::Close(_)) | Err(_)))),
+            "the client sent {next:?}"
+        );
     }
 
     pub(super) async fn send(&mut self, event: Value) {

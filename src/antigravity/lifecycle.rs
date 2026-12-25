@@ -1,11 +1,12 @@
 //! Answers to the lifecycle hooks beyond the tool hooks: session start and
-//! end, pre- and post-turn, tool errors, compaction and stop. Each runs the
-//! user's hook through [`run_hook`] and maps the result onto the hook's wire
-//! answer. One that panics fails the way its kind can bear: a gate denies,
-//! and the others change nothing.
+//! end, pre-turn, tool errors, compaction and stop. Each runs the user's hook
+//! through [`run_hook`] and maps the result onto the hook's wire answer. One
+//! that panics fails the way its kind can bear: a gate denies, and the others
+//! change nothing. The driver runs the post-turn hook itself
+//! (`driver/post_turn.rs`).
 
 use super::hooks::{
-    CompactionEvent, StopDecision, StopRequest, ToolFailure, TurnDecision, TurnEnd, TurnStart,
+    CompactionEvent, StopDecision, StopRequest, ToolFailure, TurnDecision, TurnStart,
 };
 use super::protocol::{self, HookDecision, HookVerdict, LifecycleHook};
 use super::turn_requests::{ClientCode, Note, Running, observe, run_hook};
@@ -50,15 +51,6 @@ impl ClientCode {
             response.empty_result = None;
             response.pre_turn_result = Some(pre_turn_verdict(decision));
             return Note::PreTurn { denied };
-        } else if let Some(args) = &request.post_turn_args {
-            if let Some(hook) = hooks.post_turn.clone() {
-                let end = TurnEnd {
-                    response_text: args.response_text.clone().unwrap_or_default(),
-                    trajectory_id: args.trajectory_id.clone(),
-                };
-                running.set("the post-turn hook");
-                observe("post-turn", move || hook(&end)).await;
-            }
         } else if let Some(args) = &request.on_tool_error_args {
             if let Some(hook) = hooks.tool_error.clone() {
                 let failure = tool_failure(args);
@@ -104,8 +96,12 @@ impl ClientCode {
                 }
                 None => StopDecision::Stop,
             };
+            let goes_on = matches!(decision, StopDecision::Continue { .. });
             response.empty_result = None;
             response.stop_result = Some(stop_result(decision));
+            if goes_on {
+                return Note::GoesOn;
+            }
         } else {
             let hook = match request.hook_type {
                 Some(LifecycleHook::OnSessionStart) => hooks.session_start.clone(),
@@ -120,7 +116,7 @@ impl ClientCode {
                 Some(LifecycleHook::OnSessionStart | LifecycleHook::OnSessionEnd)
             ) {
                 tracing::warn!(
-                    "Answering an unrecognized hook request ({:?}) with an empty result.",
+                    "Answering a hook request this client did not ask for ({:?}) with an empty result.",
                     request.hook_type
                 );
             }

@@ -3434,7 +3434,7 @@ amendment of that date (#578).
 ## D-065 — The Antigravity session's start and end move to `agent/session_lifecycle.rs` (2026-11-09)
 
 **Superseded by D-085 (2026-12-25)**: the start is in `agent/opening.rs` and the
-session-end hooks are in `driver/mod.rs`.
+session-end hooks are in `driver/ending.rs`.
 
 **Context.** `src/antigravity/agent.rs` held 798 of D-014's 800 lines,
 and bounding the harness WebSocket sends by the turn and halt deadlines
@@ -4503,17 +4503,65 @@ because one tool ran at a time.
   oldest message sent; a system step names its `sender`, and a trigger's or a
   task's opens a background turn. A subagent's (`system` when it goes idle,
   its own id when it calls `send_message`) belongs to the turn that
-  delegated. An unknown sender opens a background turn whose origin keeps it.
+  delegated. That turn is open until the model has heard from its last
+  subagent, not until the subagent is idle: another message can come between
+  the two. An unknown sender opens a background turn whose origin keeps it.
+- Only a subagent of the main trajectory owes its turn a report. One that has
+  ended with no report by the time the main trajectory rests will make none:
+  another subagent delegated to it, the model stopped it, or it had sent the
+  agent a message. That one rule replaces a case for each.
+- A turn whose run goes idle with no step of the model's for its input, no
+  halt, no error and no stop reason fails, and the session with it: the
+  harness drops an input that arrives just as a subagent wakes the run. The
+  alternative, holding inputs while the main trajectory waits on subagents,
+  would make every chat wait for the slowest subagent to avoid a window of
+  milliseconds.
+- A subagent's failed model call, whatever its status, is an event of its
+  turn. The harness tells the main trajectory's model, which decides what
+  comes of it.
 - One message is in flight at a time. A trigger's message followed at once by
   a user's ended the session in 51 of 60 probe runs.
 - A cancel, a drop and the turn timeout all end a turn one way: its tools are
-  aborted, its later requests refused, and the harness halted. Supersedes
+  aborted, the requests they were to answer and its later ones refused, and
+  the harness halted. The refusals go out ahead of the halt, and cover every
+  turn's requests: at a stop hook the harness acts on no halt until it has the
+  hook's answer. Supersedes
   D-041, whose reason for doing nothing on drop (a halt sent from a spawned
   task could land in the next turn) does not hold once one task sends
   everything.
-- After a halt the driver waits for the harness to go idle before it sends
-  the next message, for five seconds; then it goes on, since a harness that
-  never answers a halt would otherwise hold every later turn.
+- The post-turn hook is the driver's to run, and the harness's callback for it
+  is not subscribed to. Harness 0.1.24 hangs for good when it makes that call
+  after a halt that found it waiting for a subagent, and nothing sent
+  afterwards helps. It also calls once per run, so a turn that ends while
+  another's subagents work got none. The driver runs the hook for each turn
+  that ends with a response, one at a time, and holds the response and the next
+  message until it returns, as the harness did. The turn's deadline still
+  bounds it. A stop during it, or the session's end, returns the response
+  without it: the harness has finished, so there is nothing to halt.
+- After a halt nothing is sent until the harness is seen idle, since an input
+  into a run being halted ends the session. The stopped turns' callers wait
+  for that idle for five seconds. After 30 more the session ends, with a
+  reason: going on would risk the same end with none. Until the idle every
+  request is refused, and what a stopped turn or its subagents ask is refused
+  for the rest of the session.
+- The idle after a halt may be of a run that ended by itself, with the halt
+  still unread. So a turn that ends unanswered is a cancelled one until the
+  harness takes up an input sent after the halt.
+- A stopped turn's subagent may report in a later run, ahead of the input that
+  started it. Such a report halts nothing by itself: only the model going on
+  with it does, with no other input on its way.
+- A message counts as delivered from the moment any of it is in the socket.
+  Before that a stop withdraws it. After it, the message stays owed an echo
+  whatever became of its turn, and nothing else is sent until the echo comes
+  and is halted. Echoes carry no id, so going on without one would give the
+  next caller another message's reply: a harness that never echoes ends the
+  session instead, as does one that leaves a message half-read past its
+  bound. A trigger's message is bound the same way, by the turn timeout and 30
+  seconds more.
+- A halt is session-wide, so every turn it stops ends as the cancelled one
+  does, its tools aborted, a message sent but not echoed included. That
+  message is not sent again: the caller may have acted on the cancel, and
+  can send it again knowing what it asked for.
 - `start_turn` does not return a `Result`: every failure is the turn's, so
   there is one place to handle it. `CancelHandle::cancel` is synchronous and
   returns nothing, since the turn itself reports how it ended.
@@ -4527,8 +4575,16 @@ because one tool ran at a time.
 harness's halt is session-wide, so stopping a turn also stops the agent's
 timers and background commands, and the guide says so. A second
 `background_turns()` call takes over from the first, rather than failing.
-Replays of captured frames (`tests/fixtures/antigravity/`) hold the cutting,
-and `tests/antigravity_scripted/background.rs` the bugs above. Per D-011:
+A subagent that the model stops while it waits itself, on a command or on a
+subagent of its own, gets no state update from the harness, so its turn is
+held until the main trajectory is idle or the turn times out; the guide says
+so. Replays of captured frames (`tests/fixtures/antigravity/`) hold the
+cutting, and `background.rs`, `cancel.rs` and `delegation.rs` in
+`tests/antigravity_scripted/` the bugs above. The orders of
+events are too many to list, so a property test
+(`driver/segments/session_tests.rs`) runs the turns against a simulated harness
+(`model_tests.rs` beside it) through random sessions and checks what callers are promised. Change the
+simulated rules only with a harness observation that shows it. Per D-011:
 
 | Was in | Now in |
 |--------|--------|
@@ -4536,8 +4592,14 @@ and `tests/antigravity_scripted/background.rs` the bugs above. Per D-011:
 | `CancelHandle`, `src/antigravity/agent.rs` | `src/antigravity/agent_turn.rs` |
 | `AgentEventStream`, `src/antigravity/streaming.rs` | removed; `AgentTurn`, `src/antigravity/agent_turn.rs` |
 | `initialize`, `start_session`, `src/antigravity/agent/session_lifecycle.rs` | `src/antigravity/agent/opening.rs` |
-| `end_session`, `src/antigravity/agent/session_lifecycle.rs` | `src/antigravity/driver/mod.rs` |
+| `end_session`, `src/antigravity/agent/session_lifecycle.rs` | `src/antigravity/driver/ending.rs` |
 | `next_trigger_turn`, `trigger_delivery`, `src/antigravity/agent/trigger_turn.rs` | removed |
+
+Within the driver, for D-014's bar, the session's end is in
+`driver/ending.rs` and the post-turn hook in `driver/post_turn.rs` rather than
+`driver/mod.rs`. Stopping a turn is in `driver/segments/stop.rs`, and what the
+trajectories' states end in `driver/segments/states.rs`, rather than
+`driver/segments.rs` or `driver/segments/receive.rs`.
 
 ## D-086 — Antigravity settings that would do nothing fail at spawn, and usage is per turn (2026-12-25)
 
@@ -4571,9 +4633,21 @@ ran to read.
 - `ToolInvocation::path()` and `command_line()` return `None` when a call names
   the argument twice in different case. The harness takes the last, and a gate
   must not be shown the other.
-- `schedule` is offered, now that its turns are background turns (D-085). It
-  is write-capable, since it starts turns nobody asked for, which
-  `on_pre_turn` does not see.
+- `schedule` is offered, now that its turns are background turns (D-085), but
+  by name only. The harness asks this client neither about the call nor about
+  the turn a timer starts, so enabling the builtin is the only control:
+  `Capabilities::all()` leaves it out, and `spawn()` refuses it beside a
+  policy that would judge it until an unconditional
+  `allow(BuiltinTool::Schedule)` says that it may run. It asks for no policy
+  or hook of its own, which it could not obey. A pre-tool or pre-turn hook
+  beside it is a warning, since the hook still holds for the rest.
+- A policy that names a tool the harness never asks about (`manage_task`,
+  `send_message`, the skill tools) is refused too, `.unlisted()` or not, with
+  what to do instead. A scripted test holds the accepted names to those the
+  harness asks about.
+- Server-wide MCP rules cover `list_resources` and `read_resource` through
+  their `ServerName` argument, which the harness matches exactly. A call that
+  gives it twice is denied, since the harness takes the last.
 
 **Consequences.** Breaking (D-007); the changelog has each migration. A tool a
 newer harness adds needs `.unlisted()` in a policy until this crate lists it.

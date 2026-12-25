@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use crate::antigravity::driver::{is_hook, request_in};
+use crate::antigravity::driver::ending::{is_hook, request_in};
 use crate::antigravity::process::HarnessProcess;
 use crate::antigravity::protocol::{
     self, LifecycleHook, OutputPayload, StepUpdate, TrajectoryState,
@@ -203,10 +203,15 @@ impl Opening {
 /// The failure a trajectory's end reports, if it is one.
 fn failed(update: &protocol::TrajectoryStateUpdate) -> Option<AntigravityError> {
     let error = update.error.as_deref().filter(|error| !error.is_empty());
-    let kind = match (&update.state, error) {
-        (Some(TrajectoryState::Cancelled), _) => TurnFailure::Cancelled,
-        (Some(TrajectoryState::Idle), Some(_)) => TurnFailure::Trajectory,
-        _ => return None,
+    let kind = match update.state.as_ref()? {
+        TrajectoryState::Cancelled => TurnFailure::Cancelled,
+        TrajectoryState::Idle if error.is_some() => TurnFailure::Trajectory,
+        TrajectoryState::Idle
+        | TrajectoryState::Unspecified
+        | TrajectoryState::Running
+        | TrajectoryState::WaitingForSubagents
+        | TrajectoryState::WaitingForTasks
+        | TrajectoryState::Unknown { .. } => return None,
     };
     Some(AntigravityError::turn(
         kind,

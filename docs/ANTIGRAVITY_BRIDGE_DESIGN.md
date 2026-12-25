@@ -31,7 +31,8 @@ Deviations from this design in phase 1:
   nested subagents).
 - Hooks are synchronous closures, each run on a thread of its own; one with
   async work blocks on the runtime there (`Handle::current().block_on`).
-  Every Python SDK lifecycle hook is modeled (#493). Policies follow the
+  Every Python SDK lifecycle hook is modeled (#493); the post-turn one is
+  run by this client, not on the harness's callback (D-085). Policies follow the
   harness evaluator's precedence (named over server-wide over wildcard,
   then deny over ask over allow) and support conditions, ask-user handlers
   and the harness-side auto policy; they are evaluated client-side in the
@@ -220,10 +221,13 @@ src/antigravity/
                    during spawn
   agent_turn.rs    AgentTurn, CancelHandle, BackgroundTurns, TurnOrigin
   driver/          The task that owns the connection: mod.rs (the loop, its
-                   writes and tool and hook tasks, the session end), echo.rs
-                   (reads an input's echo step), segments.rs and
-                   segments/receive.rs (which turn each message belongs to;
-                   no I/O)
+                   writes and tool and hook tasks), ending.rs (the session's
+                   end), echo.rs (reads an input's echo step), post_turn.rs
+                   (the post-turn hook), segments.rs and its
+                   segments/receive.rs (which turn each message belongs to),
+                   segments/states.rs (what the trajectories' states end) and
+                   segments/stop.rs (stopping a turn before its end); no I/O
+                   in the last four
   builder/         AgentBuilder: mod.rs (setters, spawn), hooks.rs (hook
                    setters), options.rs (model, subagent and harness option
                    setters), workspaces.rs (workspace setters), validate.rs
@@ -540,6 +544,84 @@ so `chat` resolves normally, as on 0.1.10 and 0.1.18, and the next turn
 runs. The live `test_antigravity_cancel_handle_halts_an_in_flight_turn`
 accepts a `Turn` error as well, so it is not the evidence for this.
 
+A halt and a message sent just before it (0.1.24, 2026-12-25, scripted model,
+`test_scripted_a_message_a_halt_catches_ends_as_cancelled`): with the main
+trajectory in `STATE_WAITING_FOR_SUBAGENTS`, a `userInput` followed at once by
+a `haltRequest` is echoed after `STATE_RUNNING`, and `STATE_FULLY_IDLE` follows
+with no model call for it. A halt stops the subagents too, and the harness is
+idle within milliseconds. A trigger's message in the same place is echoed and
+then answered by the model before the idle (25 of 25 runs).
+
+A subagent's end, and how the model hears of it (0.1.24, 2026-12-25, scripted
+model, about 500 runs). `src/antigravity/driver/segments/model_tests.rs`
+simulates a harness with these rules:
+
+- The model hears by a system step, "Subagent `<id>` has gone idle", which
+  comes before or after the subagent's own `STATE_FULLY_IDLE`. The main
+  trajectory never rested or went idle between the two.
+- The main trajectory did not rest between a subagent's idle and its report in
+  any of 1,800 ends (300 sessions, six subagents each with one of its own).
+- With a message sent close to the end, the steps can be the subagent's idle,
+  the message's echo, then the report, with one reply to both (12 of 40 runs).
+- A subagent that has sent the agent a `send_message` gets no such report: the
+  main trajectory goes on, or idle. Two such messages arrived after its idle.
+- A nested subagent reports to the one that delegated to it. If it sent the
+  agent a `send_message` instead, its parent got no report and went idle too,
+  itself unreported.
+- One that the model stops (`manage_subagents`) while it runs goes idle before
+  that call's step is done, with no report. One stopped while it waits, on a
+  command or on a subagent of its own, gets no state update at all: only its
+  own subagent goes idle, and the main trajectory no longer waits for it.
+- A model call of a subagent's that fails, with 400, 401 or 403 at once or
+  with 429 or 503 once its retries run out, gives an error step with the
+  status and then the subagent's `STATE_FULLY_IDLE` with an error. The session
+  goes on. The parent's model hears `The subagent .. with id ".." encountered
+  an error`, also when the subagent had sent a message
+  (`test_scripted_a_subagents_failed_model_call_is_an_event_of_its_turn`).
+- A halt that stops a working subagent is followed by its idle and by no
+  report. A report already due when the halt arrives is kept: the next run,
+  whatever starts it, echoes it just before the input that started the run.
+- With a pre-turn hook set, a subagent's start did not reach the hook.
+
+An input the harness drops (0.1.24, 2026-12-25, scripted model): a `userInput`
+that arrives within milliseconds of a subagent's report starting a run is
+echoed, `STATE_FULLY_IDLE` follows with no error and no model call, and the
+harness closes the WebSocket. No other ending looks so: a turn that ends on a
+tool call or a budget has a model step or a `stopReason`, and an empty model
+answer is retried ("Model produced invalid output").
+
+The post-turn callback (0.1.24, 2026-12-25, scripted model). This client does
+not subscribe to it (D-085):
+
+- The harness calls it once per run, not per turn, for the main trajectory
+  only, just before `STATE_FULLY_IDLE`, with the run's last text. A turn that
+  ends at `STATE_WAITING_FOR_SUBAGENTS` or `STATE_WAITING_FOR_TASKS`, or as
+  another input joins its run, gets no call. A run started by a trigger, a
+  background command or a subagent's report does.
+- It makes no call for a run that was halted while `STATE_RUNNING`, denied or
+  failed. The text is empty for a budget stop, and for a structured `finish`,
+  whose `ChatResponse::text()` is `Finished`.
+- It goes idle, and takes the next message, only once it has the answer.
+- A `haltRequest` at `STATE_WAITING_FOR_SUBAGENTS` makes it stop the subagents
+  and call back, and then it does nothing more, whatever it is sent: 12 of 12
+  runs, answered at once. Without the subscription it recovered every time,
+  with a stop, post-tool or tool-error subscription too. A
+  `sessionEndRequest` meets the same end, and its hook never comes.
+
+An `automatedTrigger` of `""` is refused as an "unknown input type" and ends
+the session; one of `" "` or a newline runs a turn, and so does an empty
+`userInput` (0.1.24, 2026-12-25).
+
+A halt while a request is out (0.1.24, 2026-12-25, scripted model): the harness
+asks the stop callback only when it is about to go idle, and until the callback
+is answered it acts on no halt. It drops its own wait for a
+pre-tool, tool-error, compaction, policy or question answer, or a custom
+tool's result, and stops at once. A `haltRequest` and then a
+`userInput`, both sent ahead of a stop callback's answer, left it hanging for
+good; answered first and halted second it recovered every time
+(`tests/antigravity_scripted/cancel.rs`). A `sessionEndRequest` is confirmed
+with a stop callback still out.
+
 Subagent tools and model errors (0.1.23, 2026-11-07, scripted model):
 
 - The harness offers `define_subagent` only beside `invoke_subagent`;
@@ -781,7 +863,7 @@ own:
 | `BuiltinTools.LIST_DIR`, `BuiltinTools.SEARCH_DIR`, `BuiltinTools.FIND_FILE`, `BuiltinTools.VIEW_FILE`, `BuiltinTools.CREATE_FILE`, `BuiltinTools.EDIT_FILE`, `BuiltinTools.RUN_COMMAND`, `BuiltinTools.ASK_QUESTION`, `BuiltinTools.INVOKE_SUBAGENT`, `BuiltinTools.GENERATE_IMAGE`, `BuiltinTools.SEARCH_WEB`, `BuiltinTools.READ_URL_CONTENT`, `BuiltinTools.FINISH` | `BuiltinTool::*` | Same wire names. |
 | `BuiltinTools.START_SUBAGENT` | `policy::*("start_subagent")` | A policy alias for `invoke_subagent`, as Python keeps the enum alias. |
 | `types.normalize_builtin_tool_name` | Not modeled | Maps the deprecated `start_subagent` to `invoke_subagent`; genai-rs's policies take either name. |
-| `BuiltinTools.SCHEDULE` | `BuiltinTool::Schedule` | Write-capable, so the safety gate asks for a policy. A timer that fires starts a turn that `background_turns()` yields (D-085). |
+| `BuiltinTools.SCHEDULE` | `BuiltinTool::Schedule` | Enabled by name only: the harness asks no policy or hook about it, so `spawn()` refuses it beside a policy that would judge it. A timer that fires starts a turn that `background_turns()` yields (D-085, D-086). |
 | `BuiltinTools.read_only`, `BuiltinTools.none`, `BuiltinTools.all_tools` | `Capabilities::read_only`, `none`, `all` | genai-rs's read-only set keeps the three finders and leaves out `read_url_content` (egress) and `schedule`. |
 | `BuiltinTools.default`, `BuiltinTools.deprecated`, `BuiltinTools.file_tools`, `BuiltinTools.minimal`, `BuiltinTools.nondestructive` | Not modeled (presets) | Tool lists; build them with `Capabilities::none().enable(..)`. |
 | `CapabilitiesConfig.run_command_config`, `SubagentCapabilities.run_command_config`, `RunCommandConfig.timeout_seconds`, `RunCommandConfig.enable_daemons`, `RunCommandConfig.enable_sandbox` | `Capabilities::with_run_command(RunCommandOptions)` | Timeout kills the command; daemons add `IsDaemon` to the schema. |
@@ -829,7 +911,7 @@ own:
 | `AgentConfig.hooks` | the `on_*` setters | One hook per kind (Python takes a list); combine in the closure. Python's `HookContext` state store is not modeled: closures carry their own state. |
 | `hooks.on_session_start`, `hooks.on_session_end` | `on_session_start`, `on_session_end` | Start runs before `spawn()` returns; end during `shutdown()`. |
 | `hooks.pre_turn` | `on_pre_turn` | `TurnDecision::Deny` fails the turn and keeps the agent usable. |
-| `hooks.post_turn` | `on_post_turn` | |
+| `hooks.post_turn` | `on_post_turn` | Run by this client for each turn with a response; the Python SDK's is called by the harness, once per run |
 | `hooks.pre_tool_call_decide`, `HookResult.allow`, `HookResult.message`, `HookResult.modified_args` | `on_pre_tool` → `PreToolDecision::Allow / Deny / Modify` | |
 | `hooks.post_tool_call` | `on_post_tool` | |
 | `hooks.on_tool_error` | `on_tool_error` | Returning text replaces the error the model sees. |
@@ -994,6 +1076,30 @@ Against a scripted model:
   `STATE_WAITING_FOR_TASKS`; when it fires, the harness echoes a
   `SOURCE_SYSTEM` step whose sender is `<conversation>/task-N`. It asks no
   pre-turn callback for that turn. A halt cancels every timer.
+
+### What the harness asks about (0.1.24, 2026-12-25)
+
+Against a scripted model, every tool the harness declares called once under a
+denying pre-tool hook (`test_scripted_a_rule_may_name_exactly_the_tools_the_harness_asks_about`):
+
+- No pre-tool callback comes for `schedule`, `manage_task`,
+  `manage_subagents`, `send_message`, `define_subagent`, `list_skills`,
+  `lookup_skill` or `lookup_skills`: each ran under the hook that denies
+  everything. A subagent's `schedule` ran unasked too, and `policy::auto()`
+  did not assess the agent's.
+- `call_mcp_tool` is asked about as the tool it calls, with the server in
+  `server_name`. `list_resources` and `read_resource` are asked about under
+  their own names, with no `server_name`; the server is their `ServerName`
+  argument.
+- A resource tool's `ServerName` is matched exactly: another case, or spaces
+  around it, is "not allowed in this context", and so is an absent one. The
+  argument's own name is matched without its case, and the last of two wins.
+- A command never ran outside a requested sandbox. The sandbox test, which
+  fails if one does, passes on CI's Ubuntu 26.04 runner; and on macOS, with
+  `sandbox-exec` kept from starting (the harness itself run under
+  `sandbox-exec`), the command failed, though `sandboxStatus` still said
+  `available: true`. The Python SDK's docstring says that a command then
+  runs unsandboxed.
 
 ### Still open
 

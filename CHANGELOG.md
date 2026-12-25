@@ -47,14 +47,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `GenaiError::InvalidInput`. See `docs/STREAMING_API.md`.
 - `AntigravityAgent::is_alive()` says whether the session can run another
   turn, `ChatResponse::has_pending_tasks()` whether the agent has timers or
-  background commands running, and `ChatResponse::shared_with()` which wakes
-  a reply also answered.
+  background commands running, and `ChatResponse::shared_with()` which other
+  inputs a reply also answered.
 - `AgentEvent::SubagentState` reports a subagent's state as it changes, and
   the arguments of Antigravity hooks carry the `trajectory_id` of the call.
 - **An Antigravity agent can set timers and cron jobs**: enable
   `BuiltinTool::Schedule`. Each one that fires is a turn of
-  `background_turns()`. It is write-capable, so it needs a policy or a
-  pre-tool hook (#535).
+  `background_turns()`. The harness asks no policy or hook about it, so
+  enabling it is the only control: `Capabilities::all()` and
+  `BuiltinTool::all()` do not include it, and `spawn()` fails beside a policy
+  that would judge it, `deny_all()` included, until you add
+  `policy::allow(BuiltinTool::Schedule)` (#535).
 - `AntigravityAgent::total_usage()` and `usage_by_trajectory()` give a
   session's tokens at any time, also after a turn failed.
 - `ToolInvocation::command_line()` and `path()` read the argument an
@@ -84,15 +87,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   are values** (#535). The agent reads the harness, and runs its tools, hooks
   and policies, whether or not your code waits on a turn. Migration:
   - `chat`, `shutdown` and the rest take `&self`: drop the `mut`, and share
-    an agent in an `Arc`. Messages from several tasks are answered in order.
-    `shutdown` can be called twice.
+    an agent in an `Arc`. Messages from several tasks are answered in order,
+    except that a turn waiting on its subagents lets the next message through,
+    which may be answered first. `shutdown` can be called twice.
   - `agent.send_streaming(x).await?` is `agent.start_turn(x)`. It returns an
     `AgentTurn`: a stream of events, with `response().await`, `cancel()`,
     `cancel_handle()`, `origin()` and `detach()`.
   - `agent.cancel()` and `agent.cancel_handle()` are `turn.cancel()` and
     `turn.cancel_handle()`, and `cancel()` is no longer async and returns
     nothing. A cancel belongs to its turn: it no longer reaches a later one.
-    `ChatResponse::was_cancelled()` reports it.
+    `ChatResponse::was_cancelled()` reports it, also for another turn the
+    harness's session-wide halt stopped before it was answered.
   - Dropping a `chat` future or a turn cancels it at once, rather than at the
     next `chat`. Call `turn.detach()` to let it run on.
   - `agent.next_trigger_turn(wait)` is `agent.background_turns()`, a stream
@@ -113,8 +118,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   caller.** A tool's is a tool error the model reads; a pre-tool hook's, a
   pre-turn hook's or a policy's denies; any other hook's is logged. Migration:
   drop a `catch_unwind` around `chat`, and return an error from the tool.
+- A panic in a wire inspector on an Antigravity agent is logged, and the
+  session goes on. An inspector there must not block: it runs on the task
+  that reads the harness.
+- A message an Antigravity harness leaves half-read past the send's bound
+  ends the session, with `is_alive()` false, rather than failing its turn
+  alone: a later message could have been given its reply.
 - An Antigravity tool call runs on a thread of its own, so one that blocks
   no longer holds the turn deadline or a runtime worker.
+- **An Antigravity agent's `on_post_turn` hook runs once for each turn that
+  ends with a response**, before the response is returned. The harness called
+  it once each time it came to rest, so a turn that ended with a background
+  command still running got no call. Its text is `ChatResponse::text()`, which
+  for a structured result was empty.
 - **Breaking: `AgentBuilder::add_tool` takes the tool, not its declaration**,
   and `add_tool_service` a service rather than an `Arc` of one. The agent
   calls exactly the tools you add, no longer the process's `#[tool]` registry,
@@ -126,6 +142,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   naming the closest names, and so does a `*` the harness does not support.
   Such a rule never matched. Migration: correct the name, or add
   `.unlisted()` to a rule for a tool this client does not know.
+- **Breaking: a policy for a tool the Antigravity harness never asks about
+  fails `spawn()`**: `call_mcp_tool`, `manage_task`, `manage_subagents`,
+  `send_message`, `define_subagent` and the skill lookups. Such a rule was
+  never applied, and the tool ran. Migration: drop the rule, and do what the
+  error says instead: name the MCP tool (`mcp_<server>_<tool>`), or leave out
+  what enables the tool.
+- **`mcp_*` and `mcp_<server>_*` policies cover reading a server's
+  resources** (`list_resources`, `read_resource`), and
+  `ToolInvocation::server` names that server. `deny("mcp_git_*")` used to let
+  those reads by. Migration: to allow a server's tools but not its resources,
+  add `policy::deny("read_resource")` and `policy::deny("list_resources")`.
 - **Breaking: Antigravity settings that did nothing fail `spawn()`**: a
   subagent without `BuiltinTool::InvokeSubagent`, a subagent that may invoke
   others without `with_max_subagent_depth(2)`, `on_questions` without
@@ -152,6 +179,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A background command that ends between two `chat`s no longer answers the
   second one.** Its turn is one of `background_turns()`.
 - Two subagents whose tools wait on each other no longer deadlock.
+- **An Antigravity subagent whose model call is refused (400, 401 or 403) no
+  longer fails the turn and the session.** It arrives as an
+  `AgentEvent::Error`, and the agent's answer decides the turn.
+- Cancelling, dropping or timing out an Antigravity turn while its `on_stop`
+  or `on_post_turn` hook runs no longer breaks the session. Nor does stopping
+  one that waits on a subagent with `on_post_turn` set, and `shutdown()` then
+  runs `on_session_end` at once.
+- An Antigravity trigger's empty message no longer ends the session.
+  `TriggerContext::send` refuses it with `AntigravityError::Config`, and so
+  does `spawn()` for a `TriggerConfig`.
 - `on_tool_error` fires for an Antigravity custom tool that fails, and its
   text replaces the error. It fired only for the harness's own tools.
 - An Antigravity subagent's structured output and thoughts no longer appear

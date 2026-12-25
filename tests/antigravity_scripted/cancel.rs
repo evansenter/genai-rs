@@ -13,10 +13,11 @@
 //!
 //! A halt is session-wide, so these tests also count halts: a turn dropped
 //! or timed out while it runs is halted once, by its own end, and no other
-//! turn sends one.
+//! turn sends one. One that waits only for its post-turn hook, which is this
+//! client's to run, has nothing to halt.
 
 use super::*;
-use genai_rs::antigravity::{TurnDecision, TurnOrigin};
+use genai_rs::antigravity::{StopDecision, TurnDecision, TurnOrigin};
 
 /// The start of the debug line each halt logs.
 const HALT_LINE: &str = "Halting the harness to stop agent turn";
@@ -99,6 +100,10 @@ enum Blocker {
     PendingHook,
     /// A model reply that arrives only after the turn is abandoned.
     SlowModel,
+    /// A stop hook, which the harness acts on no halt behind.
+    StopHook,
+    /// A post-turn hook, which the harness knows nothing of.
+    PostTurnHook,
 }
 
 /// How the first turn is abandoned.
@@ -146,9 +151,25 @@ where
     }
 }
 
+/// Marks `started` and blocks until the sender drops, the first time only.
+fn blocks_once(
+    blocked: std::sync::mpsc::Receiver<()>,
+    started: &Started,
+) -> impl Fn() + Send + Sync + 'static {
+    let (blocked, started) = (Mutex::new(Some(blocked)), started.clone());
+    move || {
+        let first = blocked.lock().unwrap().take();
+        if let Some(blocked) = first {
+            started.mark();
+            let _ = blocked.recv_timeout(Duration::from_secs(120));
+        }
+    }
+}
+
 /// Starts the first turn, abandons it `abandon`'s way once it is blocked on
 /// `blocker`, then checks that the next two chats each get their own reply
-/// within [`NEXT_TURN_LIMIT`], and that the abandoned turn is halted once.
+/// within [`NEXT_TURN_LIMIT`], and that the abandoned turn is halted once if
+/// the harness was still at it.
 async fn assert_next_turns_survive(blocker: Blocker, abandon: Abandon) {
     let halts = Halts::default();
     let _recording = halts.install();
@@ -159,6 +180,7 @@ async fn assert_next_turns_survive(blocker: Blocker, abandon: Abandon) {
         Blocker::HangingTool => ModelTurn::call("hanging_tool", json!({})),
         Blocker::PendingHook => view_file(&path),
         Blocker::SlowModel => ModelTurn::text(ABANDONED_REPLY).delayed(Duration::from_secs(10)),
+        Blocker::StopHook | Blocker::PostTurnHook => ModelTurn::text(ABANDONED_REPLY),
     };
     let model_started = started.clone();
     let fake = FakeGemini::routed(move |request, _| {
@@ -187,6 +209,17 @@ async fn assert_next_turns_survive(blocker: Blocker, abandon: Abandon) {
             })
         }
         Blocker::SlowModel => builder,
+        Blocker::StopHook => {
+            let block = blocks_once(blocked, &started);
+            builder.on_stop(move |_| {
+                block();
+                StopDecision::Stop
+            })
+        }
+        Blocker::PostTurnHook => {
+            let block = blocks_once(blocked, &started);
+            builder.on_post_turn(move |_| block())
+        }
     };
     let agent = builder.spawn().await.expect("spawn");
 
@@ -231,7 +264,10 @@ async fn assert_next_turns_survive(blocker: Blocker, abandon: Abandon) {
 
     // The abandoned turn is halted while the next waits for it, and the
     // one after that follows a finished turn.
-    for (prompt, reply, expected_halts) in [(SECOND, SECOND_REPLY, 1), (THIRD, THIRD_REPLY, 0)] {
+    let own_halt = usize::from(!matches!(blocker, Blocker::PostTurnHook));
+    for (prompt, reply, expected_halts) in
+        [(SECOND, SECOND_REPLY, own_halt), (THIRD, THIRD_REPLY, 0)]
+    {
         let turn_start = Instant::now();
         let response = tokio::time::timeout(NEXT_TURN_LIMIT, agent.chat(prompt))
             .await
@@ -410,4 +446,16 @@ async fn test_scripted_stream_dropped_during_a_hanging_tool_keeps_later_turns_in
 #[ignore = "Requires localharness binary"]
 async fn test_scripted_stream_dropped_during_a_pending_pre_tool_hook_keeps_later_turns_in_sync() {
     assert_next_turns_survive(Blocker::PendingHook, Abandon::DroppedStream).await;
+}
+
+#[tokio::test]
+#[ignore = "Requires localharness binary"]
+async fn test_scripted_outer_timeout_during_a_stop_hook_keeps_later_turns_in_sync() {
+    assert_next_turns_survive(Blocker::StopHook, Abandon::OuterTimeout).await;
+}
+
+#[tokio::test]
+#[ignore = "Requires localharness binary"]
+async fn test_scripted_stream_dropped_during_a_post_turn_hook_keeps_later_turns_in_sync() {
+    assert_next_turns_survive(Blocker::PostTurnHook, Abandon::DroppedStream).await;
 }
