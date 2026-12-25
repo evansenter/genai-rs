@@ -48,6 +48,7 @@ pub async fn create_interaction(
     // come back as SSE and fail to parse.
     request.stream = None;
     drop_transport_keys(&mut request);
+    refuse_streamed_arguments(&request)?;
     let text = send_and_read(
         ctx,
         reqwest::Method::POST,
@@ -71,6 +72,26 @@ fn drop_transport_keys(request: &mut InteractionRequest) {
              execute() and execute_stream() set `stream` themselves"
         );
     }
+}
+
+/// Refuses `stream_function_call_arguments: true` on a request that does not
+/// stream. The API would too, but its message (`400
+/// stream_function_call_arguments requires stream: true`) asks for a key the
+/// caller cannot set: the call chosen sets it.
+fn refuse_streamed_arguments(request: &InteractionRequest) -> Result<(), GenaiError> {
+    let asked = request
+        .generation_config
+        .as_ref()
+        .and_then(|config| config.stream_function_call_arguments);
+    if asked == Some(true) {
+        return Err(GenaiError::InvalidInput(
+            "stream_function_call_arguments needs a streaming call. Use create_stream(), \
+             create_stream_with_auto_functions() or execute_stream(), or remove \
+             with_stream_function_call_arguments(true)."
+                .to_string(),
+        ));
+    }
+    Ok(())
 }
 
 /// Dispatches one parsed SSE event to `StreamChunk`s, updating the step

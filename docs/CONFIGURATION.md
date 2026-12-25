@@ -73,6 +73,7 @@ let response = client
 | `image_config` | `Option<ImageConfig>` | `with_image_config()` | Image generation aspect ratio and size |
 | `video_config` | `Option<VideoConfig>` | `with_video_config()` | Video generation settings |
 | `transcription_config` | `Option<TranscriptionConfig>` | `with_transcription_config()` | Audio input transcription; see [Multimodal](MULTIMODAL.md#audio) |
+| `stream_function_call_arguments` | `Option<bool>` | `with_stream_function_call_arguments()` | Streaming calls only; see [Streaming](STREAMING_API.md#arguments-in-pieces) |
 
 The 2026-05-20 API revision removed `top_k`, so `GenerationConfig` has no such
 field. (`FileSearchConfig::with_top_k()` is an unrelated retrieval setting.)

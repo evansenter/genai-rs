@@ -245,6 +245,56 @@ impl<'a> InteractionBuilder<'a> {
         self
     }
 
+    /// Streams each function call's arguments in pieces, as the model writes
+    /// them.
+    ///
+    /// Without it, the whole of a call's arguments arrives in one
+    /// [`StepDelta::ArgumentsDelta`](crate::StepDelta::ArgumentsDelta). With
+    /// it, a long argument (a document, a file's contents) can be shown as it
+    /// grows. The pieces are raw JSON text, split anywhere, so one alone does
+    /// not parse. The `Completed` response and the auto-function loop have
+    /// the whole arguments either way.
+    ///
+    /// Only for
+    /// [`create_stream()`](Self::create_stream) and
+    /// [`create_stream_with_auto_functions()`](Self::create_stream_with_auto_functions).
+    /// The other calls return
+    /// [`GenaiError::InvalidInput`](crate::GenaiError::InvalidInput) when it
+    /// is `true`, since the API refuses it outside a stream. The managed
+    /// Antigravity agent takes no generation config, so it refuses this too.
+    ///
+    /// # Example
+    /// ```no_run
+    /// # use genai_rs::{Client, FunctionDeclaration, StreamChunk};
+    /// # use futures_util::StreamExt;
+    /// # async fn example(client: Client, save_note: FunctionDeclaration) -> Result<(), Box<dyn std::error::Error>> {
+    /// let mut stream = client
+    ///     .interaction()
+    ///     .with_model(genai_rs::DEFAULT_MODEL)
+    ///     .with_text("Write a 200-word note about otters and save it.")
+    ///     .add_function(save_note)
+    ///     .with_stream_function_call_arguments(true)
+    ///     .create_stream();
+    ///
+    /// while let Some(event) = stream.next().await {
+    ///     if let StreamChunk::StepDelta { delta, .. } = event?.chunk
+    ///         && let Some(piece) = delta.as_arguments_delta()
+    ///     {
+    ///         print!("{piece}");
+    ///     }
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn with_stream_function_call_arguments(mut self, stream: bool) -> Self {
+        let config = self
+            .generation_config
+            .get_or_insert_with(GenerationConfig::default);
+        config.stream_function_call_arguments = Some(stream);
+        self
+    }
+
     /// Sets a seed for repeatable sampling.
     ///
     /// Identical seeded requests have returned identical text, but the API

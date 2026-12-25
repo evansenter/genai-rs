@@ -86,6 +86,17 @@ impl Serialize for Step {
                 map.field("content", content)?;
                 extra
             }
+            Self::SystemInput {
+                content,
+                added_tools,
+                removed_tools,
+                extra,
+            } => {
+                map.field_unless(content.is_empty(), "content", content)?;
+                map.field_unless(added_tools.is_empty(), "added_tools", added_tools)?;
+                map.field_unless(removed_tools.is_empty(), "removed_tools", removed_tools)?;
+                extra
+            }
             Self::ModelOutput {
                 content,
                 error,
@@ -380,6 +391,12 @@ fn read_known(object: &Map<String, Value>) -> Result<Step, Fallback> {
     let step = match step_type {
         "user_input" => Step::UserInput {
             content: f.or_default("content")?,
+            extra: f.extra(),
+        },
+        "system_input" => Step::SystemInput {
+            content: f.or_default("content")?,
+            added_tools: f.or_default("added_tools")?,
+            removed_tools: f.or_default("removed_tools")?,
             extra: f.extra(),
         },
         "model_output" => Step::ModelOutput {

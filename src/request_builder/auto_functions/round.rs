@@ -5,17 +5,19 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use tracing::{debug, warn};
 
+use crate::client::Client;
 use crate::function_calling::{CallableFunction, FunctionRegistry, get_global_function_registry};
 use crate::request::InteractionRequest;
+use crate::request_builder::within;
 use crate::streaming::FunctionExecutionResult;
 use crate::{
     FunctionCallInfo, GenaiError, InteractionInput, InteractionResponse, OwnedFunctionCallInfo,
-    Step, ToolService, UsageMetadata,
+    Step, Tool, ToolService, UsageMetadata,
 };
 
 /// Default maximum iterations for auto function calling.
@@ -56,23 +58,57 @@ pub(super) struct AutoFunctionLoop {
     last_response: Option<InteractionResponse>,
 }
 
+/// The error for a loop that may run no round.
+pub(crate) fn no_loops_allowed() -> GenaiError {
+    GenaiError::InvalidInput("max_function_call_loops (0) must be at least 1".to_string())
+}
+
 impl AutoFunctionLoop {
-    /// Declares the functions the loop can run on `request` and gathers
-    /// them for dispatch.
-    pub(super) fn new(
+    /// Prepares the first round. Discovery declares the functions the loop
+    /// can run, except where the API refuses a change of `tools` (see
+    /// [`must_keep_previous_tools`]): there the request takes the `tools`
+    /// of the interaction it continues, which costs one read. Every
+    /// function stays callable either way.
+    ///
+    /// # Errors
+    ///
+    /// Whatever that read fails with, a timeout included.
+    pub(super) async fn start(
+        client: &Client,
         mut request: InteractionRequest,
         tool_service: Option<&Arc<dyn ToolService>>,
-    ) -> Self {
-        let service_functions: HashMap<_, _> = tool_service
-            .map(|service| {
-                service
-                    .tools()
-                    .into_iter()
-                    .map(|f| (f.declaration().name().to_string(), f))
-                    .collect()
-            })
-            .unwrap_or_default();
+        timeout: Option<Duration>,
+    ) -> Result<Self, GenaiError> {
+        let Some(previous_id) = must_keep_previous_tools(&request) else {
+            return Ok(Self::new(request, tool_service));
+        };
+        // Not `get_with_input`, on which the API repeats list entries.
+        let previous = within(
+            timeout,
+            "Reading the previous interaction's tools",
+            client.interactions().get(previous_id),
+        )
+        .await??;
+        debug!("Keeping the tools of the previous interaction: a system input is set");
+        request.tools = previous.tools;
+        Ok(Self::with_functions(
+            request,
+            service_functions(tool_service),
+        ))
+    }
+
+    /// Declares the functions the loop can run on `request` and gathers
+    /// them for dispatch.
+    fn new(mut request: InteractionRequest, tool_service: Option<&Arc<dyn ToolService>>) -> Self {
+        let service_functions = service_functions(tool_service);
         auto_discover_tools(&mut request, &service_functions);
+        Self::with_functions(request, service_functions)
+    }
+
+    fn with_functions(
+        request: InteractionRequest,
+        service_functions: HashMap<String, Arc<dyn CallableFunction>>,
+    ) -> Self {
         Self {
             request,
             service_functions,
@@ -177,11 +213,7 @@ impl AutoFunctionLoop {
         mut self,
         max_loops: usize,
     ) -> Result<InteractionResponse, GenaiError> {
-        let response = self.last_response.take().ok_or_else(|| {
-            GenaiError::InvalidInput(format!(
-                "max_function_call_loops ({max_loops}) must be at least 1"
-            ))
-        })?;
+        let response = self.last_response.take().ok_or_else(no_loops_allowed)?;
         warn!(
             "Reached maximum function call loops ({max_loops}); returning the last response. \
              The model may be stuck in a loop."
@@ -197,12 +229,47 @@ impl AutoFunctionLoop {
     }
 }
 
+/// The tool service's functions by name, for dispatch.
+fn service_functions(
+    tool_service: Option<&Arc<dyn ToolService>>,
+) -> HashMap<String, Arc<dyn CallableFunction>> {
+    tool_service
+        .map(|service| {
+            service
+                .tools()
+                .into_iter()
+                .map(|f| (f.declaration().name().to_string(), f))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The id of the interaction whose `tools` this request must repeat, if any.
+///
+/// The API refuses a chained request with a system input unless its `tools`
+/// are the previous interaction's, order included. Discovery cannot know
+/// them: a function an earlier system input added is registered but not
+/// among them. Tools set explicitly are the caller's to keep.
+fn must_keep_previous_tools(request: &InteractionRequest) -> Option<&str> {
+    let has_system_input = matches!(
+        &request.input,
+        Some(InteractionInput::Steps(steps))
+            if steps.iter().any(|step| matches!(step, Step::SystemInput { .. }))
+    );
+    if has_system_input && request.tools.is_none() {
+        request.previous_interaction_id.as_deref()
+    } else {
+        None
+    }
+}
+
 /// Declares the functions the auto-function loop can execute.
 ///
 /// A tool service was set on purpose, so its functions are always declared,
 /// next to any tools set explicitly (skipping a name already declared).
 /// The global `#[tool]` registry is only consulted when no tools were set;
-/// a service function shadows a registry one of the same name.
+/// a service function shadows a registry one of the same name. A function
+/// that a system input in the request adds is not declared again.
 fn auto_discover_tools(
     request: &mut InteractionRequest,
     service_functions: &HashMap<String, Arc<dyn CallableFunction>>,
@@ -233,16 +300,31 @@ fn auto_discover_tools(
         }
     };
     declarations.extend(service_declarations);
+
+    // A function a system input adds is active already, and the API refuses
+    // one that is also in `tools`.
+    let added: Vec<Tool> = match &request.input {
+        Some(InteractionInput::Steps(steps)) => steps
+            .iter()
+            .filter_map(|step| match step {
+                Step::SystemInput { added_tools, .. } => Some(added_tools),
+                _ => None,
+            })
+            .flatten()
+            .cloned()
+            .collect(),
+        _ => Vec::new(),
+    };
+    let names =
+        |tool: &Tool, wanted: &str| matches!(tool, Tool::Function { name, .. } if name == wanted);
+    declarations.retain(|declaration| !added.iter().any(|tool| names(tool, declaration.name())));
     if declarations.is_empty() {
         return;
     }
 
     let tools = request.tools.get_or_insert_with(Vec::new);
     for declaration in declarations {
-        let declared = tools.iter().any(
-            |tool| matches!(tool, crate::Tool::Function { name, .. } if name == declaration.name()),
-        );
-        if !declared {
+        if !tools.iter().any(|tool| names(tool, declaration.name())) {
             tools.push(declaration.into_tool());
         }
     }

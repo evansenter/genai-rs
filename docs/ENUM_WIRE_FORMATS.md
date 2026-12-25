@@ -282,6 +282,7 @@ fields, and the `function_call` `signature`) were verified live 2026-07.
 | Wire `type` | Variant | Payload |
 |-------------|---------|---------|
 | `user_input` | `UserInput` | `{"content": [Content]}` |
+| `system_input` | `SystemInput` | `{"content"?: [Content], "added_tools"?: [Tool], "removed_tools"?: [Tool]}` (live 2026-12-25, `gemini-helium`), at least one of them set. `content` is a list, never a string. A removed tool needs only `{"type": "function", "name"}`. Stored and served as sent, in `steps` and in `input`; an empty list is accepted, and the crate leaves it out |
 | `model_output` | `ModelOutput` | `{"content": [Content], "error"?: {code, message, details}}` |
 | `thought` | `Thought` | `{"signature"?: "...", "summary"?: [Content]}`. `signature` is opaque, not text (verified pre-revision). `summary` appears only when summaries are requested (live 2026-09-24) |
 | `function_call` | `FunctionCall` | `{"id", "name", "arguments": {...}, "signature"?}`, **top-level** arguments. The API returns `signature` and **rejects stateless replay without it** (live 2026-07); the generated bindings omit it |
@@ -357,7 +358,9 @@ below that differ from the variant names were verified live 2026-11-07 on
 `text_annotation_delta` (`{"annotations": [{"start_index", "end_index",
 "url", ...}]}`), and a function call streamed a `step.start` with
 `arguments: {}` and one `arguments_delta` holding the whole JSON
-(`{"arguments": "{\"city\":\"Tokyo\"}"}`).
+(`{"arguments": "{\"city\":\"Tokyo\"}"}`). With `generation_config.
+stream_function_call_arguments: true` (live 2026-12-25) the same JSON text
+comes in many `arguments_delta`s, split anywhere.
 
 | Wire `type` | Variant | Notes |
 |-------------|---------|-------|
@@ -603,7 +606,7 @@ omitting the field does are under Models in `docs/INTERACTIONS_API_GAP.md`.
 | `Failed` | `failed` | |
 | `Cancelled` | `cancelled` | |
 | `Incomplete` | `incomplete` | Live 2026-11-01: `max_output_tokens` reached; carries a `continuation_token` on the continuation model |
-| `BudgetExceeded` | `budget_exceeded` | Never observed live. The v1beta spec marks the value deprecated, and v1 drops it. How an Antigravity run past its `max_total_tokens` ended is under Agents and environments in `docs/INTERACTIONS_API_GAP.md` |
+| `BudgetExceeded` | `budget_exceeded` | Never observed live. The v1beta spec marks the value deprecated, and v1 drops it. An Antigravity run stopped by its `max_total_tokens` ends `incomplete` (live 2026-12-25), as under Agents and environments in `docs/INTERACTIONS_API_GAP.md` |
 | `RequiresContinuation` | `requires_continuation` | google-genai 2.34.0; never observed live |
 | `Queued` | `queued` | google-genai 2.34.0 bindings, not the spec (#501); never observed live: background interactions report `in_progress` from their create response on (2026-11-05) |
 

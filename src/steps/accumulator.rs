@@ -40,10 +40,13 @@ fn absorb(target: &mut Map<String, Value>, extra: &Map<String, Value>) {
     target.extend(extra.iter().map(|(k, v)| (k.clone(), v.clone())));
 }
 
-/// The content blocks of a `user_input` / `model_output` step.
+/// The content blocks of a `user_input` / `system_input` / `model_output`
+/// step.
 fn content_of(step: &mut Step) -> Option<&mut Vec<Content>> {
     match step {
-        Step::UserInput { content, .. } | Step::ModelOutput { content, .. } => Some(content),
+        Step::UserInput { content, .. }
+        | Step::SystemInput { content, .. }
+        | Step::ModelOutput { content, .. } => Some(content),
         _ => None,
     }
 }

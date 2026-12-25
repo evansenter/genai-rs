@@ -170,7 +170,7 @@ proptest! {
 // =============================================================================
 
 /// Number of known `Step` variants; [`step_ordinal`] numbers them.
-const STEP_VARIANTS: usize = 24;
+const STEP_VARIANTS: usize = 25;
 
 /// Exhaustive by construction: a new variant does not compile until it gets
 /// an ordinal here, and the next ordinal is `STEP_VARIANTS`.
@@ -200,6 +200,7 @@ fn step_ordinal(step: &Step) -> Option<usize> {
         Step::RetrievalResult { .. } => 21,
         Step::ToolSearchCall { .. } => 22,
         Step::ToolSearchResult { .. } => 23,
+        Step::SystemInput { .. } => 24,
         Step::Unknown { .. } => return None,
     })
 }

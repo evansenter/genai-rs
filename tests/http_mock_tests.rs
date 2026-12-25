@@ -894,6 +894,313 @@ async fn streaming_auto_functions_stop_at_max_loops() {
     assert_eq!(stub.requests().len(), 2);
 }
 
+/// One `arguments_delta` SSE event carrying `piece`.
+fn arguments_event(piece: &str) -> String {
+    let event = json!({"event_type": "step.delta", "index": 0,
+        "delta": {"type": "arguments_delta", "arguments": piece}});
+    format!("data: {event}\n\n")
+}
+
+/// `stream_function_call_arguments` splits a call's arguments anywhere. The
+/// loop passes on every piece and runs the function once, on the whole. Each
+/// network read here is 7 bytes, so characters are split across reads too.
+#[tokio::test]
+async fn streaming_auto_functions_join_arguments_that_arrive_in_pieces() {
+    let arguments = r#"{"note":"Tab\t, quote \", \ud83d\ude00 and 日本語 😀"}"#;
+    let mut body = String::from(
+        "data: {\"event_type\":\"step.start\",\"index\":0,\"step\":{\"type\":\"function_call\",\"id\":\"call-1\",\"name\":\"svc_fn\",\"arguments\":{}}}\n\n",
+    );
+    for piece in arguments.chars() {
+        body.push_str(&arguments_event(&piece.to_string()));
+    }
+    body.push_str("data: {\"event_type\":\"step.stop\",\"index\":0}\n\ndata: {\"event_type\":\"interaction.completed\",\"interaction\":{\"id\":\"int-1\",\"status\":\"requires_action\"}}\n\n");
+    let mut first = Reply::sse(&[]);
+    first.parts = body
+        .as_bytes()
+        .chunks(7)
+        .map(|part| (Duration::ZERO, part.to_vec()))
+        .collect();
+    let stub = Stub::replying(vec![
+        first,
+        Reply::sse(&[
+            "data: {\"event_type\":\"interaction.completed\",\"interaction\":{\"id\":\"int-2\",\"status\":\"completed\"}}\n\n",
+        ]),
+    ])
+    .await;
+
+    let events: Vec<_> = stub
+        .client()
+        .interaction()
+        .with_model("test-model")
+        .with_text("hi")
+        .with_tool_service(Arc::new(Service(vec!["svc_fn"])))
+        .with_stream_function_call_arguments(true)
+        .create_stream_with_auto_functions()
+        .map(|event| event.unwrap().chunk)
+        .collect()
+        .await;
+
+    let mut streamed = String::new();
+    let mut executions = Vec::new();
+    for chunk in events {
+        match chunk {
+            AutoFunctionStreamChunk::Delta { delta, .. } => {
+                streamed.push_str(delta.as_arguments_delta().unwrap());
+            }
+            AutoFunctionStreamChunk::FunctionResults(results) => executions.extend(results),
+            _ => {}
+        }
+    }
+    assert_eq!(streamed, arguments);
+    let [execution] = executions.as_slice() else {
+        panic!("expected one execution: {executions:?}");
+    };
+    assert_eq!(
+        execution.args,
+        json!({"note": "Tab\t, quote \", 😀 and 日本語 😀"})
+    );
+    // Both rounds ask for pieces.
+    for request in stub.requests() {
+        let config = &request.json()["generation_config"];
+        assert_eq!(config["stream_function_call_arguments"], true);
+    }
+}
+
+/// The API answers `400 stream_function_call_arguments requires stream:
+/// true`, naming a key the caller cannot set, so the crate says it first.
+#[tokio::test]
+async fn streamed_arguments_outside_a_stream_are_refused_without_a_request() {
+    let stub = Stub::replying(vec![Reply::json(200, text_response("int-1", "hi"))]).await;
+    let client = stub.client();
+    let builder = |stream| {
+        client
+            .interaction()
+            .with_model("test-model")
+            .with_text("hi")
+            .with_stream_function_call_arguments(stream)
+    };
+
+    for err in [
+        builder(true).create().await.unwrap_err(),
+        builder(true)
+            .create_with_auto_functions()
+            .await
+            .unwrap_err(),
+        client
+            .execute(builder(true).build().unwrap())
+            .await
+            .unwrap_err(),
+    ] {
+        assert!(
+            matches!(&err, GenaiError::InvalidInput(m) if m.contains("create_stream()")),
+            "{err:?}"
+        );
+    }
+    assert!(stub.requests().is_empty());
+
+    // `false` is what the API does without it, and it takes it anywhere.
+    builder(false).create().await.unwrap();
+    assert_eq!(stub.requests().len(), 1);
+}
+
+/// Drains an auto-function stream, or runs the loop without one, and returns
+/// the names of the functions it ran.
+async fn run_loop(
+    builder: genai_rs::InteractionBuilder<'_>,
+    streaming: bool,
+) -> Result<Vec<String>, GenaiError> {
+    let mut executions = Vec::new();
+    if streaming {
+        let mut stream = builder.create_stream_with_auto_functions();
+        while let Some(event) = stream.next().await {
+            if let AutoFunctionStreamChunk::FunctionResults(results) = event?.chunk {
+                executions.extend(results);
+            }
+        }
+    } else {
+        executions = builder.create_with_auto_functions().await?.executions;
+    }
+    assert!(
+        executions
+            .iter()
+            .all(genai_rs::FunctionExecutionResult::is_success),
+        "{executions:?}"
+    );
+    Ok(executions.into_iter().map(|e| e.name).collect())
+}
+
+/// `response` as the call asks for it: whole, or as the stream that ends in
+/// it.
+fn round_reply(request: &Recorded, response: Value) -> Reply {
+    if request.json()["stream"] != true {
+        return Reply::json(200, response);
+    }
+    let mut events: Vec<Value> = Vec::new();
+    for (index, step) in response["steps"].as_array().unwrap().iter().enumerate() {
+        events.push(json!({"event_type": "step.start", "index": index, "step": step}));
+        events.push(json!({"event_type": "step.stop", "index": index}));
+    }
+    events.push(json!({"event_type": "interaction.completed", "interaction": response}));
+    let events: Vec<_> = events.iter().map(|e| format!("data: {e}\n\n")).collect();
+    Reply::sse(&events.iter().map(String::as_str).collect::<Vec<_>>())
+}
+
+/// The API refuses a chained request with a system input whose `tools` are
+/// not the previous interaction's. A function an earlier system input added
+/// is registered but not among those, so discovery would declare it: the
+/// loop repeats the stored `tools` instead, and still runs the function.
+#[tokio::test]
+async fn auto_functions_keep_the_previous_tools_with_a_chained_system_input() {
+    let previous_tools = json!([
+        {"type": "function", "name": "zebra", "description": "z",
+            "parameters": {"type": "object", "properties": {}, "additionalProperties": false}},
+        {"type": "google_search"},
+        {"type": "function", "name": "aardvark", "description": "a",
+            "parameters": {"type": "object", "properties": {}}},
+    ]);
+    for stored in [Some(previous_tools), None] {
+        for (function, service) in [("mock_shared_tool", None), ("svc_fn", Some("svc_fn"))] {
+            for streaming in [false, true] {
+                let case = format!("{function}, streaming: {streaming}, stored: {stored:?}");
+                let mut previous = text_response("int-0", "hi");
+                if let Some(tools) = &stored {
+                    previous["tools"] = tools.clone();
+                }
+                let stub = Stub::start(move |request, n| match n {
+                    0 => Reply::json(200, previous.clone()),
+                    1 => round_reply(request, function_call_response("int-1", "call-1", function)),
+                    _ => round_reply(request, text_response("int-2", "done")),
+                })
+                .await;
+                let client = stub.client();
+                let mut builder = client
+                    .interaction()
+                    .with_model("test-model")
+                    .with_previous_interaction("int-0")
+                    .with_system_input("Reply in French.")
+                    .with_text("hi");
+                if let Some(name) = service {
+                    builder = builder.with_tool_service(Arc::new(Service(vec![name])));
+                }
+                assert_eq!(
+                    run_loop(builder, streaming).await.unwrap(),
+                    [function],
+                    "{case}"
+                );
+
+                let requests = stub.requests();
+                assert_eq!(requests.len(), 3, "{case}");
+                assert_eq!(requests[0].method, "GET", "{case}");
+                assert_eq!(requests[0].target, "/v1beta/interactions/int-0", "{case}");
+                for round in &requests[1..] {
+                    assert_eq!(round.json().get("tools"), stored.as_ref(), "{case}");
+                }
+            }
+        }
+    }
+}
+
+/// The read above happens for that combination only.
+#[tokio::test]
+async fn auto_functions_read_the_previous_interaction_only_for_a_chained_system_input() {
+    let stub = Stub::start(|request, _| round_reply(request, text_response("int-1", "done"))).await;
+    let client = stub.client();
+    let start = || {
+        client
+            .interaction()
+            .with_model("test-model")
+            .with_text("hi")
+            .with_tool_service(Arc::new(Service(vec!["svc_fn"])))
+    };
+    for streaming in [false, true] {
+        for builder in [
+            start().with_system_input("Reply in French."),
+            start().with_previous_interaction("int-0"),
+            start()
+                .with_previous_interaction("int-0")
+                .with_system_input("Reply in French.")
+                .with_google_search(),
+        ] {
+            run_loop(builder, streaming).await.unwrap();
+        }
+    }
+    let requests = stub.requests();
+    assert_eq!(requests.len(), 6);
+    for request in &requests {
+        assert_eq!(request.method, "POST");
+        assert!(declared_function_names(request).contains(&"svc_fn".to_string()));
+    }
+}
+
+/// A failed read is the call's error, and no round is sent. With no round
+/// allowed, nothing is read either.
+#[tokio::test]
+async fn auto_functions_fail_when_the_previous_tools_cannot_be_read() {
+    for streaming in [false, true] {
+        let stub = Stub::start(|_, _| {
+            Reply::json(
+                404,
+                json!({"error": {"message": "gone", "code": "not_found"}}),
+            )
+        })
+        .await;
+        let client = stub.client();
+        let start = || {
+            client
+                .interaction()
+                .with_model("test-model")
+                .with_previous_interaction("int-0")
+                .with_system_input("Reply in French.")
+                .with_text("hi")
+        };
+        let err = run_loop(start().with_max_function_call_loops(0), streaming)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, GenaiError::InvalidInput(_)), "{err:?}");
+        assert!(stub.requests().is_empty());
+
+        let err = run_loop(start(), streaming).await.unwrap_err();
+        assert!(
+            matches!(
+                err,
+                GenaiError::Api {
+                    status_code: 404,
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+        assert_eq!(stub.requests().len(), 1);
+    }
+}
+
+/// `with_timeout()` bounds that read as it does a round.
+#[tokio::test(start_paused = true)]
+async fn auto_functions_timeout_applies_to_reading_the_previous_tools() {
+    let (gate, release) = hold_clock();
+    let stub = Stub::start(move |_, _| {
+        release();
+        Reply::json(200, text_response("int-0", "late")).delayed(Duration::from_secs(2))
+    })
+    .await;
+    let started = tokio::time::Instant::now();
+    let err = stub
+        .client()
+        .interaction()
+        .with_model("test-model")
+        .with_previous_interaction("int-0")
+        .with_system_input("Reply in French.")
+        .with_text("hi")
+        .with_timeout(Duration::from_millis(100))
+        .create_with_auto_functions()
+        .await
+        .unwrap_err();
+    gate.await.unwrap();
+    assert!(matches!(err, GenaiError::Timeout(_)), "{err:?}");
+    assert_eq!(started.elapsed(), Duration::from_millis(100));
+    assert_eq!(stub.requests()[0].method, "GET");
+}
+
 /// Observed live 2026-10-01: on the second user turn of a non-streamed
 /// chain the API names a declared function's call `default_api:<name>`.
 #[tokio::test]

@@ -17,6 +17,7 @@
 
 use super::content::{arb_annotation, arb_content, arb_resolution};
 use super::steps::{arb_function_result_payload, arb_step_error};
+use super::tools::arb_function_tool;
 use super::*;
 use crate::http::interactions::dispatch_stream_event;
 use crate::steps::StepAccumulator;
@@ -380,7 +381,8 @@ fn alternating(blocks: Vec<(Content, Vec<StepDelta>)>) -> Vec<(Content, Vec<Step
     kept
 }
 
-/// `user_input` and `model_output`, whose deltas build content blocks. A
+/// `user_input`, `system_input` and `model_output`, whose deltas build
+/// content blocks. A
 /// bare `model_output` may stream with no `step.start`, as the accumulator
 /// allows.
 fn arb_content_step() -> impl Strategy<Value = Streamed> {
@@ -388,14 +390,15 @@ fn arb_content_step() -> impl Strategy<Value = Streamed> {
         prop::collection::vec(arb_streamed_block(), 0..4),
         proptest::option::of(arb_step_error()),
         arb_extra(),
-        any::<bool>(),
+        0..3u8,
+        prop::collection::vec(arb_function_tool(), 0..3),
         arb_picks(),
     )
-        .prop_map(|(blocks, error, extra, user, mut picks)| {
+        .prop_map(|(blocks, error, extra, kind, tools, mut picks)| {
             let (content, deltas): (Vec<Content>, Vec<Vec<StepDelta>>) =
                 alternating(blocks).into_iter().unzip();
             let deltas: Vec<StepDelta> = deltas.into_iter().flatten().collect();
-            if user {
+            if kind == 0 {
                 return Streamed {
                     expected: Step::UserInput {
                         content,
@@ -405,6 +408,19 @@ fn arb_content_step() -> impl Strategy<Value = Streamed> {
                         content: Vec::new(),
                         extra,
                     }),
+                    deltas,
+                };
+            }
+            if kind == 1 {
+                let step = |content| Step::SystemInput {
+                    content,
+                    added_tools: tools.clone(),
+                    removed_tools: tools.clone(),
+                    extra: extra.clone(),
+                };
+                return Streamed {
+                    expected: step(content),
+                    start: Some(step(Vec::new())),
                     deltas,
                 };
             }
