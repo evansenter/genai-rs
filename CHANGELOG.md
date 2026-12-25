@@ -28,6 +28,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a reply also answered.
 - `AgentEvent::SubagentState` reports a subagent's state as it changes, and
   the arguments of Antigravity hooks carry the `trajectory_id` of the call.
+- **An Antigravity agent can set timers and cron jobs**: enable
+  `BuiltinTool::Schedule`. Each one that fires is a turn of
+  `background_turns()`. It is write-capable, so it needs a policy or a
+  pre-tool hook (#535).
+- `AntigravityAgent::total_usage()` and `usage_by_trajectory()` give a
+  session's tokens at any time, also after a turn failed.
+- `ToolInvocation::command_line()` and `path()` read the argument an
+  Antigravity gate usually needs, so a policy or hook no longer spells the
+  harness's argument names.
+- `BuiltinTool` works as a policy's target: `policy::allow(BuiltinTool::ViewFile)`.
 
 ### Changed
 
@@ -71,6 +81,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   drop a `catch_unwind` around `chat`, and return an error from the tool.
 - An Antigravity tool call runs on a thread of its own, so one that blocks
   no longer holds the turn deadline or a runtime worker.
+- **Breaking: `AgentBuilder::add_tool` takes the tool, not its declaration**,
+  and `add_tool_service` a service rather than an `Arc` of one. The agent
+  calls exactly the tools you add, no longer the process's `#[tool]` registry,
+  so a declaration nothing implements cannot be added. Migration:
+  `.add_tool(GetWeatherCallable.declaration())` is
+  `.add_tool(GetWeatherCallable)`, and `.add_tool_service(Arc::new(service))`
+  is `.add_tool_service(service)`; an `Arc` still works, to share a service.
+- **Breaking: a policy for a tool the agent could not have fails `spawn()`**,
+  naming the closest names, and so does a `*` the harness does not support.
+  Such a rule never matched. Migration: correct the name, or add
+  `.unlisted()` to a rule for a tool this client does not know.
+- **Breaking: Antigravity settings that did nothing fail `spawn()`**: a
+  subagent without `BuiltinTool::InvokeSubagent`, a subagent that may invoke
+  others without `with_max_subagent_depth(2)`, `on_questions` without
+  `BuiltinTool::AskQuestion`, and `SessionContinuation::Resume` without
+  `with_save_dir`. Migration: add the missing setting, or drop the one that
+  needs it.
+- **Breaking: commands an Antigravity agent runs no longer see your API
+  key.** With `with_api_key`, the harness starts without `GEMINI_API_KEY` and
+  `GOOGLE_API_KEY`. Migration: give a command that needs one its own with
+  `add_harness_env("GEMINI_API_KEY", key)`.
+- **Breaking: `ChatResponse::usage()` is the turn's own tokens** for
+  Antigravity, no longer the session's sum so far. Migration: read the sum
+  from `agent.total_usage()`, and drop code that subtracts one turn's usage
+  from the next's.
 
 ### Fixed
 
@@ -83,6 +118,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A background command that ends between two `chat`s no longer answers the
   second one.** Its turn is one of `background_turns()`.
 - Two subagents whose tools wait on each other no longer deadlock.
+- `on_tool_error` fires for an Antigravity custom tool that fails, and its
+  text replaces the error. It fired only for the harness's own tools.
+- An Antigravity subagent's structured output and thoughts no longer appear
+  as the agent's in `structured_output()` and `thoughts()`.
+- An Antigravity conversation whose saved history is over 16 MiB can be
+  resumed.
 - The message of an API error whose body could not be read, and the warnings
   for a failed harness connection, name the underlying cause (#568).
 

@@ -282,7 +282,7 @@ let agent = AntigravityAgent::builder()
     .with_model(genai_rs::DEFAULT_MODEL)
     .with_system_instructions("You are a code-review assistant.")
     .with_workspace("/path/to/repo")
-    .add_tool(get_weather_declaration())               // same #[tool] fns as Interactions
+    .add_tool(GetWeatherCallable)                    // same #[tool] fns as Interactions
     .add_mcp_server(McpServer::stdio("uvx", ["mcp-server-git"]))
     .add_policy(policy::deny_all())
     .add_policy(policy::allow("get_weather"))
@@ -459,7 +459,7 @@ Lessons from 0.1.18, each now encoded somewhere:
   every agent with no toggle; 0.1.18 made them toggles defaulting off and
   made the system prompt depend on `agent_behavior` (autonomous by
   default, which suppresses `ask_question`). Every toggle is now written
-  explicitly, `schedule` stays off, and behavior is configurable.
+  explicitly, and behavior is configurable.
 
 Probing technique worth reusing: point `GeminiApiEndpoint.base_url` at a
 local capture server and read the harness's model request. It gives the
@@ -483,9 +483,9 @@ Process lifecycle findings (0.1.23, 2026-11-04, same technique):
 - With a custom `baseUrl` and no `apiKey` (or `apiKey: ""`, which proto3
   JSON treats as unset), the harness sends its own environment's
   `GEMINI_API_KEY` to that host. So `with_gemini_base_url` requires a
-  non-blank `with_api_key`, and while a base URL is set the bridge starts
-  the harness without `GEMINI_API_KEY` and `GOOGLE_API_KEY` in its
-  environment. Commands the harness runs inherit its environment.
+  non-blank `with_api_key`. Commands the harness runs inherit its
+  environment, so whenever a key is configured the bridge starts the harness
+  without `GEMINI_API_KEY` and `GOOGLE_API_KEY` (D-084).
 
 Policy, subagent and sandbox findings (0.1.23, 2026-11-05, against a scripted
 model; the sandbox one on CI's runners):
@@ -764,7 +764,7 @@ own:
 | `Conversation.disconnect` | `shutdown` | |
 | `Conversation.wait_for_wakeup` | `background_turns()` | A stream of the turns the agent starts on its own. |
 | `Conversation.history`, `Conversation.clear_history`, `Conversation.turn_count`, `Conversation.compaction_indices` | Not modeled | The SDK's own bookkeeping over the steps it has received. genai-rs keeps none, so there is nothing to clear: keep the `start_turn` events you need, and take compaction step indices from `on_compaction`. A resumed conversation's history is `initial_history()`. |
-| `Conversation.total_usage`, `Conversation.trajectory_usages` | Not modeled | Sums of the per-turn usage: add up `ChatResponse::usage()`. Usage is not split per subagent trajectory. |
+| `Conversation.total_usage`, `Conversation.trajectory_usages` | `AntigravityAgent::total_usage`, `usage_by_trajectory` | Both can be read at any time, also after a failure. |
 | `Conversation.is_idle`, `Conversation.wait_for_idle` | Not modeled | A turn borrows the agent mutably, so nothing else can run on it mid-turn; `chat` returns once the agent is idle. |
 | `Conversation.connection` | Not modeled | The SDK's transport object; genai-rs's session is internal. |
 
@@ -779,7 +779,7 @@ own:
 | `BuiltinTools.LIST_DIR`, `BuiltinTools.SEARCH_DIR`, `BuiltinTools.FIND_FILE`, `BuiltinTools.VIEW_FILE`, `BuiltinTools.CREATE_FILE`, `BuiltinTools.EDIT_FILE`, `BuiltinTools.RUN_COMMAND`, `BuiltinTools.ASK_QUESTION`, `BuiltinTools.INVOKE_SUBAGENT`, `BuiltinTools.GENERATE_IMAGE`, `BuiltinTools.SEARCH_WEB`, `BuiltinTools.READ_URL_CONTENT`, `BuiltinTools.FINISH` | `BuiltinTool::*` | Same wire names. |
 | `BuiltinTools.START_SUBAGENT` | `policy::*("start_subagent")` | A policy alias for `invoke_subagent`, as Python keeps the enum alias. |
 | `types.normalize_builtin_tool_name` | Not modeled | Maps the deprecated `start_subagent` to `invoke_subagent`; genai-rs's policies take either name. |
-| `BuiltinTools.SCHEDULE` | Not modeled | Written disabled. A timer it set would start a turn that `background_turns()` yields: the harness echoes what woke it as a step (D-083). |
+| `BuiltinTools.SCHEDULE` | `BuiltinTool::Schedule` | Write-capable, so the safety gate asks for a policy. A timer that fires starts a turn that `background_turns()` yields (D-083). |
 | `BuiltinTools.read_only`, `BuiltinTools.none`, `BuiltinTools.all_tools` | `Capabilities::read_only`, `none`, `all` | genai-rs's read-only set keeps the three finders and leaves out `read_url_content` (egress) and `schedule`. |
 | `BuiltinTools.default`, `BuiltinTools.deprecated`, `BuiltinTools.file_tools`, `BuiltinTools.minimal`, `BuiltinTools.nondestructive` | Not modeled (presets) | Tool lists; build them with `Capabilities::none().enable(..)`. |
 | `CapabilitiesConfig.run_command_config`, `SubagentCapabilities.run_command_config`, `RunCommandConfig.timeout_seconds`, `RunCommandConfig.enable_daemons`, `RunCommandConfig.enable_sandbox` | `Capabilities::with_run_command(RunCommandOptions)` | Timeout kills the command; daemons add `IsDaemon` to the schema. |
@@ -971,9 +971,31 @@ Revisit if a release brings the mode back (the release watch reports any
 `use_interactions_api` in a new wheel) or the bespoke proto shows signs of
 deprecation.
 
+### Hook arguments, failures and usage (0.1.24, 2026-12-25)
+
+Against a scripted model:
+
+- The harness decodes a tool call's arguments ignoring the case of their
+  names, and takes the last of two that match: `{"AbsolutePath": a,
+  "absolutepath": b}` opens `b`, and the pre-tool callback is handed both. So
+  `ToolInvocation::path()` and `command_line()` read a name in any case, and
+  return `None` for one given twice.
+- `ToolResponse.errorMessage` makes a custom tool's call a failed one: the
+  tool-error callback fires, and its replacement text, or the message,
+  reaches the model. An `{"error": ..}` result does neither.
+- `usageUpdate` is cumulative over the session, per trajectory and in total,
+  and comes after each model call, before the state that ends the turn. The
+  initialization response carries the sums of a resumed conversation.
+- A `schedule` call takes `DurationSeconds` (a number) or `CronExpression`,
+  with `Prompt`, `TimerCondition`, `MaxIterations` and `IsDaemon`. A pending
+  timer that is not a daemon leaves the trajectory in
+  `STATE_WAITING_FOR_TASKS`; when it fires, the harness echoes a
+  `SOURCE_SYSTEM` step whose sender is `<conversation>/task-N`. It asks no
+  pre-turn callback for that turn. A halt cancels every timer.
+
 ### Still open
 
 - **`harness fetch`** (download + extract the matching wheel binary).
 - The not-modeled rows of the [parity table](#python-sdk-parity-google-antigravity-0123)
   that are product decisions: Vertex AI, the OpenAI-compatible and LiteRT
-  backends, workflows, and `schedule`.
+  backends, and workflows.

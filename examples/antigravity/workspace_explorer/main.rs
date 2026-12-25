@@ -72,7 +72,6 @@
 )]
 
 use futures_util::StreamExt;
-use genai_rs::CallableFunction;
 use genai_rs::antigravity::{
     AgentEvent, AntigravityAgent, Capabilities, PreToolDecision, ToolAction, policy,
 };
@@ -155,7 +154,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // Read-only builtins are exactly what an explorer needs; the file
         // tools below are all in this set.
         .with_capabilities(Capabilities::read_only())
-        .add_tool(RecordFindingCallable.declaration())
+        .add_tool(RecordFindingCallable)
         // Static policy: the shape of what may run.
         .add_policy(policy::deny_all())
         .add_policy(policy::allow("record_finding"))
@@ -167,29 +166,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // Dynamic gate: policies match on *names*, so they cannot express
         // "this particular call is bad". Content-based refusal lives here.
         .on_pre_tool(move |call| {
-            // The hook is consulted for harness builtins too, and it is
-            // handed the model's arguments under the harness's own schema
-            // names — on 0.1.18 `view_file` sends `AbsolutePath`, the
-            // finders `SearchDirectory`/`SearchPath` plus `Pattern`/`Query`.
-            // Reading only the custom tool's keys would silently allow every
-            // builtin (a missing key indexes to Null), so the gate would
-            // cover recording a secret but not *reading* one. (This list
-            // once held the action-record spellings, `file_path` and
-            // friends, and was dead for exactly that reason.)
-            const ARG_KEYS: [&str; 9] = [
-                "note",
-                "file",
-                "AbsolutePath",
-                "DirectoryPath",
-                "SearchDirectory",
-                "SearchPath",
-                "Pattern",
-                "Query",
-                "file_path",
-            ];
-            let looks_secret = ARG_KEYS
+            // The hook is consulted for harness builtins too, so it covers
+            // reading a secret as well as recording one: the custom tool's
+            // arguments, the finders', and the path a file tool works on.
+            let path = call.path().map(|path| path.to_string_lossy());
+            let looks_secret = ["note", "file", "Pattern", "Query"]
                 .iter()
-                .filter_map(|k| call.args[*k].as_str())
+                .filter_map(|key| call.args[*key].as_str())
+                .chain(path.as_deref())
                 .any(|s| {
                     let s = s.to_lowercase();
                     s.contains("secret") || s.contains("api_key") || s.contains("password")

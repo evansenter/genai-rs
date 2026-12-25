@@ -4499,3 +4499,42 @@ and `tests/antigravity_scripted/background.rs` the bugs above. Per D-011:
 | `initialize`, `start_session`, `src/antigravity/agent/session_lifecycle.rs` | `src/antigravity/agent/opening.rs` |
 | `end_session`, `src/antigravity/agent/session_lifecycle.rs` | `src/antigravity/driver/mod.rs` |
 | `next_trigger_turn`, `trigger_delivery`, `src/antigravity/agent/trigger_turn.rs` | removed |
+
+## D-084 — Antigravity settings that would do nothing fail at spawn, and usage is per turn (2026-12-25)
+
+**Context.** #535. Several Antigravity settings failed in silence or behind a
+`warn!`: a policy for `run_comand` never matched, a subagent nobody could
+invoke never ran, and `on_tool_error` never fired for a custom tool.
+`usage()` was the harness's session sum, so adding up turns counted the first
+one many times. And the harness, with a key in its configuration, still had
+the process's `GEMINI_API_KEY` in its environment, for any command the model
+ran to read.
+
+**Decision.**
+
+- A setting that cannot take effect is a `Config` error at `spawn()`. A policy
+  target is checked against the builtins, the agent's tools and its MCP
+  servers. `Policy::unlisted()` is the one way past the check, and it is on the
+  rule, so a typo in the next rule is still caught.
+- Usage reports are cumulative, so the client keeps the last one per
+  trajectory and gives each turn the growth. A subagent's growth goes to the
+  turn that delegated, the rest to the turn at work: with two turns open, a
+  plain before-and-after difference would count a subagent for both.
+- `add_tool` takes the callable and the agent dispatches to it. The process's
+  `#[tool]` registry is no longer consulted: a declaration without a function
+  behind it could be added, and failed only when the model called it. The
+  shared `Arc<dyn ..>` stays possible through impls of `CallableFunction` and
+  `ToolService` for `Arc`.
+- The harness's environment holds no API key when one is configured. A command
+  that needs one is given it by name, with `add_harness_env`.
+- The socket has no size limit. The peer is a process this client started, on
+  loopback, and a saved conversation comes back in one frame.
+- `ToolInvocation::path()` and `command_line()` return `None` when a call names
+  the argument twice in different case. The harness takes the last, and a gate
+  must not be shown the other.
+- `schedule` is offered, now that its turns are background turns (D-083). It
+  is write-capable, since it starts turns nobody asked for, which
+  `on_pre_turn` does not see.
+
+**Consequences.** Breaking (D-007); the changelog has each migration. A tool a
+newer harness adds needs `.unlisted()` in a policy until this crate lists it.

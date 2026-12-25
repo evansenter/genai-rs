@@ -326,15 +326,17 @@ That set deliberately differs from the Python SDK's `read_only()` in
 SDK now calls the three local finders deprecated, but the harness still
 serves them and a read-only agent without them can only open files by
 guessing paths; `read_url_content` is network egress, so it is
-write-capable here (like `search_web`); and `schedule` is not offered at
-all:
+write-capable here (like `search_web`); and `schedule` starts turns nobody
+asked for, so it is too:
 
-- **`schedule`** lets the agent schedule its own future turns. This client
-  drives one turn at a time and cannot observe a turn it did not start, so
-  a self-scheduled turn's events would be read as the next `chat`'s
-  response. It is always sent disabled.
+- **`schedule`** (`BuiltinTool::Schedule`) lets the agent set timers and cron
+  jobs. Each one that fires is a turn of the agent's own, which
+  [`background_turns`](#background-turns) yields, with a `TurnOrigin::Task`.
+  Until then `response.has_pending_tasks()` is true. A timer lasts as long
+  as the session: `shutdown()` ends it, and so does any
+  [cancel](#cancelling).
 - **`manage_task`** (list/kill background tasks) is enabled exactly when
-  `run_command` is, as in the Python SDK.
+  `run_command` or `schedule` is.
 
 Every toggle is written explicitly, disabled ones included. Harness 0.1.18
 treats an omitted toggle as off, but 0.1.10 had no toggle for `manage_task`
@@ -345,7 +347,7 @@ read-only one — so what "omitted" means is not something to rely on.
 
 Enabling any write-capable builtin (`run_command`, `edit_file`,
 `create_file`, `generate_image`, `search_web`, `read_url_content`,
-`invoke_subagent`, `ask_question` — everything outside the read-only set)
+`invoke_subagent`, `ask_question`, `schedule` — everything outside the read-only set)
 or any MCP server **without a policy or pre-tool hook** is an error at
 `spawn()` time — the same guard the Python SDK enforces. Add
 `policy::allow_all()` for autonomous agents, or a deny-by-default rule set.
@@ -379,10 +381,8 @@ let builder = AntigravityAgent::builder()
     .add_policy(policy::allow("get_weather"))       // a custom tool
     .add_policy(policy::confirm("run_command"))     // defer to on_pre_tool
     .on_pre_tool(|call| {
-        // The model's own argument names (see "What a hook is handed").
-        // A missing key must fail closed: `unwrap_or("")` here would
-        // wave every call through if the harness renamed the argument.
-        match call.args["CommandLine"].as_str() {
+        // `None` (no readable command) must fail closed.
+        match call.command_line() {
             Some(cmd) if !cmd.contains("rm ") => genai_rs::antigravity::PreToolDecision::Allow,
             _ => genai_rs::antigravity::PreToolDecision::deny("no deletions"),
         }
@@ -420,7 +420,12 @@ Rules:
   `git_admin`. A full `mcp_<server>_<tool>` name can still be read two ways
   when one server's name plus `_` starts another's (`git`, `git_admin`);
   `spawn()` warns about such pairs. `start_subagent`, the subagent
-  builtin's pre-0.1.18 name, still targets `invoke_subagent`.
+  builtin's pre-0.1.18 name, still targets `invoke_subagent`. A
+  `BuiltinTool` works as a target too: `policy::allow(BuiltinTool::ViewFile)`.
+- **A target that names no tool the agent could have is an error at
+  `spawn()`**, which suggests the closest names: a misspelled rule would
+  never match. So is a `*` anywhere but in the forms above.
+  `policy::deny("tool_of_a_newer_harness").unlisted()` lets a name through.
 
 ```rust,no_run
 # use genai_rs::antigravity::{AntigravityAgent, policy};
@@ -430,11 +435,8 @@ Rules:
 .add_policy(policy::allow("run_command"))
 .add_policy(
     policy::deny("run_command")
-        .when(|call| {
-            // A missing argument must deny: a renamed key would otherwise
-            // wave every call through.
-            call.args["CommandLine"].as_str().is_none_or(|cmd| cmd.contains("rm "))
-        })
+        // A command that cannot be read must be denied too.
+        .when(|call| call.command_line().is_none_or(|cmd| cmd.contains("rm ")))
         .with_reason("Deleting files is not allowed here."),
 )
 // Ask a person about edits, from state the handler already has.
@@ -487,14 +489,19 @@ record, `filePath`, `commandLine`, ...):
 | `create_file` | `TargetFile`, `CodeContent`, `Overwrite`, `Append` (0.1.23), ... |
 | `invoke_subagent` | `Subagents` (each with `TypeName`, `Prompt`, `Role`) |
 
+**Read the two a gate usually needs with `ToolInvocation::command_line()` and
+`path()`**, which know these names. Each is `None` when the call has no
+readable value, or names it twice, and a gate should refuse on `None`.
+
 Paths are plain absolute paths here, not `file://` URIs. For MCP tools the
 bridge unwraps the harness's `{"Arguments": .., "ServerName": ..,
 "ToolName": ..}` envelope, so the hook sees the tool's own arguments. The
 names are harness-internal and version-specific (read them off a
 `LOUD_WIRE=callHookRequest` trace), so **write gates that fail closed** on a
 missing key: a check that indexes a key which is not there sees `Null` and,
-written the obvious way, allows everything. Both path-gating examples in
-this repository shipped that bug against 0.1.18 before it was caught.
+written the obvious way, allows everything. The harness also ignores the
+case of a name and takes the last of two that match, so `args["AbsolutePath"]`
+can show a gate a different file from the one it opens.
 
 The bridge fails closed on the case it can see: when the harness sends
 arguments that are not valid JSON, a call that a pre-tool hook would judge
@@ -564,7 +571,9 @@ The `ask_question` builtin lets the agent pause a turn to ask the user
 questions (multiple-choice, optionally multi-select). Three things must line
 up for a question to reach you:
 
-1. **The builtin is enabled.** It is off in the default read-only set.
+1. **The builtin is enabled**, on the agent or a subagent. It is off in the
+   default read-only set, and `spawn()` refuses an `on_questions` hook
+   without it.
 2. **The agent behavior is `Interactive`.** The harness default
    (autonomous) prompt tells the model nobody will answer, so it asks in
    prose instead of calling the tool; `spawn()` warns about this
@@ -655,9 +664,9 @@ by the turn deadline like the rest:
 |--------|-------|------------|
 | `on_session_start` | once, before `spawn()` returns | — |
 | `on_session_end` | during `shutdown()` (not on drop) | — |
-| `on_pre_turn` | before each turn, with the user's text; not consulted on trigger turns (harness 0.1.23, see [Triggers](#triggers)) | `TurnDecision::Deny` fails the turn with `AntigravityError::Turn` of kind `TurnFailure::Denied`, the reason as its message; the agent stays usable |
+| `on_pre_turn` | before each turn, with the user's text; not consulted on the turns the agent starts itself, for a trigger, a timer or a background command (see [Background turns](#background-turns)) | `TurnDecision::Deny` fails the turn with `AntigravityError::Turn` of kind `TurnFailure::Denied`, the reason as its message; the agent stays usable |
 | `on_post_turn` | after each turn, with its response text | — |
-| `on_tool_error` | when a tool call fails | `Some(text)` replaces the error the model sees |
+| `on_tool_error` | when a tool call fails, a custom tool's included | `Some(text)` replaces the error the model sees |
 | `on_compaction` | when the harness compacts the history | — |
 | `on_stop` | when a turn is about to end | `StopDecision::Continue { reason }` adds `reason` as an instruction and calls the model again, in the same turn |
 
@@ -680,7 +689,7 @@ by the turn deadline like the rest:
 
 `on_stop` must stop eventually: check `continuation_count`, or the turn runs
 until its deadline. The order within a turn, as 0.1.23 calls them: pre-turn
-(except on a trigger turn), then the tool hooks and tool errors as calls
+(except on a turn the agent starts itself), then the tool hooks and tool errors as calls
 happen, then stop (again after each continue), then post-turn.
 
 A turn that is over on this side (cancelled, dropped, or past its
@@ -695,11 +704,12 @@ any other is logged.
 
 ## Custom tools — the same `#[tool]` functions as the Interactions API
 
-Tool declarations are the crate's ordinary `FunctionDeclaration`; dispatch
-reuses the global `#[tool]` registry and `ToolService`:
+`add_tool` takes the `<Name>Callable` that `#[tool]` generates, or a
+`CallableFunction` of your own; `add_tool_service` takes a `ToolService`, whose
+tools share state. The agent calls exactly what you add. When two tools have
+one name, the last added wins, with a warning:
 
 ```rust,no_run
-use genai_rs::CallableFunction;
 use genai_rs::antigravity::AntigravityAgent;
 use genai_rs_macros::tool;
 
@@ -709,19 +719,23 @@ fn get_weather(city: String) -> String {
     format!("Sunny and 22C in {city}")
 }
 
-# let my_service: std::sync::Arc<dyn genai_rs::ToolService> = unimplemented!();
+# struct Orders;
+# impl genai_rs::ToolService for Orders {
+#     fn tools(&self) -> Vec<std::sync::Arc<dyn genai_rs::CallableFunction>> { Vec::new() }
+# }
+# let orders = Orders;
 let builder = AntigravityAgent::builder()
-    .add_tool(GetWeatherCallable.declaration())     // #[tool] machinery
-    .add_tool_service(my_service)                   // stateful ToolService
+    .add_tool(GetWeatherCallable)    // from #[tool]
+    .add_tool_service(orders)        // a ToolService, or an Arc of a shared one
     // ...
     ;
 # let _ = builder;
 ```
 
 When the model calls a custom tool, the crate checks policies, executes your
-function, and replies to the harness automatically. Failures become
-`{"error": ...}` results the model can react to — the turn is never
-deadlocked by a failing tool.
+function, and replies to the harness automatically. A tool that returns `Err`
+or panics is a failed call: `on_tool_error` fires, the model reads the error,
+and the turn goes on. An `Ok` value is a result, whatever it says.
 
 ## MCP servers
 
@@ -759,12 +773,11 @@ call, where a slower call comes back to the model as an error.
 
 Static subagents run in their own trajectory with their own instructions and
 tool set; the parent model delegates to them through the `invoke_subagent`
-builtin. That builtin is **off** in the default read-only capability set and
-is write-capable, so enabling it requires a policy or pre-tool hook (the
-spawn-time safety gate):
+builtin. That builtin is **off** in the default read-only capability set, and
+`spawn()` refuses a subagent without it. It is write-capable, so enabling it
+requires a policy or pre-tool hook (the spawn-time safety gate):
 
 ```rust,no_run
-use genai_rs::CallableFunction;
 use genai_rs::antigravity::{AntigravityAgent, BuiltinTool, Capabilities, Subagent, policy};
 # use genai_rs_macros::tool;
 # /// Classifies a finding's severity.
@@ -772,7 +785,7 @@ use genai_rs::antigravity::{AntigravityAgent, BuiltinTool, Capabilities, Subagen
 # fn severity_classifier(category: String) -> String { category }
 
 let builder = AntigravityAgent::builder()
-    .add_tool(SeverityClassifierCallable.declaration())   // parent registration
+    .add_tool(SeverityClassifierCallable)   // parent registration
     .add_subagent(
         Subagent::new("auditor")
             .with_description("Audits one file for security issues.")
@@ -810,9 +823,9 @@ Rules (matching the reference SDK):
   is added to the harness's subagent prompt, `SystemInstructions::custom`
   replaces it.
 - Subagent capabilities default to the read-only builtin set.
-  `invoke_subagent` inside a subagent takes effect only with
-  `with_max_subagent_depth(2)` or more on the agent (the harness default is
-  one level); otherwise it is turned off with a `warn!`.
+  `invoke_subagent` inside a subagent needs `with_max_subagent_depth(2)` or
+  more on the agent (the harness default is one level); `spawn()` refuses it
+  otherwise.
 - `Subagent::with_model(name)` runs a subagent on another model, through
   the parent's endpoint. `with_allowed_subagents([..])` on the agent or a
   subagent limits which subagents it may invoke (names are checked at
@@ -1029,7 +1042,31 @@ let agent = AntigravityAgent::builder()
 # }
 ```
 
+## Token usage
+
+`response.usage()` is what that turn used, its subagents included.
+`agent.total_usage()` is the session's sum, a resumed conversation's earlier
+use included, and `agent.usage_by_trajectory()` splits it by trajectory id, one
+for the agent (`conversation_id()`) and one for each subagent. Both can be read
+at any time, also after a turn failed or the session ended:
+
+```rust,no_run
+# async fn run(agent: genai_rs::antigravity::AntigravityAgent) -> Result<(), Box<dyn std::error::Error>> {
+if let Err(error) = agent.chat("Audit this repo.").await {
+    let spent = agent.total_usage().and_then(|usage| usage.total_token_count);
+    eprintln!("failed after {} tokens: {error}", spent.unwrap_or(0));
+}
+# Ok(())
+# }
+```
+
+A turn's share is what the harness reported while the turn was at work. A
+subagent's goes to the turn that delegated, even when another turn is running.
+
 ## Structured output
+
+`structured_output()` is the agent's own result; a subagent's is not
+reported as the agent's.
 
 ```rust,no_run
 # use genai_rs::antigravity::AntigravityAgent;
@@ -1127,10 +1164,14 @@ let builder = AntigravityAgent::builder()
   GitHub's Ubuntu 24.04 runners, a sandboxed command fails rather than
   running unsandboxed (harness 0.1.23).
 - **`with_session_continuation`**: `SessionContinuation::Resume` makes
-  `spawn()` fail when the conversation id is not saved; `CreateOnly` when
-  it is.
+  `spawn()` fail when the conversation id is not saved, or when there is no
+  `with_save_dir`; `CreateOnly` when it is saved.
 - **`add_harness_env(key, value)`** sets an environment variable for the
   harness, which `run_command` commands and stdio MCP servers inherit.
+- **Your API key stays out of that environment.** With `with_api_key`, the
+  harness starts without `GEMINI_API_KEY` and `GOOGLE_API_KEY`, so a command
+  the model runs cannot read them. A command that does need a key gets it
+  with `add_harness_env("GEMINI_API_KEY", key)`.
 
 ## Triggers
 
@@ -1209,18 +1250,15 @@ Delivery semantics (see `antigravity::triggers` for details):
 - A delivered message starts a turn of the agent's own, which
   [`background_turns`](#background-turns) yields. A `chat` sent meanwhile
   waits for it to end.
-- `on_pre_turn` is not consulted on trigger turns (harness 0.1.23): a
-  trigger's turn runs without asking it, though its stop and post-turn
-  hooks run, so a pre-turn gate (a turn budget, say) does not see those
-  turns. Decide in the trigger whether to send; `spawn()` logs a warning
-  when `on_pre_turn` and a trigger are both set.
-  `test_scripted_a_trigger_turn_skips_the_pre_turn_hook` fails the day the
-  harness starts consulting it.
+- `on_pre_turn` does not see a trigger's turn (see
+  [Background turns](#background-turns)): decide in the trigger whether to
+  send.
 
 ## Background turns
 
 The agent starts turns without a message of yours: when a trigger sends it
-one, a timer it set fires, or a background command it started ends.
+one, a timer it set fires (`BuiltinTool::Schedule`), or a background command
+it started ends.
 `agent.background_turns()` is a stream of those, each an `AgentTurn` whose
 `origin()` is a `TurnOrigin`: `Trigger`, `Task { id }`, or `Unknown` for a
 sender this crate does not recognize.
@@ -1230,6 +1268,12 @@ sender this crate does not recognize.
   discarded.
 - From the call on, every turn is delivered, however late it is read. One
   that had begun before is not.
+- **`on_pre_turn` does not see them.** The harness runs these turns without
+  asking it, though their tool, stop and post-turn hooks run, so a pre-turn
+  gate (a turn budget, say) misses them. `spawn()` logs a warning when the
+  hook is set beside a trigger or `schedule`.
+  `test_scripted_a_trigger_turn_skips_the_pre_turn_hook` fails the day the
+  harness starts consulting it.
 - There is one subscriber at a time: a second call takes over, and the first
   stream ends.
 - Dropping a yielded turn before its end cancels it, with the session-wide
@@ -1315,11 +1359,8 @@ Gemini API host — a gateway or recording proxy — instead of
 in `x-goog-api-key`. It needs a non-empty `with_api_key`: without a
 configured key, or with an empty one, the harness falls back to its own
 environment's `GEMINI_API_KEY` and sends that to the custom host (harness
-0.1.23), so `spawn()` refuses the combination. As a second
-guard, while a base URL is set the harness starts with `GEMINI_API_KEY` and
-`GOOGLE_API_KEY` removed from its environment, so there is no key to fall
-back on; commands the agent runs (`run_command`) inherit that environment
-and don't see them either.
+0.1.23), so `spawn()` refuses the combination. It also refuses
+`add_harness_env` with either key variable there.
 
 Pointed at a local server that answers with scripted `streamGenerateContent`
 events, the real harness runs real builtins, hooks, policies, containment,
@@ -1435,7 +1476,8 @@ variants, never on message text. Key variants:
   `agent.is_alive()` is false by then. A trigger's `TriggerContext::send`
   gets it too.
 - `HarnessExited`: a failed exit on `shutdown()`, with `stderr`.
-- `Config`: spawn-time validation, including the safety gate.
+- `Config`: spawn-time validation: the safety gate, a policy for a tool that
+  does not exist, and a setting that would do nothing without another.
 - `Turn { kind, message }`: a failed turn (below).
 - `Timeout { operation, timeout }`: a turn past its `with_turn_timeout`
   budget, or a message to the harness past its own bound; `operation`
@@ -1454,8 +1496,8 @@ walks `source()` prints each cause once; one that prints only the top
 error shows the step that failed, not the cause. No variant converts from
 another error type with `?`: map your own I/O and JSON errors yourself.
 
-A custom tool that fails is not an error of the turn: the model gets
-`{"error": ...}` as the call's result, the error and each cause below it,
+A custom tool that fails is not an error of the turn: the model reads the
+error and each cause below it, or what `on_tool_error` puts in their place,
 and the turn goes on (see the custom tools section above). So does a call
 to a tool the agent does not have.
 
@@ -1518,7 +1560,6 @@ The ones a user is likeliest to look for:
 - **Only the bespoke `localharness` protocol**: 0.1.24 removed the
   harness's Interactions-mode transport, which never ran a turn (see the
   #494 decision in `docs/ANTIGRAVITY_BRIDGE_DESIGN.md`).
-- **No `schedule` builtin**: it is written disabled.
 - **On Windows a forced kill ends the harness only**: the `run_command`
   commands it started outlive a dropped agent there; call `shutdown()`
   (see [Quick start](#quick-start)).
