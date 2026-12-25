@@ -5,6 +5,7 @@
 use super::*;
 use crate::antigravity::protocol::{OutputEvent, OutputPayload, StepUpdate, TrajectoryStateUpdate};
 use crate::antigravity::protocol::{PreTurnArgs, StopReason, ToolCall};
+use crate::antigravity::usage::UsageLedger;
 use serde_json::{Value, json};
 
 // Captured 2026-12-25 from localharness 0.1.24 against a scripted model,
@@ -34,6 +35,7 @@ fn task_2() -> TurnOrigin {
 /// A session under test, and what came out of it.
 struct Session {
     segments: Segments,
+    usage: UsageLedger,
     now: Instant,
     frames: VecDeque<OutputEvent>,
     ends: Vec<(TurnId, Result<ChatResponse, AntigravityError>)>,
@@ -55,6 +57,7 @@ impl Session {
                 Arc::new(AtomicU64::new(100)),
                 Some(Duration::from_secs(300)),
             ),
+            usage: UsageLedger::default(),
             now: Instant::now(),
             frames: capture
                 .lines()
@@ -123,8 +126,8 @@ impl Session {
     /// Plays the capture's next message.
     fn play_one(&mut self) {
         let event = self.frames.pop_front().expect("a captured message left");
-        if let Some(usage) = event.usage_metadata {
-            self.segments.usage(usage);
+        if let Some(growth) = self.usage.record(&event) {
+            self.segments.usage(growth);
         }
         if let Some(payload) = event.payload {
             self.receive(payload);
@@ -1137,4 +1140,53 @@ fn test_a_fatal_model_error_fails_the_turn_and_the_session_at_the_step() {
     assert_eq!(session.failure(1).0, failure);
     assert_eq!(session.over, [failure]);
     assert_eq!(session.segments.close(), [2], "the driver fails the rest");
+}
+
+// =============================================================================
+// Usage
+// =============================================================================
+
+fn tokens(outcome: &Result<ChatResponse, AntigravityError>) -> Option<u64> {
+    let usage = outcome.as_ref().expect("a response").usage()?;
+    usage.total_token_count
+}
+
+#[test]
+fn test_each_turn_has_the_tokens_it_used_itself() {
+    // Every model call in the capture uses two tokens, and the harness
+    // reports the session's sum.
+    let mut session = Session::captured(BACKGROUND_COMMAND);
+    session.chat(1);
+    session.play_to(&TrajectoryState::WaitingForTasks);
+    session.chat(2);
+    session.play_to(&TrajectoryState::Idle);
+    let used: Vec<_> = session
+        .ends
+        .iter()
+        .map(|(id, outcome)| (*id, tokens(outcome)))
+        .collect();
+    // The delegating chat called the model twice: for the command, and for
+    // its answer.
+    assert_eq!(used, [(1, Some(4)), (2, Some(2)), (100, Some(2))]);
+    let total = session.usage.total().and_then(|u| u.total_token_count);
+    assert_eq!(total, Some(8));
+}
+
+#[test]
+fn test_a_subagents_tokens_go_to_the_turn_that_delegated() {
+    let mut session = Session::captured(SUBAGENT);
+    session.chat(1);
+    session.play_to(&TrajectoryState::WaitingForSubagents);
+    session.chat(2);
+    session.play_to(&TrajectoryState::Idle);
+    let used: BTreeMap<_, _> = session
+        .ends
+        .iter()
+        .map(|(id, outcome)| (*id, tokens(outcome)))
+        .collect();
+    // The first chat's three calls and its subagent's one; the second's one.
+    assert_eq!(used, BTreeMap::from([(1, Some(8)), (2, Some(2))]));
+    let by_trajectory = session.usage.by_trajectory();
+    assert_eq!(by_trajectory[MAIN].total_token_count, Some(8));
+    assert_eq!(by_trajectory[SUB].total_token_count, Some(2));
 }

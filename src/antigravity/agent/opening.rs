@@ -10,6 +10,7 @@ use crate::antigravity::protocol::{
 };
 use crate::antigravity::session::Session;
 use crate::antigravity::turn_requests::{ClientCode, Running};
+use crate::antigravity::usage::UsageLedger;
 use crate::antigravity::{AntigravityError, TurnFailure};
 
 /// How long the initialization may take, sending its message included,
@@ -28,10 +29,11 @@ pub(in crate::antigravity) struct Opening {
     pub(in crate::antigravity) initial_history: Vec<StepUpdate>,
     /// The OS command sandbox status the harness reported at init.
     pub(in crate::antigravity) sandbox_status: Option<protocol::SandboxStatus>,
+    pub(in crate::antigravity) usage: UsageLedger,
 }
 
 impl Opening {
-    pub(in crate::antigravity) const fn new(
+    pub(in crate::antigravity) fn new(
         harness: HarnessProcess,
         session: Session,
         client: ClientCode,
@@ -43,6 +45,7 @@ impl Opening {
             conversation_id: None,
             initial_history: Vec::new(),
             sandbox_status: None,
+            usage: UsageLedger::default(),
         }
     }
 
@@ -180,6 +183,7 @@ impl Opening {
             };
             match event.payload {
                 Some(OutputPayload::InitializeConversationResponse(response)) => {
+                    self.usage = UsageLedger::opened(&response);
                     self.conversation_id.clone_from(&response.cascade_id);
                     self.initial_history = response.history;
                     self.sandbox_status = response.sandbox_status;

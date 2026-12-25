@@ -10,11 +10,12 @@ use tokio::time::Instant;
 use super::{Dead, Effect, REFUSED, Run, Segments, Sender, Subagent, Turn, TurnId};
 use crate::antigravity::driver::echo::{Echo, echo_of};
 use crate::antigravity::protocol::{
-    self, CallHookRequest, OutputPayload, StepSource, StepState, StepTarget, StepUpdate,
-    TrajectoryState, TrajectoryStateUpdate,
+    CallHookRequest, OutputPayload, StepSource, StepState, StepTarget, StepUpdate, TrajectoryState,
+    TrajectoryStateUpdate,
 };
 use crate::antigravity::turn::{non_blank, step_key};
 use crate::antigravity::turn_requests::Request;
+use crate::antigravity::usage::{self, Growth};
 use crate::antigravity::{AgentEvent, AntigravityError, TurnFailure, TurnOrigin};
 
 impl Segments {
@@ -55,10 +56,24 @@ impl Segments {
         }
     }
 
-    /// Usage the harness reported beside a message's payload.
-    pub(in crate::antigravity::driver) fn usage(&mut self, usage: protocol::UsageMetadata) {
+    /// Gives the turns the tokens used since the last report: a subagent's
+    /// to the turn it works for, the rest to the turn at work.
+    pub(in crate::antigravity::driver) fn usage(&mut self, growth: Growth) {
+        let mut rest = growth.total;
+        for (trajectory, used) in growth.by_trajectory {
+            let Some(owner) = self.subagents.get(&trajectory).and_then(|s| s.owner) else {
+                continue;
+            };
+            if Some(owner) == self.current {
+                continue;
+            }
+            rest = usage::difference(&rest, Some(&used));
+            if let Some(turn) = self.turns.get_mut(&owner) {
+                usage::add(&mut turn.state.usage, &used);
+            }
+        }
         if let Some(turn) = self.current.and_then(|id| self.turns.get_mut(&id)) {
-            turn.state.usage = Some(usage);
+            usage::add(&mut turn.state.usage, &rest);
         }
     }
 

@@ -26,6 +26,7 @@ use super::harness_stderr::{StderrRing, lock_ring};
 use super::protocol::{InputEvent, LifecycleHook, OutputEvent, OutputPayload, StepState};
 use super::session::{SEND_TIMEOUT, Session};
 use super::turn_requests::{ClientCode, Note, Request, Running};
+use super::usage::UsageLedger;
 use super::{AgentEvent, AgentTurn, AntigravityError, ChatResponse, TurnOrigin};
 use crate::errors::ErrorChain;
 
@@ -133,6 +134,7 @@ pub(super) struct Shared {
     pub(super) alive: Arc<AtomicBool>,
     /// Whether the agent has nothing to do, for the file watch.
     pub(super) idle: watch::Sender<bool>,
+    pub(super) usage: UsageLedger,
 }
 
 pub(super) struct Driver {
@@ -285,8 +287,8 @@ impl Driver {
                 if self.over.is_some() {
                     return;
                 }
-                if let Some(usage) = event.usage_metadata {
-                    self.segments.usage(usage);
+                if let Some(growth) = self.shared.usage.record(&event) {
+                    self.segments.usage(growth);
                 }
                 if let Some(payload) = event.payload {
                     self.segments.receive(payload, Instant::now());

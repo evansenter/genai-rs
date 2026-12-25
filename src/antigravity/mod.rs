@@ -69,6 +69,7 @@ mod tools;
 pub mod triggers;
 mod turn;
 mod turn_requests;
+mod usage;
 
 pub use agent::AntigravityAgent;
 pub use agent_turn::{AgentTurn, BackgroundTurns, CancelHandle, TurnOrigin};

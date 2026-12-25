@@ -229,3 +229,28 @@ fn test_classify_error_severity() {
         assert_eq!(classify_error_severity(Some(code)), ErrorSeverity::Severe);
     }
 }
+
+#[test]
+fn test_a_subagents_finish_and_thoughts_are_not_the_agents() {
+    let step = |trajectory: &str, index: u32, output: &str, thinking: &str| -> StepUpdate {
+        serde_json::from_value(serde_json::json!({
+            "trajectoryId": trajectory, "stepIndex": index, "state": "STATE_DONE",
+            "source": "SOURCE_MODEL", "target": "TARGET_ENVIRONMENT",
+            "finish": {"outputString": output}, "thinking": thinking
+        }))
+        .unwrap()
+    };
+    let whose = TrajectoryRef::default();
+    let mut turn = TurnState::default();
+    let main = step("root", 1, r#"{"from": "agent"}"#, "agent thought");
+    turn.step(&main, &whose, true).unwrap();
+    // The subagent's comes last.
+    let sub = step("sub", 1, r#"{"from": "subagent"}"#, "subagent thought");
+    turn.step(&sub, &whose, false).unwrap();
+    let response = turn.take_response();
+    assert_eq!(
+        response.structured_output(),
+        Some(&serde_json::json!({"from": "agent"}))
+    );
+    assert_eq!(response.thoughts(), "agent thought");
+}

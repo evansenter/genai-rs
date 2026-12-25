@@ -6,7 +6,9 @@ use super::driver::{Command, Connection, Driver, Shared};
 use super::process::HarnessProcess;
 use super::prompt::{Prompt, user_input};
 use super::protocol::{self, StepUpdate};
+use super::usage::UsageLedger;
 use super::{AgentBuilder, AntigravityError, ChatResponse, TurnOrigin, triggers};
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -50,6 +52,7 @@ pub struct AntigravityAgent {
     initial_history: Vec<StepUpdate>,
     /// The OS command sandbox status the harness reported at init.
     sandbox_status: Option<protocol::SandboxStatus>,
+    usage: UsageLedger,
     /// The triggers' tasks; aborted on shutdown and on drop.
     trigger_tasks: Mutex<triggers::TriggerTasks>,
 }
@@ -106,6 +109,7 @@ impl AntigravityAgent {
                 ids: Arc::clone(&ids),
                 alive: Arc::clone(&alive),
                 idle,
+                usage: opening.usage.clone(),
             },
         );
         let context = triggers::TriggerContext::new(watch_idle, trigger_delivery(&commands));
@@ -127,6 +131,7 @@ impl AntigravityAgent {
             conversation_id: opening.conversation_id,
             initial_history: opening.initial_history,
             sandbox_status: opening.sandbox_status,
+            usage: opening.usage,
             trigger_tasks: Mutex::new(trigger_tasks),
         }
     }
@@ -154,6 +159,27 @@ impl AntigravityAgent {
     #[must_use]
     pub fn sandbox_status(&self) -> Option<&protocol::SandboxStatus> {
         self.sandbox_status.as_ref()
+    }
+
+    /// The tokens the session has used so far, subagents' and the agent's
+    /// own turns' included. A resumed session goes on from its saved total.
+    /// `None` until the harness reports any.
+    ///
+    /// Can be read at any time: during a turn, after one that failed, and
+    /// once the session is over. For one turn's tokens see
+    /// [`ChatResponse::usage`].
+    #[must_use]
+    pub fn total_usage(&self) -> Option<protocol::UsageMetadata> {
+        self.usage.total()
+    }
+
+    /// [`total_usage`](Self::total_usage) by trajectory: the agent's own,
+    /// under its [`conversation_id`](Self::conversation_id), and each
+    /// subagent's, under the id its events carry
+    /// ([`TrajectoryRef::id`](super::TrajectoryRef::id)).
+    #[must_use]
+    pub fn usage_by_trajectory(&self) -> BTreeMap<String, protocol::UsageMetadata> {
+        self.usage.by_trajectory()
     }
 
     /// The `google-antigravity` version of the running harness, read from

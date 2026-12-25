@@ -44,20 +44,25 @@ impl ChatResponse {
         &self.text
     }
 
-    /// Concatenated thinking text from the turn's completed steps.
+    /// Concatenated thinking text from the agent's completed steps of the
+    /// turn. A subagent's thinking arrives only as
+    /// [`AgentEvent::ThinkingDelta`], which names its trajectory.
     #[must_use]
     pub fn thoughts(&self) -> &str {
         &self.thoughts
     }
 
-    /// Token usage reported for the turn (last report wins).
+    /// The tokens this turn used, its subagents' included. `None` when the
+    /// harness reported none. For the whole session, and for a turn that
+    /// failed, see
+    /// [`AntigravityAgent::total_usage`](super::AntigravityAgent::total_usage).
     #[must_use]
     pub fn usage(&self) -> Option<&protocol::UsageMetadata> {
         self.usage.as_ref()
     }
 
     /// Structured output from the agent's `finish` action, when a response
-    /// schema was configured.
+    /// schema was configured. A subagent's own `finish` is not it.
     #[must_use]
     pub fn structured_output(&self) -> Option<&Value> {
         self.structured_output.as_ref()
@@ -228,6 +233,7 @@ pub(super) struct TurnState {
     thought_steps: HashSet<StepKey>,
     final_text: Option<String>,
     thoughts: String,
+    /// What the harness's usage reports have grown by for this turn.
     pub(super) usage: Option<protocol::UsageMetadata>,
     structured_output: Option<Value>,
     errors: Vec<String>,
@@ -303,8 +309,10 @@ impl TurnState {
             }
         }
 
-        // Structured output from the finish action.
-        if let Some(finish) = &step.finish
+        // Structured output from the finish action: the agent's, as a
+        // subagent finishes with one of its own.
+        if is_main
+            && let Some(finish) = &step.finish
             && let Some(output) = &finish.output_string
             && !output.is_empty()
         {
@@ -319,8 +327,9 @@ impl TurnState {
         // model reacts).
         self.record_step_errors(step, &step_key, trajectory, is_main)?;
 
-        // Thinking text accumulates from completed steps.
-        if step.state == Some(StepState::Done)
+        // The agent's thinking text accumulates from completed steps.
+        if is_main
+            && step.state == Some(StepState::Done)
             && let Some(thinking) = &step.thinking
             && !thinking.is_empty()
             && self.thought_steps.insert(step_key)
