@@ -5,8 +5,7 @@
 use super::triggers::WireCapture;
 use super::*;
 use genai_rs::antigravity::{
-    AgentTurn, BackgroundTurns, CancelHandle, RunCommandOptions, TurnDecision, TurnOrigin,
-    protocol::TrajectoryState,
+    AgentTurn, BackgroundTurns, CancelHandle, TurnDecision, TurnOrigin, protocol::TrajectoryState,
 };
 use tokio::sync::Barrier;
 
@@ -51,7 +50,9 @@ fn commanding_agent(fake: &FakeGemini, cwd: &std::path::Path) -> AgentBuilder {
     scripted_agent(fake)
         .add_workspace(cwd.to_string_lossy())
         .with_capabilities(
-            Capabilities::all().with_run_command(RunCommandOptions::new().with_daemons(true)),
+            Capabilities::all().with_run_command(
+                genai_rs::antigravity::RunCommandOptions::new().with_daemons(true),
+            ),
         )
         .add_policy(policy::allow_all())
 }

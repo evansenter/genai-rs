@@ -225,7 +225,7 @@ impl Drop for Driver {
                     let _ = written.send(Err(self.connection_closed(why)));
                 }
                 Command::Cancel(_) | Command::Subscribe(_) | Command::Shutdown(_) => {}
-                #[cfg(test)]
+                #[cfg(all(test, unix))]
                 Command::Panic => {}
             }
         }
