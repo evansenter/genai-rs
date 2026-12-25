@@ -67,6 +67,8 @@ pub(super) enum Command {
     /// End the session and stop, then say so.
     Shutdown(oneshot::Sender<()>),
     /// Break the driver, as a bug in it would.
+    // Two attributes, here and on the two arms: Clippy takes only a plain
+    // `cfg(test)` for test code, where a panic is allowed.
     #[cfg(test)]
     #[cfg(unix)]
     Panic,

@@ -69,6 +69,8 @@ enum Fate {
 /// on, which keeps the main trajectory from going idle. The first chat ends
 /// with `reply` all the same.
 async fn assert_not_held(fate: Fate, reply: &str) {
+    let long_started = Started::default();
+    let marks = long_started.clone();
     let stopped = Arc::new(Mutex::new(String::new()));
     let to_stop = Arc::clone(&stopped);
     let fake = FakeGemini::routed(move |request, _| {
@@ -101,6 +103,7 @@ async fn assert_not_held(fate: Fate, reply: &str) {
             };
         }
         if first.contains("long-8104") {
+            marks.mark();
             return ModelTurn::text("long-done-8109").delayed(LONG);
         }
         match fate {
@@ -131,7 +134,15 @@ async fn assert_not_held(fate: Fate, reply: &str) {
         took < LONG / 2,
         "{fate:?}: held for the long subagent: {took:?}"
     );
-    // The long one was still at work: its turn is there to cancel.
+    // The first turn can end before the long one's first model call.
+    let has_started = async {
+        while long_started.at().is_none() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(LONG / 2, has_started)
+        .await
+        .expect("the long subagent works");
     two.cancel();
     assert!(
         two.response()
