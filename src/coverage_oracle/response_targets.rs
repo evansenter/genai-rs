@@ -91,7 +91,7 @@ pub(super) struct Target {
 }
 
 pub(super) fn targets() -> Vec<Target> {
-    use crate::agents::{Agent, AgentListResponse};
+    use crate::agents::{Agent, AgentListResponse, AgentTemplate, AgentTemplateListResponse};
     use crate::credentials::{Credential, CredentialListResponse};
     use crate::decisions::CreateDecisionResponse;
     use crate::environments::{
@@ -176,6 +176,18 @@ pub(super) fn targets() -> Vec<Target> {
             Some("agents.AgentListResponse"),
             Some("ListAgentsResponse"),
             probe::<AgentListResponse>,
+        ),
+        t(
+            "AgentTemplate",
+            Some("agents.AgentTemplate"),
+            Some("AgentTemplate"),
+            probe::<AgentTemplate>,
+        ),
+        t(
+            "AgentTemplateListResponse",
+            Some("agents.AgentTemplateListResponse"),
+            Some("ListAgentTemplatesResponse"),
+            probe::<AgentTemplateListResponse>,
         ),
         t(
             "Environment",

@@ -6,6 +6,7 @@ methods are the resource's verbs:
 | Accessor | Handle | Resource |
 |----------|--------|----------|
 | `client.agents()` | `Agents` | `/v1beta/agents` |
+| `client.agents().templates()` | `AgentTemplates` | `/v1beta/agents/templates` |
 | `client.interactions()` | `Interactions` | a stored interaction, by id |
 | `client.webhooks()` | `Webhooks` | `/v1beta/webhooks` |
 | `client.triggers()` | `Triggers` | `/v1beta/triggers` and their executions |
@@ -19,6 +20,7 @@ methods are the resource's verbs:
 | `client.file_search_stores().documents()` | `FileSearchDocuments` | a store's documents |
 
 A nested resource is a plain accessor that binds no ID:
+`client.agents().templates()` takes a template's bare ID,
 `client.environments().files()` takes the environment ID in each method, as
 in Python, and `client.file_search_stores().documents()` takes the store
 name to list and a document's full name otherwise. Lists return a builder
@@ -62,7 +64,19 @@ become `with_*` setters.
 | `client.agents.get(id)` | `client.agents().get(id)` |
 | `client.agents.list(page_size=, page_token=, parent=)` | `client.agents().list().with_page_size(n).with_page_token(t).send()` (no `parent`: see below) |
 | (no equivalent) | `client.agents().list().pages()` / `.items()` |
+| `client.agents.create(id=..., template="t@v1")` / `template="t"` | `client.agents().create(&Agent::from_template(id, AgentTemplateRef::pinned("t", 1)))` / `AgentTemplateRef::latest("t")` |
+| `client.agents.create(..., environment=e)` | `Agent::new(id, base_agent).with_environment(e)` |
+| `client.agents.list(template=t)` | `client.agents().list().with_template(t).send()` |
+| `client.agents.update(id, update_mask=, description=, ...)` | `client.agents().update(id, &AgentUpdate::new().with_description(d).with_update_mask(m))` |
 | `client.agents.delete(id)` | `client.agents().delete(id)` |
+| `client.agents.templates.create(id=, base_agent=, ...)` | `client.agents().templates().create(&CreateAgentTemplateRequest::new(base_agent).with_id(id)...)` |
+| `client.agents.templates.create(from_agent=a)` | `client.agents().templates().create(&CreateAgentTemplateRequest::from_agent(a))` |
+| `client.agents.templates.get(id)` | `client.agents().templates().get(id)` |
+| `client.agents.templates.get("t@v1")` | `client.agents().templates().get_version("t", 1)` |
+| `client.agents.templates.list(page_size=, page_token=)` | `client.agents().templates().list().with_page_size(n).with_page_token(t).send()` |
+| (no equivalent) | `client.agents().templates().list().pages()` / `.items()` |
+| `client.agents.templates.update(id, update_mask=, ...)` | `client.agents().templates().update(id, &AgentTemplateUpdate::new().with_system_instruction(s).with_update_mask(m))` |
+| `client.agents.templates.delete(id)` | `client.agents().templates().delete(id)` |
 | `client.interactions.create(...)` | `client.interaction()...create()` (the builder) or `client.execute(request)`; unchanged, on `Client` |
 | `client.interactions.create(..., stream=True)` | `client.interaction()...create_stream()` or `client.execute_stream(request)`; unchanged, on `Client` |
 | `client.interactions.get(id)` | `client.interactions().get(id)` |

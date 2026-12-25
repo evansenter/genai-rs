@@ -4430,3 +4430,35 @@ moved out. Its public path is unchanged. Per D-011:
 | Was in | Now in |
 |--------|--------|
 | `next_trigger_turn`, `trigger_delivery`, `src/antigravity/agent.rs` | `src/antigravity/agent/trigger_turn.rs` |
+
+## D-084 — A template reference is a type, and no string converts to it (2026-12-25)
+
+**Context.** The API writes a template's ID with its version in one string
+(`reviewer@v2`), as a template's `id` and as `Agent.template`. A bare ID
+there means `@latest`, so an agent made with one silently changes at the
+template's next update; and update and delete refuse an ID with a version,
+so passing back the `id` a create returned is a 400.
+
+**Decision.** Both fields are an `AgentTemplateRef`, made only with
+`pinned(id, version)` or `latest(id)`: there is no `From<&str>`, so the
+choice is always written down. It keeps the wire string whole, so an
+unknown suffix is written back unchanged. The handle takes bare IDs
+(`&str`, as D-016 has it), which `AgentTemplate::template_id` gives; the
+type keeps a versioned `id` from being passed by mistake. One version is
+read with its own verb, `get_version`. Splitting `id` into two fields of
+`AgentTemplate` was the alternative; it would have needed hand-written serde
+and left `Agent.template` to be split anyway.
+
+`Agent::from_template` is a constructor rather than a setter, since the API
+refuses a template beside nearly every other field. `with_update_mask`
+follows `WebhookUpdate`'s, though this endpoint applies the mask, and clears
+what it names and the body leaves out.
+
+The types are in `src/agents/`, beside `src/agents.rs`. Three moves made room
+under D-014 and D-008 (D-011):
+
+| Was in | Now in |
+|--------|--------|
+| `agents()`, `src/coverage_oracle/request/bodies.rs` | `src/coverage_oracle/request/agents.rs` |
+| `verbs_with_a_body_are_found_*`, `tests/request_wire_oracle.rs` | `tests/request_wire_oracle/body_verbs.rs` |
+| the agents resource's live tests, `tests/webhooks_and_agents_tests.rs` | `tests/agents_tests.rs` |

@@ -42,6 +42,8 @@ mod source_scan;
 /// the oracle, or in a strategy it samples, fails
 /// [`request_values_are_full_literals`].
 pub(in crate::coverage_oracle) const TRUSTED: &[Allowed] = &[
+    ("AgentTemplateRef::latest", TEMPLATE_REF),
+    ("AgentTemplateRef::pinned", TEMPLATE_REF),
     ("AntigravityConfig::fully_populated", AGENT_CONFIG),
     ("CodeMenderConfig::fully_populated", AGENT_CONFIG),
     ("DeepResearchConfig::fully_populated", AGENT_CONFIG),
@@ -68,6 +70,9 @@ pub(in crate::coverage_oracle) const TRUSTED: &[Allowed] = &[
          `Webhook` fails to compile there until it is sent or named output only.",
     ),
 ];
+
+/// Why the template references are trusted.
+const TEMPLATE_REF: &str = "A string on the wire, with no fields to leave unset.";
 
 /// Why the agent configs' `fully_populated()` is trusted.
 const AGENT_CONFIG: &str = "The config's fields are private, so its full literal sits \

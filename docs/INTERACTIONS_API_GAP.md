@@ -419,6 +419,81 @@ from here rather than repeated.
   answered with the same 400, so the check runs before the retirement does.
   The full agent runs in the live tests that use it (`credentials_tests`,
   `webhooks_and_agents_tests`), green on main's push run of 2026-11-14.
+- **Agent templates** (2026-12-25), under `/v1beta/agents/templates`:
+  create, get, list, patch and delete are all served.
+  - Create takes `base_agent`, or `from_agent` to copy an agent: all but
+    its description, and `400 'from_agent' cannot be combined with
+    'system_instruction'` beside a copied field; `description` is accepted
+    there. Without an `id` (or with an empty one) the API assigns a UUID; an
+    `id` with an `@` is `400 Template ID cannot contain a version suffix`,
+    and one in use a 409. `environment` must be a definition: an ID is
+    `400 'environment' must be a EnvironmentConfig`.
+  - Every PATCH makes a version, `@v2` and on, with its own `create_time`.
+    GET takes a bare ID or `@latest` (the newest), or `@v1`; `@v9` that was
+    never made is a 404, and `@1`, `@v01` or `@bogus` a `400 Invalid
+    template version suffix`. PATCH and DELETE refuse any suffix. The list
+    holds each template once, at its newest version.
+  - DELETE of a template an agent refers to is `400 Cannot delete agent
+    template ... still referenced by one or more agents`, and a second
+    DELETE is a 404. (DELETE of an agent ID that was never created is
+    `200 {}`.)
+  - Running a template is `400 '...' is an AgentTemplate, not an Agent.`
+- **Agents from a template** (2026-12-25): `template` with a bare ID is
+  stored as `@latest`. After a template update, the agent on `@latest` had
+  the new instruction and answered by it, and the one on `@v1` kept the old.
+  - Any field beside `template` but `description` is `400 Templated agents
+    cannot specify ...` (`base_agent` and `system_instruction` tried) or,
+    for `environment`, `400 'environment' cannot be specified when creating
+    an agent from a 'template'.`
+  - The agent reports the template's fields as its own, an `environment_id`,
+    and a `base_environment` holding the template's environment with
+    `mode: on_demand`, which reads into `RemoteEnvironment::extra`.
+  - The environment is made once, at the agent's create. After a PATCH of
+    the template's `environment`, the agent on `@latest`, and one on `@v1`
+    moved to `@v2`, showed the new sources in `base_environment` with
+    `environment_id` unchanged, and that environment still held the old
+    file, which an interaction with either agent printed.
+  - To get the new environment without a new agent: DELETE the agent's
+    environment, after which the agent has no `environment_id` (and none
+    from a PATCH of `template`), and an interaction with no `environment` is
+    `400 Missing required field 'environment'`. An interaction with
+    `{"type": "remote"}` then makes one from the current definition, and its
+    ID appears in `base_environment.environment_id`. Later interactions,
+    with `{"type": "remote"}` or no `environment`, run in it, after another
+    template update too, and deleting the agent deletes it.
+  - Other routes: an upload with `overwrite` into the agent's environment
+    was read by its next interaction, and an interaction given another
+    environment's ID ran there. A PATCH of the agent's `environment_id` is
+    `400 'environment_id' cannot be updated.`, and an interaction whose
+    `environment` has `sources` a `400 Request contains an invalid
+    argument.`
+  - `GET /agents?template=` filters: a bare ID lists every agent of the
+    template, `ID@latest` and `ID@v2` those holding that reference, and an
+    unknown one lists nothing.
+- **Agent update** (2026-12-25): PATCH applies the fields in the body. A
+  templated agent takes `template`, to change version only (`400 Cannot
+  change template ID of an existing agent.`), and `description`; a
+  standalone one refuses `template` (`400 Cannot set 'template' on a
+  standalone agent.`). `environment` is `400 'environment' cannot be
+  updated.`, and an empty body `400 At least one field to update must be
+  provided.` A standalone agent's new `base_environment` does take effect:
+  each interaction with `{"type": "remote"}` made an environment from the
+  definition current at the time.
+- **`update_mask` on agents and templates** (2026-12-25) is applied, where a
+  webhook's is ignored: a field in the body but not in the mask is ignored,
+  and one in the mask but not in the body is cleared, an empty body
+  included. `tools: []` without a mask counts as no field. A mask naming no
+  field of the resource is `400 Invalid update_mask`, and `template` and
+  `base_agent` cannot be cleared.
+- **`environment` on agent create** (2026-12-25) gives the agent an
+  environment, reported as `environment_id` (the field itself is not echoed).
+  An environment's ID, bare or in a definition, gives it a copy holding the
+  same files, and an unknown one is a 404. Beside `base_environment` it is
+  `400 Only one of 'environment' or 'base_environment' can be specified.` An
+  interaction with no `environment` ran in the agent's, and one with
+  `{"type": "remote"}` in a new one; a templated agent's ran in the agent's
+  own with `{"type": "remote"}` too. Deleting the agent deletes the
+  environment. `environment_id` sent on create is accepted and ignored.
 - **Environments** do not expire in practice: on 2026-11-01 environments
   created in July and August were still `active`, three months after last
   use.

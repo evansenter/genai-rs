@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Agent templates**: `client.agents().templates()` creates, reads, lists,
+  updates and deletes versioned agent definitions. `Agent::from_template()`
+  makes an agent that stays on one version (`AgentTemplateRef::pinned(id, 2)`)
+  or follows the newest (`AgentTemplateRef::latest(id)`), and
+  `agents().list().with_template(id)` lists a template's agents. See
+  `docs/AGENTS_AND_BACKGROUND.md` and the `agent_templates` example.
+- `agents().update(id, &AgentUpdate::new()...)` changes an agent, and
+  `with_update_mask()` can clear a field.
+- `Agent::with_environment()` gives an agent an environment of its own, and
+  `Agent::environment_id` and `Agent::template` are read. They used to land
+  in `extra`.
 - **Tool search**: mark functions `with_defer_loading(true)` and add
   `with_tool_search()`, and the model searches them server-side and loads
   only the declarations it needs, so a large tool set does not fill every

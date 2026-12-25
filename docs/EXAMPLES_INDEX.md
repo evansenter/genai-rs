@@ -87,6 +87,7 @@ clean exit means it worked. A cheap subset is smoke-run in CI
 | Example | Shows |
 |---------|-------|
 | `deep_research` | `DEFAULT_DEEP_RESEARCH_AGENT` in the background, polled with capped backoff that rides out transient errors and honors `Retry-After`, `interactions().cancel()` when the wait budget runs out |
+| `agent_templates` | `agents().templates()`: a versioned template, one agent pinned to a version and one following the newest, `AgentUpdate` to move the pinned one |
 | `webhooks_and_background` | Webhook CRUD / ping / secret rotation, per-request `webhook_config`, environments CRUD, `triggers().list()`. Without a key it prints the request shapes instead. |
 
 ## Applications

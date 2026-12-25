@@ -1,6 +1,7 @@
-//! Webhooks, agents, environments and triggers resources; per-request webhook
-//! routing; typed response formats; multi-speaker TTS; and the request
-//! parameters the Gemini API gates to Vertex.
+//! Webhooks, environments and triggers resources; the agents' own settings;
+//! per-request webhook routing; typed response formats; multi-speaker TTS;
+//! and the request parameters the Gemini API gates to Vertex. The agents
+//! resource is in `agents_tests.rs`.
 //!
 //! Gated capabilities are pinned by their specific rejection, so a schema
 //! regression or an unrelated failure cannot read as "not available".
@@ -28,8 +29,7 @@ use common::{
 use futures_util::{StreamExt, TryStreamExt};
 use genai_rs::{
     Agent, Content, DeepResearchConfig, InteractionInput, ResponseFormat, RetrievalConfig,
-    SpeechConfig, Tool, Visualization, Webhook, WebhookConfig, WebhookEvent, WebhookState,
-    WebhookUpdate,
+    SpeechConfig, Visualization, Webhook, WebhookConfig, WebhookEvent, WebhookState, WebhookUpdate,
 };
 
 /// A test webhook endpoint. Deliveries fail (no listener), which is fine for
@@ -289,152 +289,6 @@ async fn test_interaction_with_webhook_config() {
         }
         Err(e) => panic!("Request with webhook_config rejected: {e}"),
     }
-}
-
-// =============================================================================
-// Agents resource: create / get / list / delete
-// =============================================================================
-
-#[tokio::test]
-#[ignore = "Requires API key"]
-async fn test_agent_crud_lifecycle() {
-    let Some(client) = get_client() else {
-        println!("Skipping: GEMINI_API_KEY not set");
-        return;
-    };
-
-    // Unique per run: an existing id is a 409 (verified 2026-10-30), so a
-    // fixed id would fail after a run that died before cleanup, or alongside
-    // a concurrent CI run on the same key. The name also dates the agent
-    // for the leaked-resource janitor: agents carry no timestamp.
-    let agent_id = test_resource_name("agent");
-    let instruction = "You are a test agent that answers briefly.";
-    let description = "Integration-test agent created by genai-rs";
-    // Verified live 2026-10-30: `base_agent` is required and only the
-    // Antigravity agent is accepted. Through 2026-10-08 every create on a
-    // standard key was refused with a generic 400; it now succeeds.
-    let agent = Agent::new(&agent_id, genai_rs::DEFAULT_ANTIGRAVITY_AGENT)
-        .with_system_instruction(instruction)
-        .with_description(description)
-        .with_agent_config(
-            genai_rs::AntigravityConfig::new()
-                .with_model(genai_rs::DEFAULT_MODEL)
-                .with_max_total_tokens(50_000),
-        )
-        .add_tool(Tool::code_execution());
-
-    // Not retried: a retry after a lost response would 409 on the id.
-    let created = client.agents().create(&agent).await.expect("agents.create");
-    println!("Created agent: id={:?}", created.id);
-
-    let checks = async {
-        // Create echoes the agent.
-        assert_eq!(created.id.as_deref(), Some(agent_id.as_str()));
-        assert_eq!(
-            created.base_agent.as_deref(),
-            Some(genai_rs::DEFAULT_ANTIGRAVITY_AGENT)
-        );
-
-        // Get: the tools subset must round-trip intact.
-        let fetched = client.agents().get(&agent_id).await.expect("agents.get");
-        assert_eq!(fetched.id.as_deref(), Some(agent_id.as_str()));
-        assert_eq!(
-            fetched.base_agent.as_deref(),
-            Some(genai_rs::DEFAULT_ANTIGRAVITY_AGENT)
-        );
-        assert!(
-            matches!(fetched.tools.as_deref(), Some([Tool::CodeExecution { .. }])),
-            "agent tools must round-trip: {:?}",
-            fetched.tools
-        );
-        assert_eq!(fetched.system_instruction.as_deref(), Some(instruction));
-        assert_eq!(fetched.description.as_deref(), Some(description));
-        // The config is stored, the token cap as a string int64 (live
-        // 2026-11-05).
-        let config = fetched.agent_config.as_ref().expect("agent_config");
-        assert_eq!(config.config_type(), Some("antigravity"), "{config:?}");
-        assert_eq!(
-            config.as_value()["model"],
-            genai_rs::DEFAULT_MODEL,
-            "{config:?}"
-        );
-        assert_eq!(config.as_value()["max_total_tokens"], "50000", "{config:?}");
-
-        // Every page: agents leaked by runs that died before cleanup can
-        // push this one past the first.
-        let listed: Vec<Agent> = client
-            .agents()
-            .list()
-            .with_page_size(50)
-            .items()
-            .try_collect()
-            .await
-            .expect("agents.list");
-        println!("Listed {} agents", listed.len());
-        assert!(
-            listed
-                .iter()
-                .any(|a| a.id.as_deref() == Some(agent_id.as_str())),
-            "created agent should appear in list"
-        );
-    };
-    let outcome = futures_util::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(checks)).await;
-
-    let deleted = client.agents().delete(&agent_id).await;
-    if let Err(panic) = outcome {
-        std::panic::resume_unwind(panic);
-    }
-    deleted.expect("agents.delete");
-
-    // Deleted means gone.
-    match client.agents().get(&agent_id).await {
-        Err(genai_rs::GenaiError::Api {
-            status_code: 404, ..
-        }) => {}
-        other => panic!("expected 404 after delete, got {other:?}"),
-    }
-}
-
-#[tokio::test]
-#[ignore = "Requires API key"]
-async fn test_agent_list_streams_end_on_the_last_page() {
-    let Some(client) = get_client() else {
-        println!("Skipping: GEMINI_API_KEY not set");
-        return;
-    };
-
-    // The test key usually holds no agents (`{"agents": []}`, verified
-    // 2026-10-30), so this pins the end-of-list rule on a real response.
-    // Following several pages is covered offline in http_mock_resources.rs.
-    let pages: Vec<_> = client
-        .agents()
-        .list()
-        .with_page_size(2)
-        .pages()
-        .try_collect()
-        .await
-        .expect("agents.list pages");
-    println!(
-        "Listed {} page(s), {} agent(s)",
-        pages.len(),
-        pages.iter().map(|p| p.agents.len()).sum::<usize>()
-    );
-    let last = pages.last().expect("at least one page");
-    assert!(
-        last.next_page_token.as_deref().is_none_or(str::is_empty),
-        "the stream must end on a page without a token: {:?}",
-        last.next_page_token
-    );
-
-    let agents: Vec<_> = client
-        .agents()
-        .list()
-        .with_page_size(2)
-        .items()
-        .try_collect()
-        .await
-        .expect("agents.list items");
-    println!("Streamed {} agent(s)", agents.len());
 }
 
 // =============================================================================

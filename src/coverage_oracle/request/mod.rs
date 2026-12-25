@@ -19,6 +19,7 @@
 //! The reverse is checked too: every field of a request class that no value
 //! here sends is a known gap, listed below with its reason.
 
+mod agents;
 mod bodies;
 mod content;
 // Reads the response targets, which strict mode does not build.
@@ -41,13 +42,13 @@ use super::{Allowed, assert_clean};
 use crate::content::Content;
 use crate::proptest_tests as strategies;
 use crate::steps::Step;
+use agents::{agent_template_requests, agent_template_updates, agent_updates, agents};
 use bodies::{
-    agent_config_types, agent_configs, agent_requests, agents, credential_requests,
-    credential_updates, decision_requests, document_imports, document_uploads,
-    environment_requests, environment_specs, file_search_store_requests, file_uploads,
-    generation_configs, inputs, model_requests, response_formats, safety_settings, samples,
-    to_value, trigger_params, trigger_updates, values, voice_requests, webhook_config,
-    webhook_updates, webhooks,
+    agent_config_types, agent_configs, agent_requests, credential_requests, credential_updates,
+    decision_requests, document_imports, document_uploads, environment_requests, environment_specs,
+    file_search_store_requests, file_uploads, generation_configs, inputs, model_requests,
+    response_formats, safety_settings, samples, to_value, trigger_params, trigger_updates, values,
+    voice_requests, webhook_config, webhook_updates, webhooks,
 };
 use content::{contents, steps, tools};
 
@@ -191,6 +192,17 @@ fn cases() -> Vec<Case> {
         ),
         case("TriggerUpdate", "triggers.TriggerUpdate", trigger_updates()),
         case("Agent (create)", "agents.Agent", agents()),
+        case("AgentUpdate", "agents.AgentUpdate", agent_updates()),
+        case(
+            "CreateAgentTemplateRequest",
+            "agents.AgentTemplateCreateParams",
+            agent_template_requests(),
+        ),
+        case(
+            "AgentTemplateUpdate",
+            "agents.AgentTemplateUpdate",
+            agent_template_updates(),
+        ),
         case(
             "CreateEnvironmentRequest",
             "environments.CreateEnvironmentRequest",

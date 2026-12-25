@@ -13,12 +13,6 @@ const LIVE_FIELD: &str = "New in the 3.12.0 baseline, for live sessions, \
 /// Fields and values the crate does not model yet: the next modeling
 /// pass's work list, empty when the crate has caught up with the snapshot.
 pub(super) const GAPS: &[Allowed] = &[
-    ("agents.Agent.environment", GAP_FIELD),
-    ("Agent.environment", GAP_FIELD),
-    ("agents.Agent.environment_id", GAP_FIELD),
-    ("Agent.environment_id", GAP_FIELD),
-    ("agents.Agent.template", GAP_FIELD),
-    ("Agent.template", GAP_FIELD),
     ("environments.Environment.custom_config", GAP_FIELD),
     ("Environment.custom_config", GAP_FIELD),
     ("environments.Environment.mode", GAP_FIELD),

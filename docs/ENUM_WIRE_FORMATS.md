@@ -1144,6 +1144,20 @@ source, `"disabled"`, an allowlist with `transform`, and the id string form.
 `gcs`, `repository` and `skill_registry` sources and `base_environment` were
 not exercised.
 
+### Agent template reference
+
+`Agent.template` and a template's own `id` are one string, the template's ID
+and a version (`AgentTemplateRef`; live 2026-12-25):
+
+| Wire | Meaning |
+|------|---------|
+| `"reviewer@v2"` | Version 2. Versions count from 1, with no leading zero |
+| `"reviewer@latest"` | The newest version, following later ones |
+| `"reviewer"` | On a request, the same as `@latest`, and stored as that |
+
+A template is always served with its number (`"id": "reviewer@v2"`), never
+as `@latest`.
+
 ### Credentials
 
 `CredentialType` tags create bodies (`{"type": "bearer_token", "token": ...}`)
