@@ -116,7 +116,8 @@ Cargo feature, because it is not additive), unknown `Content` and
 `StepDelta`, `StreamChunk`, ...) keep an unknown type as `Unknown`. A
 known `StepDelta` holding a value strict mode rejects (an unknown
 `arguments.language`, an unknown content type in a summary) fails like the
-same value in a `Step`, naming the field. The CI `test-strict-unknown` job
+same value in a `Step`, naming the field, and so does a `processing` object
+with an unknown layer. The CI `test-strict-unknown` job
 runs this configuration.
 
 ### Unknown fields on known variants

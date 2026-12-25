@@ -294,7 +294,9 @@ impl<'de> Deserialize<'de> for VideoProcessing {
 
 /// Reads a `processing` union: a bare mode string (`mode`), or a
 /// `{"type": "static", ...}` object (`object`). Anything else, an object with
-/// a field the crate cannot read included, is kept whole through `unknown`.
+/// a field the crate cannot read included, is kept whole through `unknown`,
+/// but for a field that strict mode rejects (an unknown layer), which fails
+/// as it does in a `StepDelta`.
 pub(super) fn read_processing<'de, D: serde::Deserializer<'de>, T>(
     deserializer: D,
     name: &str,
@@ -322,6 +324,12 @@ pub(super) fn read_processing<'de, D: serde::Deserializer<'de>, T>(
             match object(fields) {
                 Ok(known) => return Ok(known),
                 Err(error) => {
+                    #[cfg(genai_strict_unknown)]
+                    if crate::wire_fields::Fallback::is_strict_cause(&error.to_string()) {
+                        return Err(serde::de::Error::custom(format!(
+                            "{name} has a field this crate cannot read: {error}"
+                        )));
+                    }
                     format!("a static object has a field this crate cannot read: {error}")
                 }
             }

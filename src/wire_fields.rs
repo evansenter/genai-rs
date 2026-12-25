@@ -188,7 +188,7 @@ impl Fallback {
     }
 
     #[cfg(genai_strict_unknown)]
-    fn is_strict_cause(cause: &str) -> bool {
+    pub(crate) fn is_strict_cause(cause: &str) -> bool {
         cause.contains("'genai_strict_unknown'")
     }
 

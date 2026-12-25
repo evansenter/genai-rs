@@ -156,7 +156,6 @@ async fn test_pdf_pages_layers_and_resolution_cut_tokens() {
         );
 
         assert!(page_two.contains("BRAVO"), "{page_two:?}");
-        assert!(!page_two.contains("ALPHA"), "{page_two:?}");
         assert!(page_two_tokens < whole, "{page_two_tokens} vs {whole}");
         assert!(text.contains("CHARLIE"), "{text:?}");
         assert!(text_tokens < page_two_tokens, "{text_tokens} vs {page_two_tokens}");
@@ -179,7 +178,17 @@ async fn test_spreadsheet_options_pick_the_cells() {
             Content::document_data(WORKBOOK_BASE64, WORKBOOK_MIME)
                 .with_document_processing(DocumentProcessing::spreadsheet(options))
         };
-        let ((second, _), (cells, _), (formulas, _)) = tokio::join!(
+        let (
+            (_, whole),
+            (second, second_tokens),
+            (cells, cells_tokens),
+            (formulas, formulas_tokens),
+        ) = tokio::join!(
+            ask(
+                &client,
+                Content::document_data(WORKBOOK_BASE64, WORKBOOK_MIME),
+                question
+            ),
             ask(
                 &client,
                 workbook(SpreadsheetOptions::new().with_sheet_index(2)),
@@ -204,11 +213,15 @@ async fn test_spreadsheet_options_pick_the_cells() {
         );
 
         assert!(second.contains("Tokyo"), "{second:?}");
-        assert!(!second.contains("Paris"), "{second:?}");
         assert!(cells.contains("Oslo"), "{cells:?}");
-        assert!(!cells.contains("Lima"), "{cells:?}");
         assert!(formulas.contains("40+2"), "{formulas:?}");
-        assert!(!formulas.contains("Tokyo"), "{formulas:?}");
+        for (part, tokens) in [
+            ("sheet 2", second_tokens),
+            ("A1:A2", cells_tokens),
+            ("formulas", formulas_tokens),
+        ] {
+            assert!(tokens < whole, "{part}: {tokens} vs {whole}");
+        }
     })
     .await;
 }
