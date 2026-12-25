@@ -68,7 +68,8 @@ pub fn check_report(report: &IncidentReport) -> Result<(), String> {
 }
 
 /// Checks that a citation's quote is on the line it names, in a file directly
-/// inside `dir`, and is the whole line or a good part of it. The error tells the agent how to correct it.
+/// inside `dir`, and is the whole line or a good part of it. The error tells
+/// the agent how to correct it.
 pub fn check_citation(dir: &Path, citation: &Citation) -> Result<(), String> {
     let Citation { file, line, quote } = citation;
     let quote = quote.trim();
@@ -116,7 +117,8 @@ pub struct Replay {
     /// submitted or released. The holder of one that expired may have been
     /// dead all along, and one still open may yet expire.
     pub peak_claims: usize,
-    /// Time spent holding claims and reviews, summed over all agents.
+    /// Time spent holding claims and reviews, summed over all agents. As for
+    /// `peak_claims`, only those their holder ended count.
     pub busy: Duration,
     pub send_backs: usize,
 }
@@ -334,25 +336,25 @@ impl Replayer<'_> {
                 self.comes_back(id)
             }
             EventKind::ClaimExpired { token, .. } => {
-                let hold = self.end_claim(id, at, agent, *token)?;
+                let hold = self.end_claim(id, agent, *token)?;
                 ran_out(id, at, &hold)?;
                 self.history(id)?.lost_by.insert(agent.clone());
                 self.comes_back(id)
             }
             EventKind::ReviewStarted { token } => self.review_started(id, at, agent, *token),
             EventKind::ReviewExpired { token, .. } => {
-                let (author, hold) = self.end_review(id, at, agent, *token)?;
+                let (author, hold) = self.end_review(id, agent, *token)?;
                 ran_out(id, at, &hold)?;
                 self.history(id)?.stage = Stage::Waiting(author);
                 Ok(())
             }
             EventKind::ReviewReleased { token, .. } => {
-                let (author, _) = self.end_review(id, at, agent, *token)?;
+                let author = self.finish_review(id, at, agent, *token)?;
                 self.history(id)?.stage = Stage::Waiting(author);
                 Ok(())
             }
             EventKind::Accepted { token, .. } => {
-                let (author, _) = self.end_review(id, at, agent, *token)?;
+                let author = self.finish_review(id, at, agent, *token)?;
                 let task = self.history(id)?;
                 task.accepted_at = Some(at);
                 task.stage = Stage::Done {
@@ -362,7 +364,7 @@ impl Replayer<'_> {
                 Ok(())
             }
             EventKind::SentBack { token, .. } => {
-                self.end_review(id, at, agent, *token)?;
+                self.finish_review(id, at, agent, *token)?;
                 self.state.send_backs += 1;
                 self.comes_back(id)
             }
@@ -473,25 +475,30 @@ impl Replayer<'_> {
         by: &AgentId,
         token: u64,
     ) -> Result<(), String> {
-        let hold = self.end_claim(id, at, by, token)?;
+        let hold = self.end_claim(id, by, token)?;
         self.worked.push((hold.opened, self.index));
+        self.state.busy += at - hold.since;
         Ok(())
     }
 
-    /// Ends the claim that `by` holds under `token`, and returns it.
-    fn end_claim(
+    /// Ends a review at its holder's own doing, and returns the submission's
+    /// author.
+    fn finish_review(
         &mut self,
         id: TaskId,
         at: Duration,
         by: &AgentId,
         token: u64,
-    ) -> Result<Hold, String> {
+    ) -> Result<AgentId, String> {
+        let (author, hold) = self.end_review(id, by, token)?;
+        self.state.busy += at - hold.since;
+        Ok(author)
+    }
+
+    /// Ends the claim that `by` holds under `token`, and returns it.
+    fn end_claim(&mut self, id: TaskId, by: &AgentId, token: u64) -> Result<Hold, String> {
         match &self.history(id)?.stage {
-            Stage::Claimed(hold) if hold.by == *by && hold.token == token => {
-                let hold = hold.clone();
-                self.state.busy += at - hold.since;
-                Ok(hold)
-            }
+            Stage::Claimed(hold) if hold.by == *by && hold.token == token => Ok(hold.clone()),
             _ => Err(format!(
                 "{by} used claim #{token} on {id} without holding it"
             )),
@@ -503,15 +510,12 @@ impl Replayer<'_> {
     fn end_review(
         &mut self,
         id: TaskId,
-        at: Duration,
         by: &AgentId,
         token: u64,
     ) -> Result<(AgentId, Hold), String> {
         match &self.history(id)?.stage {
             Stage::Reviewing { author, hold } if hold.by == *by && hold.token == token => {
-                let (author, hold) = (author.clone(), hold.clone());
-                self.state.busy += at - hold.since;
-                Ok((author, hold))
+                Ok((author.clone(), hold.clone()))
             }
             _ => Err(format!(
                 "{by} used review #{token} on {id} without holding it"

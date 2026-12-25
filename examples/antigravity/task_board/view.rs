@@ -49,15 +49,6 @@ impl<W: Write> View<W> {
         }
     }
 
-    /// Shows every change until it is dropped or cannot write. Call
-    /// [`View::catch_up`] afterwards for what happened last.
-    pub async fn follow(&mut self, board: &Board) -> io::Result<()> {
-        loop {
-            board.events_after(self.seen).await;
-            self.catch_up(board)?;
-        }
-    }
-
     /// Shows what has changed since the last call.
     pub fn catch_up(&mut self, board: &Board) -> io::Result<()> {
         let new = board.log_after(self.seen);
@@ -73,17 +64,50 @@ impl<W: Write> View<W> {
                 }
             }
             Style::Table => {
-                let drawing = table(&board.tasks());
-                if self.drawn > 0 {
-                    // Up to the last drawing's first row, and clear from there.
-                    write!(self.out, "\x1b[{}A\x1b[J", self.drawn)?;
-                }
-                self.out.write_all(drawing.as_bytes())?;
-                self.drawn = drawing.lines().count();
+                self.clear()?;
+                self.draw(board)?;
             }
         }
         self.out.flush()
     }
+
+    /// Prints something that is not on the board, in order with what is.
+    pub fn say(&mut self, board: &Board, what: &str) -> io::Result<()> {
+        self.catch_up(board)?;
+        let what = one_line(what);
+        match self.style {
+            Style::Lines => writeln!(self.out, "{what}")?,
+            // Above the table, which moves down.
+            Style::Table => {
+                self.clear()?;
+                writeln!(self.out, "{what}")?;
+                self.draw(board)?;
+            }
+        }
+        self.out.flush()
+    }
+
+    /// Goes up to the last drawing's first row, and clears from there.
+    fn clear(&mut self) -> io::Result<()> {
+        if self.drawn > 0 {
+            write!(self.out, "\x1b[{}A\x1b[J", self.drawn)?;
+        }
+        Ok(())
+    }
+
+    fn draw(&mut self, board: &Board) -> io::Result<()> {
+        let drawing = table(&board.tasks());
+        self.out.write_all(drawing.as_bytes())?;
+        self.drawn = drawing.lines().count();
+        Ok(())
+    }
+}
+
+/// Text an agent may have written, with nothing in it that moves the cursor.
+fn one_line(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
 }
 
 /// One transition as text, or nothing for a renewal.
@@ -107,8 +131,7 @@ pub fn line(event: &Event) -> Option<String> {
     let by = event.by.as_ref().map_or("board", AgentId::as_str);
     let at = event.at.as_secs_f64();
     let text = format!("{at:>6.1}s  {}  {by:<11} {what}", event.task);
-    // Agents write some of this, and each transition is one line.
-    Some(text.split(['\n', '\r']).collect::<Vec<_>>().join(" "))
+    Some(one_line(&text))
 }
 
 /// The whole board as text: how far along it is, then two rows for each task,
@@ -181,10 +204,7 @@ fn tries(count: u32) -> String {
 /// Adds one row, cut to [`WIDTH`] with an ellipsis if it is longer. Agents
 /// write some of the text, so nothing in it may move the cursor.
 fn push_row(text: &mut String, row: &str) {
-    let row: Vec<char> = row
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
+    let row: Vec<char> = one_line(row).chars().collect();
     if row.len() > WIDTH {
         text.extend(&row[..WIDTH - 3]);
         text.push_str("...");

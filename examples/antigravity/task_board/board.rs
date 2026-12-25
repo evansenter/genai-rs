@@ -48,7 +48,7 @@ impl AgentId {
 
 impl fmt::Display for AgentId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        f.pad(&self.0)
     }
 }
 
@@ -397,9 +397,9 @@ impl Board {
             let until = board.now + board.limits.lease;
             board.task(ticket.task)?;
             match board.known(ticket.task).state.lease_mut() {
-                Some(lease) if lease.token == ticket.token => {
+                Some(lease) if lease.token == ticket.token() => {
                     lease.until = until;
-                    let (token, holder) = (ticket.token, lease.holder.clone());
+                    let (token, holder) = (ticket.token(), lease.holder.clone());
                     board.record(ticket.task, Some(&holder), EventKind::Renewed { token });
                     Ok(())
                 }
@@ -421,7 +421,7 @@ impl Board {
                 return Err(Refusal::NoEvidence);
             }
             let submitted = EventKind::Submitted {
-                token: ticket.token,
+                token: ticket.token(),
                 citations: evidence.len(),
             };
             let task = board.known(ticket.task);
@@ -446,7 +446,7 @@ impl Board {
         self.update(|board| {
             if let Ok((author, reviewer)) = board.reviewer(ticket) {
                 let released = EventKind::ReviewReleased {
-                    token: ticket.token,
+                    token: ticket.token(),
                     reason: reason.to_owned(),
                 };
                 board.record(ticket.task, Some(&reviewer), released);
@@ -458,7 +458,7 @@ impl Board {
             }
             let holder = board.claimant(ticket)?;
             let released = EventKind::Released {
-                token: ticket.token,
+                token: ticket.token(),
                 reason: reason.to_owned(),
             };
             board.record(ticket.task, Some(&holder), released);
@@ -504,7 +504,7 @@ impl Board {
         self.update(|board| {
             let (author, reviewer) = board.close_review(ticket, true, reason)?;
             let accepted = EventKind::Accepted {
-                token: ticket.token,
+                token: ticket.token(),
                 reason: reason.to_owned(),
             };
             board.record(ticket.task, Some(&reviewer), accepted);
@@ -520,7 +520,7 @@ impl Board {
         self.update(|board| {
             let (_, reviewer) = board.close_review(ticket, false, notes)?;
             let sent_back = EventKind::SentBack {
-                token: ticket.token,
+                token: ticket.token(),
                 notes: notes.to_owned(),
             };
             board.record(ticket.task, Some(&reviewer), sent_back);
@@ -673,7 +673,7 @@ impl Inner {
     /// The agent whose claim this ticket is, if it still is one.
     fn claimant(&self, ticket: &Ticket) -> Result<AgentId, Refusal> {
         match &self.task(ticket.task)?.state {
-            State::Claimed(lease) if lease.token == ticket.token => Ok(lease.holder.clone()),
+            State::Claimed(lease) if lease.token == ticket.token() => Ok(lease.holder.clone()),
             state => Err(refused(ticket, state, "review", "claim")),
         }
     }
@@ -685,7 +685,7 @@ impl Inner {
             State::InReview {
                 author,
                 review: Some(lease),
-            } if lease.token == ticket.token => Ok((author.clone(), lease.holder.clone())),
+            } if lease.token == ticket.token() => Ok((author.clone(), lease.holder.clone())),
             state => Err(refused(ticket, state, "claim", "review")),
         }
     }
@@ -789,7 +789,7 @@ impl Inner {
 fn refused(ticket: &Ticket, state: &State, held: &'static str, needed: &'static str) -> Refusal {
     let task = ticket.task;
     match state.lease() {
-        Some(lease) if lease.token == ticket.token => Refusal::WrongTicket { task, held, needed },
+        Some(lease) if lease.token == ticket.token() => Refusal::WrongTicket { task, held, needed },
         _ => Refusal::StaleTicket(task),
     }
 }

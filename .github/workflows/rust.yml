@@ -153,9 +153,9 @@ jobs:
       - name: Smoke-run antigravity examples
         if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.repository_owner == 'evansenter'
         # A runner-budget cap, not a bound on the retry loop's worst case: the
-        # per-attempt `timeout` below is what names a hung example. repo_auditor
-        # runs last so a hang there cannot cost the others their coverage.
-        timeout-minutes: 30
+        # per-attempt `timeout` below is what names a hung example. The two
+        # longest run last so a hang there cannot cost the others their coverage.
+        timeout-minutes: 40
         run: |
           set -euo pipefail
           # Fail on an empty key: every example self-skips without one.
@@ -175,10 +175,12 @@ jobs:
           # retry keeps each attempt's status in `rc` and stops at the first
           # pass, and the step exits 1 at an example's third failure, before
           # the next example resets `rc`.
-          for ex in antigravity_agent session_resume workspace_explorer mcp_toolbelt proactive_agent cancellable_turn lifecycle_hooks file_watcher command_guard repo_auditor; do
+          for ex in antigravity_agent session_resume workspace_explorer mcp_toolbelt proactive_agent cancellable_turn lifecycle_hooks file_watcher command_guard repo_auditor task_board; do
             case "$ex" in
               # 1 turn x 600s.
               repo_auditor) budget=660 ;;
+              # Ends itself after 480s, whatever its agents do.
+              task_board) budget=540 ;;
               # 3 turns x 120s.
               antigravity_agent) budget=420 ;;
               # 2 turns x 120s, plus up to 30s polling for the trigger delivery.

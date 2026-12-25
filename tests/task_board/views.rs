@@ -190,20 +190,30 @@ fn renewals_are_not_shown() {
     assert!(text.ends_with("ann         released: no idea\n"), "{text}");
 }
 
-#[tokio::test(start_paused = true)]
-async fn following_shows_changes_as_they_happen() {
+/// What the example says beside the board keeps its place among the events,
+/// and on a terminal stays above the table.
+#[test]
+fn a_remark_comes_after_what_happened_before_it() {
     let board = board_with(&[&[]]);
     let mut out = Vec::new();
-    let mut view = View::new(&mut out, Style::Lines);
-    tokio::select! {
-        ended = view.follow(&board) => panic!("{ended:?}"),
-        () = async {
-            tokio::time::sleep(Duration::from_secs(1)).await;
-            board.claim(&agent("ann"), T1).unwrap();
-            tokio::time::sleep(Duration::from_secs(1)).await;
-        } => {}
-    }
-    assert!(shown(out).ends_with("ann         claimed, attempt 1\n"));
+    View::new(&mut out, Style::Lines)
+        .say(&board, "hello\nthere")
+        .unwrap();
+    let text = shown(out);
+    assert!(text.ends_with("ready\nhello there\n"), "{text}");
+
+    let mut out = Vec::new();
+    let mut view = View::new(&mut out, Style::Table);
+    view.catch_up(&board).unwrap();
+    view.say(&board, "hello").unwrap();
+    view.say(&board, "again").unwrap();
+    let text = shown(out);
+    let drawing = table(&board.tasks());
+    let up = format!("\x1b[{}A\x1b[J", drawing.lines().count());
+    assert_eq!(
+        text,
+        format!("{drawing}{up}hello\n{drawing}{up}again\n{drawing}")
+    );
 }
 
 #[test]

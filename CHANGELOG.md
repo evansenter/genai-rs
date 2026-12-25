@@ -61,6 +61,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Antigravity gate usually needs, so a policy or hook no longer spells the
   harness's argument names.
 - `BuiltinTool` works as a policy's target: `policy::allow(BuiltinTool::ViewFile)`.
+- **A `task_board` example**: a team of Antigravity agents that plans, claims
+  and reviews tasks on a shared board, and recovers from a killed worker. See
+  `examples/antigravity/task_board`.
 
 ### Changed
 

@@ -405,6 +405,9 @@ fn an_expired_claim_is_not_a_worker_at_work() {
         peak(&[&bob[..], &[submitted(20, T1, "ann", 1)]].concat()),
         2
     );
+    let lost = [&open[..], &bob[..], &[expired(46, T1, "ann", 1)]].concat();
+    let busy = check(&lost).unwrap().busy;
+    assert_eq!(busy, Duration::from_secs(18), "nor is its time work");
     let after = [submitted(2, T1, "ann", 1), bob[0].clone(), bob[1].clone()];
     assert_eq!(peak(&after), 1, "one after the other");
 }

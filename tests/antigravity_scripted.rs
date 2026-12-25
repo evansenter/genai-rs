@@ -142,6 +142,8 @@ mod schedule;
 mod skills;
 #[path = "antigravity_scripted/subagents.rs"]
 mod subagents;
+#[path = "antigravity_scripted/task_board.rs"]
+mod task_board;
 #[path = "antigravity_scripted/triggers.rs"]
 mod triggers;
 

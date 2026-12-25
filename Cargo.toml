@@ -303,6 +303,11 @@ name = "command_guard"
 path = "examples/antigravity/command_guard/main.rs"
 required-features = ["antigravity"]
 
+[[example]]
+name = "task_board"
+path = "examples/antigravity/task_board/main.rs"
+required-features = ["antigravity"]
+
 # Real-world example applications
 [[example]]
 name = "multi_turn_agent_auto"
