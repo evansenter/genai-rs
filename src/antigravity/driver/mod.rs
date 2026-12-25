@@ -23,7 +23,7 @@ use tokio::task::{AbortHandle, JoinError, JoinSet};
 use tokio::time::Instant;
 
 use self::ending::Life;
-use self::segments::{Effect, Input, Segments, Sender};
+use self::segments::{Effect, Input, REFUSED, Segments, Sender};
 use super::harness_stderr::{StderrRing, lock_ring};
 use super::protocol::{InputEvent, OutputEvent};
 use super::session::{SEND_TIMEOUT, Session};
@@ -114,8 +114,10 @@ struct Job {
     what: &'static str,
     running: Running,
     task: AbortHandle,
-    /// The answer if the task breaks: the harness waits for one.
+    /// The answer if its turn is stopped: the harness waits for one.
     refusal: InputEvent,
+    /// The answer if the task breaks.
+    broken: InputEvent,
 }
 
 /// What the driver is built from, once the conversation is open.
@@ -337,7 +339,7 @@ impl Driver {
                 (error.id(), None)
             }
         };
-        // Gone when its turn was stopped, and then nothing waits for it.
+        // Gone when its turn was stopped, which refused the request.
         let Some(job) = self.jobs.remove(&id) else {
             return;
         };
@@ -346,7 +348,7 @@ impl Driver {
                 self.segments.note(job.turn, note, Instant::now());
                 event
             }
-            None => job.refusal,
+            None => job.broken,
         };
         self.outbox.push_back(Outgoing {
             event,
@@ -509,19 +511,16 @@ impl Driver {
                 // tests/antigravity_scripted/cancel.rs counts halts by this
                 // line.
                 tracing::debug!("Halting the harness to stop agent turn {id}.");
+                // It acts on nothing else while it waits at some hooks, and
+                // what another turn's hook would answer has no effect now.
+                self.refuse_jobs(|_| true);
                 self.outbox.push_back(Outgoing {
                     event: InputEvent::HaltRequest(true),
                     what: "a halt",
                     writer: Writer::Halt,
                 });
             }
-            Effect::AbortWork(id) => self.jobs.retain(|_, job| {
-                let stopped = job.turn == Some(id);
-                if stopped {
-                    job.task.abort();
-                }
-                !stopped
-            }),
+            Effect::AbortWork(id) => self.refuse_jobs(|job| job.turn == Some(id)),
             Effect::Answer {
                 turn,
                 request,
@@ -576,9 +575,21 @@ impl Driver {
         }
     }
 
+    /// Stops the jobs picked, and refuses the requests they were to answer.
+    fn refuse_jobs(&mut self, is_stopped: impl Fn(&Job) -> bool) {
+        for (_, job) in self.jobs.extract_if(|_, job| is_stopped(job)) {
+            job.task.abort();
+            self.outbox.push_back(Outgoing {
+                event: job.refusal,
+                what: job.what,
+                writer: Writer::Answer(job.turn),
+            });
+        }
+    }
+
     fn answer(&mut self, turn: Option<TurnId>, request: Request, refused: Option<&'static str>) {
         let what = request.answer_name();
-        let refusal = ClientCode::refuse(&request, refused.unwrap_or("its hook or tool broke"));
+        let refusal = ClientCode::refuse(&request, refused.unwrap_or(REFUSED));
         if refused.is_some() {
             self.outbox.push_back(Outgoing {
                 event: refusal,
@@ -587,6 +598,7 @@ impl Driver {
             });
             return;
         }
+        let broken = ClientCode::refuse(&request, "its hook or tool broke");
         let running = Running::default();
         let (client, label) = (Arc::clone(&self.client), running.clone());
         let task = self
@@ -600,6 +612,7 @@ impl Driver {
                 running,
                 task,
                 refusal,
+                broken,
             },
         );
     }

@@ -17,11 +17,14 @@ use proptest::prelude::*;
 
 use super::*;
 use crate::antigravity::protocol::{
-    OutputPayload, PreTurnArgs, StepSource, StepState, StepTarget, StepUpdate, ToolCall,
-    TrajectoryStateUpdate,
+    ActionError, CallHookRequest, OutputPayload, PreTurnArgs, StepSource, StepState, StepTarget,
+    StepUpdate, StopArgs, ToolCall, TrajectoryStateUpdate,
 };
 
 const ROOT: &str = "root";
+
+/// The stop hook's answer that has the model go on.
+const GO_ON: &str = "go on";
 
 /// Whose work something is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -48,7 +51,7 @@ enum Up {
 enum Message {
     Input(Sender),
     Task(usize),
-    /// This subagent went idle, done with its work for these.
+    /// This subagent went idle or failed, done with its work for these.
     Report(usize, Parties),
     /// This subagent called `send_message`, at work for these.
     Word(usize, Parties),
@@ -63,22 +66,39 @@ enum Phase {
     Thinking,
     /// Waiting for the client's answer to this request.
     Asking(usize),
+    /// Its reply is out, and the client's stop hook has this request. It
+    /// acts on no halt until it has the answer.
+    Stopping(usize),
 }
 
 #[derive(Debug, Clone)]
 struct Worker {
+    /// The worker that delegated to it, if not the main trajectory.
+    parent: Option<usize>,
     /// Whom its work is for.
     parties: Parties,
     alive: bool,
+    /// Stopped by the model, for good.
+    killed: bool,
     asking: Option<usize>,
+    /// At rest until a worker of its own ends.
+    waiting: bool,
     /// It sent the agent a message, after which it does not report.
     has_written: bool,
+}
+
+impl Worker {
+    /// Whether the main trajectory can give it more to do.
+    const fn is_done(&self) -> bool {
+        !self.alive && !self.killed && self.parent.is_none()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RequestKind {
     Tool,
     PreTurn,
+    Stop,
 }
 
 #[derive(Debug, Clone)]
@@ -104,9 +124,12 @@ enum Truth {
     /// The request of this number.
     Request(usize),
     MainRunning,
-    MainWaiting,
+    /// The main trajectory rests, this rest of [`Harness::rests`].
+    MainWaiting(usize),
     /// The end of a run, which a denied message's end is not.
     MainIdle,
+    /// A worker ended while the main trajectory was at rest, and still is.
+    WorkerIdle(usize),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -121,6 +144,7 @@ enum HarnessMove {
 #[derive(Debug)]
 struct Harness {
     has_hooks: bool,
+    has_stop_hook: bool,
     phase: Phase,
     inbox: VecDeque<Message>,
     /// Whom the next reply answers.
@@ -138,8 +162,14 @@ struct Harness {
     asked: Vec<Asked>,
     /// Whom each reply answers.
     replies: Vec<Parties>,
-    /// Workers whose going idle is told after their report.
-    late_idle: Vec<usize>,
+    /// Workers whose going idle, or failing, is told after their report.
+    late_idle: Vec<(usize, bool)>,
+    /// Who has a reply, and nothing more to come, at each rest.
+    rests: Vec<Parties>,
+    /// Whose worker was stopped without a word to the client.
+    untold: Parties,
+    /// The input it failed to take up, which ended the session.
+    dropped: Option<Party>,
     up: VecDeque<Up>,
     down: VecDeque<Down>,
 }
@@ -149,9 +179,10 @@ fn worker_id(worker: usize) -> String {
 }
 
 impl Harness {
-    fn new(has_hooks: bool) -> Self {
+    fn new(has_hooks: bool, has_stop_hook: bool) -> Self {
         Self {
             has_hooks,
+            has_stop_hook,
             phase: Phase::Idle,
             inbox: VecDeque::new(),
             asking: Parties::new(),
@@ -165,6 +196,9 @@ impl Harness {
             asked: Vec::new(),
             replies: Vec::new(),
             late_idle: Vec::new(),
+            rests: Vec::new(),
+            untold: Parties::new(),
+            dropped: None,
             up: VecDeque::new(),
             down: VecDeque::new(),
         }
@@ -172,17 +206,13 @@ impl Harness {
 
     fn moves(&self) -> Vec<HarnessMove> {
         let mut moves = Vec::new();
+        if self.dropped.is_some() {
+            return moves;
+        }
         if self.halting.is_some() || matches!(self.phase, Phase::Starting | Phase::Thinking) {
             moves.push(HarnessMove::Main);
         }
-        // A halt is acted on before anything behind it is read, and so is an
-        // input at its pre-turn hook.
-        let can_read = match self.up.front() {
-            None => false,
-            Some(Up::Input(_)) => self.halting.is_none() && self.held.is_none(),
-            Some(Up::Halt(_) | Up::Answer(..)) => self.halting.is_none(),
-        };
-        if can_read {
+        if self.readable().is_some() {
             moves.push(HarnessMove::Read);
         }
         if self.halting.is_none() {
@@ -190,7 +220,7 @@ impl Harness {
                 self.workers
                     .iter()
                     .enumerate()
-                    .filter(|(_, worker)| worker.alive && worker.asking.is_none())
+                    .filter(|(_, w)| w.alive && !w.waiting && w.asking.is_none())
                     .map(|(worker, _)| HarnessMove::Worker(worker)),
             );
             moves.extend(self.tasks.iter().map(|task| HarnessMove::Task(*task)));
@@ -201,9 +231,28 @@ impl Harness {
         moves
     }
 
+    /// Which message it reads next, if it reads now: the first. A halt is
+    /// acted on before anything behind it is read, and so is an input at its
+    /// pre-turn hook.
+    ///
+    /// At a stop hook a halt waits for the hook's answer. One with an input
+    /// between the two, sent after an idle that was not the halt's, hangs
+    /// harness 0.1.24 for good. The client cannot tell, so this one reads on.
+    fn readable(&self) -> Option<usize> {
+        if matches!(self.phase, Phase::Stopping(_)) {
+            let is_free = |up: &Up| matches!(up, Up::Answer(..));
+            return match self.up.front()? {
+                Up::Input(_) if self.held.is_none() => Some(0),
+                _ => self.up.iter().position(is_free),
+            };
+        }
+        let is_held = matches!(self.up.front()?, Up::Input(_)) && self.held.is_some();
+        (self.halting.is_none() && !is_held).then_some(0)
+    }
+
     fn make(&mut self, chosen: HarnessMove, choice: u8) {
         match chosen {
-            HarnessMove::Read => self.read(),
+            HarnessMove::Read => self.read(choice),
             HarnessMove::Main => {
                 if let Some(asked_for) = self.halting {
                     self.stop(asked_for, choice);
@@ -223,8 +272,20 @@ impl Harness {
         }
     }
 
-    fn read(&mut self) {
-        match self.up.pop_front().expect("something to read") {
+    fn read(&mut self, choice: u8) {
+        let next = self.readable().and_then(|next| self.up.remove(next));
+        match next.expect("something to read") {
+            // It comes just as something else has started a run.
+            Up::Input(sender) if self.phase == Phase::Starting && choice.is_multiple_of(4) => {
+                self.dropped = Some(match sender {
+                    Sender::Turn(turn) => Party::Chat(turn),
+                    Sender::Trigger(number) => Party::Trigger(number),
+                });
+                self.inbox.push_back(Message::Input(sender));
+                self.echo_inbox();
+                self.phase = Phase::Idle;
+                self.main(TrajectoryState::Idle, None, Truth::MainIdle);
+            }
             Up::Input(Sender::Turn(turn)) if self.has_hooks => {
                 let number = self.ask(RequestKind::PreTurn, Parties::from([Party::Chat(turn)]));
                 self.held = Some((turn, number));
@@ -252,6 +313,18 @@ impl Harness {
             }
         } else if self.phase == Phase::Asking(number) {
             self.phase = Phase::Starting;
+        } else if self.phase == Phase::Stopping(number) {
+            if refusal.as_deref() == Some(GO_ON) {
+                self.asking = self.replies.last().expect("a reply").clone();
+                let (source, target) = (StepSource::System, StepTarget::Model);
+                self.main_step(source, target, GO_ON.to_string(), Truth::Nothing);
+                self.phase = Phase::Starting;
+            } else {
+                self.rest();
+                if !self.inbox.is_empty() {
+                    self.start();
+                }
+            }
         } else if let Some(id) = self.workers.iter().position(|w| w.asking == Some(number)) {
             self.workers[id].asking = None;
         }
@@ -337,14 +410,7 @@ impl Harness {
                 self.tool_call(number, ROOT);
             }
             3..=6 if self.workers.len() < 6 => {
-                let id = self.workers.len();
-                self.workers.push(Worker {
-                    parties,
-                    alive: true,
-                    asking: None,
-                    has_written: false,
-                });
-                self.worker_state(id, TrajectoryState::Running);
+                self.delegate(None, parties);
                 self.called_tool();
             }
             7 if self.tasks_seen < 6 => {
@@ -353,8 +419,8 @@ impl Harness {
                 self.called_tool();
             }
             // A subagent that is done, given more to do.
-            8 if self.workers.iter().any(|worker| !worker.alive) => {
-                let id = self.workers.iter().position(|w| !w.alive).expect("one");
+            8 if self.workers.iter().any(Worker::is_done) => {
+                let id = self.workers.iter().position(Worker::is_done).expect("one");
                 self.tell_late_idle();
                 let worker = &mut self.workers[id];
                 worker.parties = parties;
@@ -364,7 +430,44 @@ impl Harness {
                 self.worker_state(id, TrajectoryState::Running);
                 self.called_tool();
             }
+            9 if self.workers.iter().any(|w| w.alive && w.parent.is_none()) => {
+                let mut alive = (0..self.workers.len())
+                    .filter(|id| self.workers[*id].alive && self.workers[*id].parent.is_none());
+                self.kill(alive.next_back().expect("one"));
+                self.called_tool();
+            }
             _ => self.reply(choice),
+        }
+    }
+
+    fn delegate(&mut self, parent: Option<usize>, parties: Parties) {
+        self.workers.push(Worker {
+            parent,
+            parties,
+            alive: true,
+            killed: false,
+            asking: None,
+            waiting: false,
+            has_written: false,
+        });
+        self.worker_state(self.workers.len() - 1, TrajectoryState::Running);
+    }
+
+    /// Stops a worker and those it delegated to, with no report. Of one at
+    /// rest it says nothing.
+    fn kill(&mut self, id: usize) {
+        for other in 0..self.workers.len() {
+            if self.workers[other].parent == Some(id) && self.workers[other].alive {
+                self.kill(other);
+            }
+        }
+        self.workers[id].alive = false;
+        self.workers[id].killed = true;
+        self.workers[id].asking = None;
+        if std::mem::take(&mut self.workers[id].waiting) {
+            self.untold.extend(self.workers[id].parties.iter().copied());
+        } else {
+            self.worker_state(id, TrajectoryState::Idle);
         }
     }
 
@@ -405,20 +508,48 @@ impl Harness {
             self.phase = Phase::Starting;
             return;
         }
+        let working = self.workers.iter().any(|worker| worker.alive);
+        if self.has_stop_hook && self.inbox.is_empty() && !working && self.tasks.is_empty() {
+            let number = self.ask(RequestKind::Stop, self.replies[number].clone());
+            self.phase = Phase::Stopping(number);
+            self.stop_hook(number);
+            return;
+        }
         self.rest();
         if !self.inbox.is_empty() {
             self.start();
         }
     }
 
+    /// Records who has a reply and nothing more to come.
+    fn free(&mut self) -> usize {
+        let mut free: Parties = self.replies.iter().flatten().copied().collect();
+        let working = self.workers.iter().filter(|worker| worker.alive);
+        let waited = working.flat_map(|worker| &worker.parties);
+        let due = self.inbox.iter().filter_map(|message| match message {
+            Message::Report(_, parties) | Message::Word(_, parties) => Some(parties),
+            Message::Input(_) | Message::Task(_) => None,
+        });
+        for party in waited.chain(due.flatten()).chain(&self.untold) {
+            free.remove(party);
+        }
+        self.rests.push(free);
+        self.rests.len() - 1
+    }
+
     fn rest(&mut self) {
         let working = self.workers.iter().any(|worker| worker.alive);
         let (state, truth) = if working {
-            (TrajectoryState::WaitingForSubagents, Truth::MainWaiting)
+            let rest = self.free();
+            (
+                TrajectoryState::WaitingForSubagents,
+                Truth::MainWaiting(rest),
+            )
         } else if self.tasks.is_empty() {
             (TrajectoryState::Idle, Truth::MainIdle)
         } else {
-            (TrajectoryState::WaitingForTasks, Truth::MainWaiting)
+            let rest = self.free();
+            (TrajectoryState::WaitingForTasks, Truth::MainWaiting(rest))
         };
         self.phase = if state == TrajectoryState::Idle {
             Phase::Idle
@@ -435,6 +566,7 @@ impl Harness {
             if self.workers[id].alive {
                 self.workers[id].alive = false;
                 self.workers[id].asking = None;
+                self.workers[id].waiting = false;
                 self.worker_state(id, TrajectoryState::Idle);
             }
         }
@@ -480,13 +612,32 @@ impl Harness {
                 self.workers[id].has_written = true;
                 self.arrive(Message::Word(id, self.workers[id].parties.clone()));
             }
+            3 if self.workers[id].parent.is_none() && self.workers.len() < 6 => {
+                self.delegate(Some(id), self.workers[id].parties.clone());
+            }
+            _ if self.has_workers(id) => {
+                self.workers[id].waiting = true;
+                self.worker_state(id, TrajectoryState::WaitingForSubagents);
+            }
             _ => self.worker_done(id, choice),
         }
     }
 
+    fn has_workers(&self, id: usize) -> bool {
+        self.workers.iter().any(|w| w.alive && w.parent == Some(id))
+    }
+
     fn worker_done(&mut self, id: usize, choice: u8) {
         self.workers[id].alive = false;
-        if self.workers[id].has_written {
+        let fails = choice & 0x40 != 0;
+        if fails {
+            self.worker_fails(id);
+        }
+        if let Some(parent) = self.workers[id].parent {
+            self.nested_done(id, parent, fails, choice);
+            return;
+        }
+        if self.workers[id].has_written && !fails {
             self.worker_state(id, TrajectoryState::Idle);
             if self.phase == Phase::Waiting && !self.workers.iter().any(|worker| worker.alive) {
                 self.rest();
@@ -497,23 +648,50 @@ impl Harness {
         match choice % 3 {
             // Told before the run it wakes, during it, and after the report.
             0 => {
-                self.worker_state(id, TrajectoryState::Idle);
+                self.worker_ends(id, fails);
                 self.arrive(report);
             }
             1 => {
                 self.arrive(report);
-                self.worker_state(id, TrajectoryState::Idle);
+                self.worker_ends(id, fails);
             }
             _ => {
                 self.arrive(report);
-                self.late_idle.push(id);
+                self.late_idle.push((id, fails));
             }
         }
     }
 
-    fn tell_late_idle(&mut self) {
-        for id in std::mem::take(&mut self.late_idle) {
+    /// A nested worker reports to its parent, which goes on, or goes idle
+    /// unreported when the nested one had sent the agent a message.
+    fn nested_done(&mut self, id: usize, parent: usize, fails: bool, choice: u8) {
+        let wakes = self.workers[parent].waiting && !self.has_workers(parent);
+        if self.workers[id].has_written && !fails {
             self.worker_state(id, TrajectoryState::Idle);
+            if wakes {
+                self.workers[parent].waiting = false;
+                self.workers[parent].alive = false;
+                self.worker_state(parent, TrajectoryState::Idle);
+                if self.phase == Phase::Waiting && !self.workers.iter().any(|w| w.alive) {
+                    self.rest();
+                }
+            }
+            return;
+        }
+        if choice.is_multiple_of(3) {
+            self.worker_ends(id, fails);
+        }
+        if std::mem::take(&mut self.workers[parent].waiting) {
+            self.worker_state(parent, TrajectoryState::Running);
+        }
+        if !choice.is_multiple_of(3) {
+            self.worker_ends(id, fails);
+        }
+    }
+
+    fn tell_late_idle(&mut self) {
+        for (id, fails) in std::mem::take(&mut self.late_idle) {
+            self.worker_ends(id, fails);
         }
     }
 
@@ -532,6 +710,21 @@ impl Harness {
         let request = CallHookRequest {
             request_id: Some(number.to_string()),
             pre_turn_args: Some(PreTurnArgs {
+                trajectory_id: Some(ROOT.to_string()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        self.send(
+            OutputPayload::CallHookRequest(Box::new(request)),
+            Truth::Request(number),
+        );
+    }
+
+    fn stop_hook(&mut self, number: usize) {
+        let request = CallHookRequest {
+            request_id: Some(number.to_string()),
+            stop_args: Some(StopArgs {
                 trajectory_id: Some(ROOT.to_string()),
                 ..Default::default()
             }),
@@ -562,13 +755,60 @@ impl Harness {
     }
 
     fn worker_state(&mut self, id: usize, state: TrajectoryState) {
+        self.worker_update(id, state, None);
+    }
+
+    fn worker_ends(&mut self, id: usize, fails: bool) {
+        let error = fails.then(|| "a model error".to_string());
+        self.worker_update(id, TrajectoryState::Idle, error);
+    }
+
+    fn parent_id(&self, id: usize) -> String {
+        self.workers[id]
+            .parent
+            .map_or_else(|| ROOT.to_string(), worker_id)
+    }
+
+    fn worker_update(&mut self, id: usize, state: TrajectoryState, error: Option<String>) {
+        // A report to come is still in nobody's inbox. After the last worker
+        // the main trajectory comes to rest anew.
+        let is_reported =
+            self.workers[id].parent.is_none() && (error.is_some() || !self.workers[id].has_written);
+        let truth = if state == TrajectoryState::Idle
+            && self.phase == Phase::Waiting
+            && self.halting.is_none()
+            && !is_reported
+            && self.workers.iter().any(|worker| worker.alive)
+        {
+            Truth::WorkerIdle(self.free())
+        } else {
+            Truth::Nothing
+        };
         let update = TrajectoryStateUpdate {
             trajectory_id: Some(worker_id(id)),
-            parent_trajectory_id: Some(ROOT.to_string()),
+            parent_trajectory_id: Some(self.parent_id(id)),
             state: Some(state),
+            error,
             ..Default::default()
         };
-        self.send(OutputPayload::TrajectoryStateUpdate(update), Truth::Nothing);
+        self.send(OutputPayload::TrajectoryStateUpdate(update), truth);
+    }
+
+    /// The backend refuses a worker's model call.
+    fn worker_fails(&mut self, id: usize) {
+        let step = StepUpdate {
+            trajectory_id: Some(worker_id(id)),
+            parent_trajectory_id: Some(self.parent_id(id)),
+            state: Some(StepState::Error),
+            source: Some(StepSource::System),
+            target: Some(StepTarget::User),
+            error: Some(ActionError {
+                http_code: Some(400),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        self.send(OutputPayload::StepUpdate(Box::new(step)), Truth::Nothing);
     }
 
     fn main_step(&mut self, source: StepSource, target: StepTarget, text: String, truth: Truth) {
@@ -624,6 +864,7 @@ fn arb_op() -> impl Strategy<Value = Op> {
 #[derive(Debug, Clone, Copy)]
 struct Setup {
     has_hooks: bool,
+    has_stop_hook: bool,
     /// Writes take their time, so a stop can find one part-way.
     slow_writes: bool,
     has_short_timeouts: bool,
@@ -686,7 +927,7 @@ impl World {
         let timeout = Duration::from_secs(if setup.has_short_timeouts { 20 } else { 300 });
         Self {
             setup,
-            harness: Harness::new(setup.has_hooks),
+            harness: Harness::new(setup.has_hooks, setup.has_stop_hook),
             segments: Segments::new(
                 Some(ROOT.to_string()),
                 Arc::new(AtomicU64::new(1000)),
@@ -830,15 +1071,23 @@ impl World {
                 }
             }
             Truth::MainRunning => self.is_running = true,
-            Truth::MainWaiting => self.is_running = false,
+            Truth::MainWaiting(_) => self.is_running = false,
             Truth::MainIdle => {
                 self.is_running = false;
                 self.is_halted = false;
             }
-            Truth::Request(_) | Truth::Nothing => {}
+            Truth::Request(_) | Truth::WorkerIdle(_) | Truth::Nothing => {}
         }
         self.segments.receive(payload, self.now);
         self.apply_effects(cause, truth);
+        if let Truth::MainWaiting(rest) | Truth::WorkerIdle(rest) = truth {
+            self.check_rested(rest);
+        }
+        if self.harness.dropped.is_some() && self.harness.down.is_empty() {
+            self.log
+                .push("the harness closes the connection".to_string());
+            self.close();
+        }
         if let Truth::Echo(party) = truth
             && !self.turn_of.contains_key(&party)
         {
@@ -848,6 +1097,49 @@ impl World {
             self.turn_of.extend(into.map(|id| (party, id)));
         }
         self.start_write();
+    }
+
+    /// A turn with its answer, and no subagent of its own at work or to be
+    /// heard of, does not outlast the main trajectory's coming to rest.
+    fn check_rested(&self, rest: usize) {
+        for party in &self.harness.rests[rest] {
+            let held = self
+                .turn_of
+                .get(party)
+                .filter(|id| self.party_of[id] == *party)
+                .filter(|id| self.live.contains(id) && !self.stopped.contains(id));
+            self.check(held.is_none(), "an answered turn is held");
+        }
+    }
+
+    /// The session is over: whoever still waits hears so.
+    fn close(&mut self) {
+        if std::mem::replace(&mut self.over, true) {
+            return;
+        }
+        for id in self.segments.close() {
+            let is_first = self.live.remove(&id);
+            self.check(is_first, "a turn ended twice");
+        }
+        self.check(self.live.is_empty(), "a turn was left at the session's end");
+    }
+
+    /// Refuses the requests of the jobs picked, as the driver does.
+    fn refuse_jobs(&mut self, is_stopped: impl Fn(Option<TurnId>) -> bool) {
+        let (refused, kept) = std::mem::take(&mut self.jobs)
+            .into_iter()
+            .partition(|(turn, _)| is_stopped(*turn));
+        self.jobs = kept;
+        let refused: Vec<(Option<TurnId>, usize)> = refused;
+        for (turn, number) in refused {
+            self.log
+                .push(format!("   gives up request {number} of {turn:?}"));
+            if self.is_held(number) {
+                self.unechoed = None;
+            }
+            self.outbox
+                .push_back(Up::Answer(number, Some(REFUSED.to_string())));
+        }
     }
 
     fn carry_out(&mut self, cause: Cause) {
@@ -900,21 +1192,25 @@ impl World {
             Effect::Halt(id) => {
                 self.log.push(format!("   halts for {id} ({cause:?})"));
                 self.is_halted = true;
+                self.refuse_jobs(|_| true);
                 self.outbox.push_back(Up::Halt(cause == Cause::Stop));
             }
             Effect::AbortWork(id) => {
                 self.stopped.insert(id);
-                self.jobs.retain(|(turn, _)| *turn != Some(id));
+                self.refuse_jobs(|turn| turn == Some(id));
             }
             Effect::Answer { turn, refused, .. } => {
-                // A stop refuses the request a message is held at.
-                let number = match truth {
-                    Truth::Request(number) => number,
-                    _ => self.harness.held.expect("a message is held").1,
+                let Truth::Request(number) = truth else {
+                    panic!("an answer to no request\n{}", self.log.join("\n"));
                 };
                 self.asked(number, turn, refused);
             }
-            Effect::SessionOver(kind) => self.check(false, &format!("the session ended: {kind}")),
+            Effect::SessionOver(kind) => {
+                self.log.push(format!("   ends the session: {kind}"));
+                let is_dropped = self.harness.dropped.is_some();
+                self.check(is_dropped, "the client ended a session that went on");
+                self.close();
+            }
             Effect::GiveUp(why) => {
                 self.log.push(format!("   gives up: {why}"));
                 let harness = &self.harness;
@@ -923,12 +1219,7 @@ impl World {
                     || !harness.up.is_empty()
                     || self.writing.is_some();
                 self.check(behind, "it gave up on a harness that owes nothing");
-                self.over = true;
-                for id in self.segments.close() {
-                    let is_first = self.live.remove(&id);
-                    self.check(is_first, "a turn ended twice");
-                }
-                self.check(self.live.is_empty(), "a turn was left at the session's end");
+                self.close();
             }
         }
     }
@@ -972,16 +1263,20 @@ impl World {
 
     fn answer(&mut self, job: usize, denied: bool) {
         let (turn, number) = self.jobs.remove(job);
-        let is_pre_turn = self.harness.asked[number].kind == RequestKind::PreTurn;
-        let refusal = (is_pre_turn && denied).then(|| format!("no-{number}"));
+        let kind = self.harness.asked[number].kind;
+        let refusal = match kind {
+            RequestKind::PreTurn => denied.then(|| format!("no-{number}")),
+            RequestKind::Stop => denied.then(|| GO_ON.to_string()),
+            RequestKind::Tool => None,
+        };
         self.log
             .push(format!("answer {number} of {turn:?}: {refusal:?}"));
-        let note = if is_pre_turn {
-            Note::PreTurn {
+        let note = match kind {
+            RequestKind::PreTurn => Note::PreTurn {
                 denied: refusal.clone(),
-            }
-        } else {
-            Note::None
+            },
+            RequestKind::Stop if denied => Note::GoesOn,
+            RequestKind::Stop | RequestKind::Tool => Note::None,
         };
         if refusal.is_some()
             && self.is_held(number)
@@ -1011,7 +1306,8 @@ impl World {
         let response = match outcome {
             Ok(response) => response,
             Err(_) => {
-                let expected = self.denied.contains(&id) || self.expired.contains(&id);
+                let is_lost = self.harness.dropped.is_some();
+                let expected = self.denied.contains(&id) || self.expired.contains(&id) || is_lost;
                 return self.check(expected, "a turn failed for no reason");
             }
         };
@@ -1026,6 +1322,14 @@ impl World {
             "a cancelled turn says it was not",
         );
         let text = response.text();
+        self.check(
+            self.harness.dropped != Some(party),
+            "a message the harness dropped was a success",
+        );
+        self.check(
+            !text.is_empty() || !matches!(party, Party::Chat(_)),
+            "a chat ended with no answer",
+        );
         if response.shared_with().is_empty() {
             self.check(!text.is_empty(), "a turn ended with no answer");
             let number = self.answered.get(&party).copied();
@@ -1172,16 +1476,19 @@ proptest! {
     /// What the callers are promised holds however the messages of a session
     /// fall: no input goes out ahead of an unechoed one or into a halted run,
     /// no request of a stopped turn is run and no other is refused, every
-    /// turn ends once, a turn is cancelled only when a caller's halt could
-    /// reach it, and a reply answers its own caller or says whom else.
+    /// turn ends once, an answered one by the next rest, a turn is cancelled
+    /// only when a caller's halt could reach it, a reply answers its own
+    /// caller or says whom else, and only a harness that drops an input ends
+    /// the session.
     #[test]
     fn test_any_session_keeps_its_promises(
         ops in prop::collection::vec(arb_op(), 1..160),
         has_hooks in any::<bool>(),
+        has_stop_hook in any::<bool>(),
         slow_writes in any::<bool>(),
         has_short_timeouts in prop::bool::weighted(0.25),
     ) {
-        let mut world = World::new(Setup { has_hooks, slow_writes, has_short_timeouts });
+        let mut world = World::new(Setup { has_hooks, has_stop_hook, slow_writes, has_short_timeouts });
         for op in &ops {
             world.run(op);
         }

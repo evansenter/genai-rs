@@ -17,7 +17,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use super::TurnId;
-use crate::antigravity::protocol::{CallHookRequest, InputEvent, TrajectoryState};
+use crate::antigravity::protocol::{InputEvent, TrajectoryState};
 use crate::antigravity::turn::{StepKey, TurnState, non_blank, step_key};
 use crate::antigravity::turn_requests::{Note, Request};
 use crate::antigravity::{
@@ -81,7 +81,8 @@ pub(super) enum Effect {
     Withdraw(Sender),
     /// Halt the harness, to stop this turn.
     Halt(TurnId),
-    /// Stop the client's own work (tools, hooks) for the turn.
+    /// Stop the client's own work (tools, hooks) for the turn, and refuse
+    /// the requests it was for.
     AbortWork(TurnId),
     /// Answer a harness request, or refuse it for the reason given.
     Answer {
@@ -114,16 +115,25 @@ enum Dead {
     Ended,
 }
 
+/// How far the model is with the latest input of a turn: its message, or a
+/// subagent's report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reply {
+    /// It has not gone on with it.
+    Due,
+    Working,
+    /// The run came to rest with no completed answer.
+    Rested,
+    /// The answer is complete, at this step, or is another turn's reply.
+    Answered(u32),
+}
+
 #[derive(Debug)]
 struct Turn {
     origin: TurnOrigin,
     state: TurnState,
     deadline: Option<Instant>,
-    /// The step of its latest completed answer, unless the model has gone
-    /// on since.
-    answer_at: Option<u32>,
-    /// The harness's run came to rest while it was open.
-    at_rest: bool,
+    reply: Reply,
     shared_with: Vec<TurnOrigin>,
     /// A halt stopped it before it was done.
     cut_short: bool,
@@ -136,8 +146,7 @@ impl Turn {
             origin,
             state: TurnState::default(),
             deadline,
-            answer_at: None,
-            at_rest: false,
+            reply: Reply::Due,
             shared_with: Vec::new(),
             cut_short: false,
             dead: None,
@@ -147,6 +156,10 @@ impl Turn {
     /// Whether it was stopped: itself, or by another turn's halt.
     const fn is_stopped(&self) -> bool {
         self.cut_short || self.dead.is_some()
+    }
+
+    const fn is_answered(&self) -> bool {
+        matches!(self.reply, Reply::Answered(_))
     }
 }
 
@@ -160,8 +173,8 @@ struct Awaiting {
     written: bool,
     /// When to stop waiting for the echo.
     give_up: Option<Instant>,
-    /// The pre-turn hook request it is held at.
-    pre_turn: Option<Box<CallHookRequest>>,
+    /// Whether it is held at the pre-turn hook, which is being run.
+    at_hook: bool,
     /// Whether a halt went out behind it.
     halted: bool,
 }
@@ -170,9 +183,12 @@ struct Awaiting {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Heard {
     Nothing,
-    /// A message it sent while at work. The harness then does not report
-    /// that it went idle (0.1.24), but another message may be on its way.
+    /// A message it sent while at work. The harness then reports only a
+    /// failure of it (0.1.24), but another message may be on its way.
     Message,
+    /// Not yet that it failed, which the harness reports behind any message
+    /// it sent (0.1.24).
+    AllButItsFailure,
     /// Nothing more comes of it.
     All,
 }
@@ -238,7 +254,7 @@ pub(super) struct Segments {
     subagents: HashMap<String, Subagent>,
     /// Subagents delegated to again before the model heard how the last time
     /// went, with the turn that hears it.
-    unheard: Vec<(String, TurnId)>,
+    unheard: Vec<(String, TurnId, Heard)>,
     /// Set from a halt until the main trajectory is idle.
     halted: Option<Halted>,
     /// Set from a halt until the harness takes up an input sent after it.
@@ -352,7 +368,7 @@ impl Segments {
                 Sender::Turn(_) => None,
                 Sender::Trigger(_) => now.checked_add(self.trigger_patience),
             },
-            pre_turn: None,
+            at_hook: false,
             halted: false,
         });
         Some(Input {
@@ -386,8 +402,7 @@ impl Segments {
                 let held = self
                     .awaiting
                     .as_mut()
-                    .and_then(|awaiting| awaiting.pre_turn.take())
-                    .is_some();
+                    .is_some_and(|awaiting| std::mem::take(&mut awaiting.at_hook));
                 let (true, Some(reason), Some(id)) = (held, denied, turn) else {
                     return;
                 };
@@ -396,6 +411,11 @@ impl Segments {
                     let error = AntigravityError::turn(TurnFailure::Denied, reason.clone());
                     self.end_with(id, Some(error));
                     self.message_denied(&reason, now);
+                }
+            }
+            Note::GoesOn => {
+                if let Some(turn) = turn.and_then(|id| self.turns.get_mut(&id)) {
+                    turn.reply = Reply::Working;
                 }
             }
             Note::Dispatched {
@@ -606,7 +626,7 @@ impl Segments {
     /// Whether a subagent works for the turn, or has and the model is still
     /// to hear of it: the turn's answer comes after that.
     fn is_delegating(&self, id: TurnId) -> bool {
-        self.unheard.iter().any(|(_, owner)| *owner == id)
+        self.unheard.iter().any(|(_, owner, _)| *owner == id)
             || self
                 .subagents
                 .values()
@@ -615,11 +635,7 @@ impl Segments {
 
     /// Whether the turn still has an answer to come.
     fn is_unfinished(&self, id: TurnId) -> bool {
-        self.is_delegating(id)
-            || self
-                .turns
-                .get(&id)
-                .is_some_and(|turn| turn.answer_at.is_none())
+        self.is_delegating(id) || self.turns.get(&id).is_some_and(|turn| !turn.is_answered())
     }
 
     /// The turns whose input the model has seen.

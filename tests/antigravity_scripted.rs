@@ -121,6 +121,8 @@ fn function_response_text(fake: &FakeGemini, n: usize) -> String {
 mod background;
 #[path = "antigravity_scripted/cancel.rs"]
 mod cancel;
+#[path = "antigravity_scripted/delegation.rs"]
+mod delegation;
 #[path = "antigravity_scripted/gated_tools.rs"]
 mod gated_tools;
 #[path = "antigravity_scripted/hooks.rs"]

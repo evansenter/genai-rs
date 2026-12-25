@@ -186,12 +186,14 @@ pub enum AntigravityError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum TurnFailure {
-    /// The model backend failed a model call, and the turn with it: with a
-    /// status the harness does not retry (400, 401 or 403), or with one
-    /// whose retries ran out (a 503 under
+    /// The model backend failed a model call of the agent's own, and the turn
+    /// with it: with a status the harness does not retry (400, 401 or 403),
+    /// or with one whose retries ran out (a 503 under
     /// [`RetryConfig::with_max_api_retries(0)`](crate::antigravity::RetryConfig::with_max_api_retries),
-    /// say) on a call of the agent's own rather than a subagent's. The
-    /// harness ends the session too ([`ends_session`](Self::ends_session)).
+    /// say). The harness ends the session too
+    /// ([`ends_session`](Self::ends_session)). A subagent's failed call ends
+    /// only the subagent, and is an
+    /// [`AgentEvent::Error`](crate::antigravity::AgentEvent::Error).
     ModelBackend {
         /// The HTTP status the model backend answered with.
         status: u32,
@@ -209,9 +211,10 @@ pub enum TurnFailure {
     /// the session.
     Cancelled,
     /// The harness ended the turn with an error of its own, not the model
-    /// backend's: an MCP server that failed to load, say. On harness
-    /// 0.1.23 its run ends with the turn
-    /// ([`ends_session`](Self::ends_session)).
+    /// backend's: an MCP server that failed to load, say. Or it dropped the
+    /// turn's message without asking the model, as harness 0.1.24 can when
+    /// one arrives just as a subagent reports back. Its run ends with the
+    /// turn ([`ends_session`](Self::ends_session)).
     Trajectory,
 }
 

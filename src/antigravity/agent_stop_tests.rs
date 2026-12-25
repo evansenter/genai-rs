@@ -2,6 +2,7 @@
 //! reply is whose, and what runs.
 
 use super::*;
+use crate::antigravity::StopDecision;
 use crate::wire::{WireEvent, WireInspector};
 
 /// A tool that counts its calls and answers at once.
@@ -139,12 +140,45 @@ async fn test_a_halt_drops_the_running_tools_of_every_turn_it_stops() {
     harness.expect("userInput").await;
     harness.echo_user().await;
     second.cancel();
+    harness.expect_refusal("t-1").await;
     harness.expect("haltRequest").await;
     harness.state("STATE_FULLY_IDLE").await;
     assert!(second.response().await.unwrap().was_cancelled());
     assert!(first.response().await.unwrap().was_cancelled());
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(finished.load(Ordering::SeqCst), 0);
+    harness.expect_silence().await;
+}
+
+/// A stop hook's request, which the harness makes once a turn has its reply.
+fn stop_call(id: &str) -> Value {
+    json!({"callHookRequest": {"requestId": id, "stopArgs": {"trajectoryId": MAIN}}})
+}
+
+#[tokio::test]
+async fn test_a_run_end_hook_is_answered_before_the_halt() {
+    // The harness (0.1.24) acts on no halt until it has the answer.
+    let builder = AntigravityAgent::builder().on_stop(|_| {
+        std::thread::sleep(Duration::from_millis(400));
+        StopDecision::Stop
+    });
+    let (agent, mut harness) = StandIn::spawn(builder).await;
+    let turn = agent.start_turn("one");
+    harness.expect("userInput").await;
+    harness.echo_user().await;
+    harness.say("reply").await;
+    harness.send(stop_call("r-1")).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    turn.cancel();
+    let answer = harness.expect("callHookResponse").await;
+    assert_eq!(answer["requestId"], "r-1", "{answer}");
+    harness.expect("haltRequest").await;
+    harness.state("STATE_FULLY_IDLE").await;
+    let response = turn.response().await.unwrap();
+    assert!(response.was_cancelled());
+    assert_eq!(response.text(), "reply");
+    // The hook's own answer, when it comes, is nobody's.
+    tokio::time::sleep(Duration::from_millis(400)).await;
     harness.expect_silence().await;
 }
 

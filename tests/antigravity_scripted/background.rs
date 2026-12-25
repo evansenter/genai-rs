@@ -21,7 +21,7 @@ async fn next_turn(turns: &mut BackgroundTurns) -> AgentTurn {
 }
 
 /// The contents of a model request's last entry, which it answers.
-fn last_content(request: &Value) -> String {
+pub(super) fn last_content(request: &Value) -> String {
     request["contents"]
         .as_array()
         .and_then(|contents| contents.last())
@@ -421,7 +421,7 @@ async fn test_scripted_a_denied_chat_fails_and_the_agent_goes_on() {
 // =============================================================================
 
 /// The delegating call of these tests, one subagent per role and prompt.
-fn delegate(subagents: &[(&str, &str)]) -> ModelTurn {
+pub(super) fn delegate(subagents: &[(&str, &str)]) -> ModelTurn {
     let subagents: Vec<Value> = subagents
         .iter()
         .map(|(role, prompt)| json!({"TypeName": "self", "Role": role, "Prompt": prompt}))

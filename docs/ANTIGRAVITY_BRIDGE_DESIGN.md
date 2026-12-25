@@ -556,14 +556,46 @@ simulates a harness with these rules:
 - The model hears by a system step, "Subagent `<id>` has gone idle", which
   comes before or after the subagent's own `STATE_FULLY_IDLE`. The main
   trajectory never rested or went idle between the two.
+- The main trajectory did not rest between a subagent's idle and its report in
+  any of 1,800 ends (300 sessions, six subagents each with one of its own).
 - With a message sent close to the end, the steps can be the subagent's idle,
   the message's echo, then the report, with one reply to both (12 of 40 runs).
 - A subagent that has sent the agent a `send_message` gets no such report: the
   main trajectory goes on, or idle. Two such messages arrived after its idle.
+- A nested subagent reports to the one that delegated to it. If it sent the
+  agent a `send_message` instead, its parent got no report and went idle too,
+  itself unreported.
+- One that the model stops (`manage_subagents`) while it runs goes idle before
+  that call's step is done, with no report. One stopped while it waits, on a
+  command or on a subagent of its own, gets no state update at all: only its
+  own subagent goes idle, and the main trajectory no longer waits for it.
+- A model call of a subagent's that fails, with 400, 401 or 403 at once or
+  with 429 or 503 once its retries run out, gives an error step with the
+  status and then the subagent's `STATE_FULLY_IDLE` with an error. The session
+  goes on. The parent's model hears `The subagent .. with id ".." encountered
+  an error`, also when the subagent had sent a message
+  (`test_scripted_a_subagents_failed_model_call_is_an_event_of_its_turn`).
 - A halt that stops a working subagent is followed by its idle and by no
   report. A report already due when the halt arrives is kept: the next run,
   whatever starts it, echoes it just before the input that started the run.
 - With a pre-turn hook set, a subagent's start did not reach the hook.
+
+An input the harness drops (0.1.24, 2026-12-25, scripted model): a `userInput`
+that arrives within milliseconds of a subagent's report starting a run is
+echoed, `STATE_FULLY_IDLE` follows with no error and no model call, and the
+harness closes the WebSocket. No other ending looks so: a turn that ends on a
+tool call or a budget has a model step or a `stopReason`, and an empty model
+answer is retried ("Model produced invalid output").
+
+A halt while a request is out (0.1.24, 2026-12-25, scripted model): the harness
+asks the stop and post-turn callbacks only when it is about to go idle, and
+until the callback is answered it acts on no halt. It drops its own wait for a
+pre-tool, tool-error, compaction, policy or question answer, or a custom
+tool's result, and stops at once. A `haltRequest` and then a
+`userInput`, both sent ahead of a stop callback's answer, left it hanging for
+good; answered first and halted second it recovered every time
+(`tests/antigravity_scripted/cancel.rs`). A `sessionEndRequest` is confirmed
+with a stop callback still out.
 
 Subagent tools and model errors (0.1.23, 2026-11-07, scripted model):
 

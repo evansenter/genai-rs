@@ -4506,10 +4506,26 @@ because one tool ran at a time.
   delegated. That turn is open until the model has heard from its last
   subagent, not until the subagent is idle: another message can come between
   the two. An unknown sender opens a background turn whose origin keeps it.
+- Only a subagent of the main trajectory owes its turn a report. One that has
+  ended with no report by the time the main trajectory rests will make none:
+  another subagent delegated to it, the model stopped it, or it had sent the
+  agent a message. That one rule replaces a case for each.
+- A turn whose run goes idle with no step of the model's for its input, no
+  halt, no error and no stop reason fails, and the session with it: the
+  harness drops an input that arrives just as a subagent wakes the run. The
+  alternative, holding inputs while the main trajectory waits on subagents,
+  would make every chat wait for the slowest subagent to avoid a window of
+  milliseconds.
+- A subagent's failed model call, whatever its status, is an event of its
+  turn. The harness tells the main trajectory's model, which decides what
+  comes of it.
 - One message is in flight at a time. A trigger's message followed at once by
   a user's ended the session in 51 of 60 probe runs.
 - A cancel, a drop and the turn timeout all end a turn one way: its tools are
-  aborted, its later requests refused, and the harness halted. Supersedes
+  aborted, the requests they were to answer and its later ones refused, and
+  the harness halted. The refusals go out ahead of the halt, and cover every
+  turn's requests: at a stop or post-turn hook the harness acts on no halt
+  until it has the hook's answer. Supersedes
   D-041, whose reason for doing nothing on drop (a halt sent from a spawned
   task could land in the next turn) does not hold once one task sends
   everything.
@@ -4550,8 +4566,12 @@ because one tool ran at a time.
 harness's halt is session-wide, so stopping a turn also stops the agent's
 timers and background commands, and the guide says so. A second
 `background_turns()` call takes over from the first, rather than failing.
-Replays of captured frames (`tests/fixtures/antigravity/`) hold the cutting,
-and `tests/antigravity_scripted/background.rs` the bugs above. The orders of
+A subagent that the model stops while it waits itself, on a command or on a
+subagent of its own, gets no state update from the harness, so its turn is
+held until the main trajectory is idle or the turn times out; the guide says
+so. Replays of captured frames (`tests/fixtures/antigravity/`) hold the
+cutting, and `background.rs`, `cancel.rs` and `delegation.rs` in
+`tests/antigravity_scripted/` the bugs above. The orders of
 events are too many to list, so a property test
 (`driver/segments/model_tests.rs`) runs the turns against a simulated harness
 through random sessions and checks what callers are promised. Change the

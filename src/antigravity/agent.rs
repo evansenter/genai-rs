@@ -227,7 +227,11 @@ impl AntigravityAgent {
     /// [`SlashCommand`](super::SlashCommand)s. It waits its turn behind the
     /// messages sent before it, and behind a turn the agent started itself,
     /// but not behind a turn that waits on its subagents: it may be answered
-    /// before that one, and cancelling it then ends that one too.
+    /// before that one, and cancelling it then ends that one too. Rarely,
+    /// harness 0.1.24 drops a message that arrives just as such a subagent
+    /// reports back. The turn then fails with
+    /// [`TurnFailure::Trajectory`](super::TurnFailure::Trajectory), and the
+    /// session is over.
     ///
     /// `chat` resolves once the agent has answered. Timers and background
     /// commands the agent has set may still be pending

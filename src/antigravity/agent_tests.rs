@@ -196,12 +196,11 @@ async fn test_a_cancelled_turn_drops_its_running_tool() {
     started.notified().await;
     turn.cancel();
     dropped.notified().await;
+    harness.expect_refusal("t-1").await;
     harness.expect("haltRequest").await;
-    // A call that was on its way is refused.
+    // A call that was on its way is refused too.
     harness.call_tool("t-2", "hangs").await;
-    let refused = harness.expect("toolResponse").await;
-    assert!(refused.to_string().contains("t-2"), "{refused}");
-    assert!(refused.to_string().contains("cancelled"), "{refused}");
+    harness.expect_refusal("t-2").await;
     harness.state("STATE_FULLY_IDLE").await;
     let response = turn.response().await.unwrap();
     assert!(response.was_cancelled());
@@ -455,6 +454,7 @@ async fn test_a_turn_timeout_names_the_tool_or_hook_still_running() {
     let operation = timed_out(&failed, turn_timeout);
     assert!(operation.contains("hangs"), "{operation}");
     assert!(operation.contains("still running"), "{operation}");
+    harness.expect_refusal("t-1").await;
     harness.expect("haltRequest").await;
     harness.state("STATE_FULLY_IDLE").await;
 

@@ -104,8 +104,12 @@ impl ClientCode {
                 }
                 None => StopDecision::Stop,
             };
+            let goes_on = matches!(decision, StopDecision::Continue { .. });
             response.empty_result = None;
             response.stop_result = Some(stop_result(decision));
+            if goes_on {
+                return Note::GoesOn;
+            }
         } else {
             let hook = match request.hook_type {
                 Some(LifecycleHook::OnSessionStart) => hooks.session_start.clone(),

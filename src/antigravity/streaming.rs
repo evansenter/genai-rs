@@ -89,8 +89,8 @@ pub enum ErrorSeverity {
     /// the two apart. This is the severity of essentially every error event
     /// today.
     Transient,
-    /// A serious error surfaced mid-turn — e.g. a fatal model-backend
-    /// status (HTTP 400/401/403) that nonetheless did not abort the turn.
+    /// A serious error surfaced mid-turn: a fatal model-backend status
+    /// (HTTP 400/401/403) that did not abort the turn, such as a subagent's.
     /// Despite the severity, the stream is *not* over: turn-*ending*
     /// failures do not arrive as this event at all — they surface as
     /// [`AntigravityError::Turn`](super::AntigravityError::Turn). (Named

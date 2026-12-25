@@ -171,6 +171,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A background command that ends between two `chat`s no longer answers the
   second one.** Its turn is one of `background_turns()`.
 - Two subagents whose tools wait on each other no longer deadlock.
+- **An Antigravity subagent whose model call is refused (400, 401 or 403) no
+  longer fails the turn and the session.** It arrives as an
+  `AgentEvent::Error`, and the agent's answer decides the turn.
+- Cancelling, dropping or timing out an Antigravity turn while its `on_stop`
+  or `on_post_turn` hook runs no longer breaks the session.
 - `on_tool_error` fires for an Antigravity custom tool that fails, and its
   text replaces the error. It fired only for the harness's own tools.
 - An Antigravity subagent's structured output and thoughts no longer appear

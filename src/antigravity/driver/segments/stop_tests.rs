@@ -16,15 +16,6 @@ impl Session {
         self.call(trajectory);
         self.asked.last().expect("it is answered").1
     }
-
-    /// Chat 1 waits for its subagent `sub`, which still works.
-    fn delegating() -> Self {
-        let mut session = Self::at_work();
-        session.sub("sub", "STATE_RUNNING");
-        session.answer(1, "interim");
-        session.main("STATE_WAITING_FOR_SUBAGENTS");
-        session
-    }
 }
 
 // =============================================================================
@@ -176,6 +167,7 @@ fn test_a_triggers_message_a_halt_stopped_ends_cancelled() {
     session.drain();
     session.main("STATE_RUNNING");
     session.wake(3, "automated_trigger", "ping");
+    session.answer(4, "pong");
     session.main("STATE_FULLY_IDLE");
     assert!(!session.response(101).was_cancelled());
 }

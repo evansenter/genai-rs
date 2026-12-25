@@ -325,9 +325,9 @@ impl TurnState {
             }
         }
 
-        // Errors: fatal model-backend codes abort the turn; everything else
-        // is surfaced as an event and recorded (the harness retries or the
-        // model reacts).
+        // Errors: a fatal model-backend code on the main trajectory aborts
+        // the turn; everything else is surfaced as an event and recorded (the
+        // harness retries or the model reacts).
         self.record_step_errors(step, &step_key, trajectory, is_main)?;
 
         // The agent's thinking text accumulates from completed steps.
@@ -355,6 +355,13 @@ impl TurnState {
             self.final_text = Some(text.clone());
         }
         Ok(())
+    }
+
+    /// Whether the harness has given a reason for stopping early.
+    pub(super) fn stopped_early(&self) -> bool {
+        self.stop_reason
+            .as_ref()
+            .is_some_and(|reason| *reason != protocol::StopReason::Unspecified)
     }
 
     /// Notes what a main-trajectory state update says beside its state: why
@@ -448,7 +455,9 @@ impl TurnState {
     }
 
     /// Handles a step's error, if it has one. A fatal model-backend status
-    /// fails the turn at once. Another backend failure on the main
+    /// on the main trajectory fails the turn at once; a subagent's ends only
+    /// the subagent, and the main trajectory's model is told of it (harness
+    /// 0.1.24). Another backend failure on the main
     /// trajectory is kept for the turn's end until a later model step or
     /// error step of that trajectory follows it: the harness went on after
     /// it, retrying the call (harness 0.1.23 reports a call it retries with
@@ -489,7 +498,7 @@ impl TurnState {
             .unwrap_or("unknown harness error")
             .to_string();
         if let Some(status) = backend_status(step) {
-            if FATAL_HTTP_CODES.contains(&status) {
+            if is_main && FATAL_HTTP_CODES.contains(&status) {
                 return Err(AntigravityError::turn(
                     TurnFailure::ModelBackend { status },
                     message,
@@ -508,10 +517,11 @@ impl TurnState {
         if self.announced_errors.insert(step_key.clone()) {
             self.errors.push(message.clone());
             // Reaching here means the turn continues: the turn-aborting case
-            // (system-source fatal HTTP code) returned above. A fatal code
-            // that did *not* abort (non-system source) is still serious, so
-            // it surfaces as `Severe`; everything else is transient
-            // harness-internal noise (retried, model reacts).
+            // (the main trajectory's system-source fatal HTTP code) returned
+            // above. A fatal code that did *not* abort (a subagent's, or a
+            // non-system source) is still serious, so it surfaces as
+            // `Severe`; everything else is transient harness-internal noise
+            // (retried, model reacts).
             let severity = classify_error_severity(step.error.as_ref().and_then(|e| e.http_code));
             self.events.push(AgentEvent::Error {
                 message,

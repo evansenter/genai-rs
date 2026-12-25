@@ -16,7 +16,6 @@ use super::{
     SETTLE_TIMEOUT, Segments, Sender, TurnId,
 };
 use crate::antigravity::AntigravityError;
-use crate::antigravity::turn_requests::Request;
 
 impl Segments {
     /// Cancels a turn: it resolves with what it has. Nothing happens to one
@@ -81,12 +80,8 @@ impl Segments {
             self.effects.push(Effect::Withdraw(awaiting.sender));
             self.awaiting = None;
             self.turns.remove(&id);
-        } else if let Some(request) = awaiting.pre_turn.take() {
-            self.effects.push(Effect::Answer {
-                turn: Some(id),
-                request: Request::Hook(request),
-                refused: Some(REFUSED),
-            });
+        } else if awaiting.at_hook {
+            // Refused with the rest of its work.
             self.message_denied(REFUSED, now);
         } else {
             // Its echo is halted when it comes (`open`).
@@ -126,7 +121,10 @@ impl Segments {
         self.effects.push(Effect::End(id, outcome));
     }
 
-    /// Stops the client's own work for a turn, now and for good.
+    /// Stops the client's own work for a turn, now and for good. The driver
+    /// refuses what that work was to answer, always ahead of the halt: at an
+    /// `on_stop` or `on_post_turn` hook the harness acts on no halt until it
+    /// has its answer (0.1.24).
     pub(super) fn abandon_work(&mut self, id: TurnId) {
         self.stopped.insert(id);
         self.effects.push(Effect::AbortWork(id));

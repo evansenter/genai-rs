@@ -3,8 +3,8 @@
 //! no capture shows.
 
 use super::*;
+use crate::antigravity::protocol::{CallHookRequest, PreTurnArgs, StopReason, ToolCall};
 use crate::antigravity::protocol::{OutputEvent, OutputPayload, StepUpdate, TrajectoryStateUpdate};
-use crate::antigravity::protocol::{PreTurnArgs, StopReason, ToolCall};
 use crate::antigravity::usage::UsageLedger;
 use serde_json::{Value, json};
 
@@ -94,6 +94,15 @@ impl Session {
             "trajectoryId": "root", "state": "STATE_DONE", "source": "SOURCE_USER",
             "target": "TARGET_MODEL", "text": "hello"
         }));
+        session
+    }
+
+    /// Chat 1 waits for its subagent `sub`, which still works.
+    fn delegating() -> Self {
+        let mut session = Self::at_work();
+        session.sub("sub", "STATE_RUNNING");
+        session.answer(1, "interim");
+        session.main("STATE_WAITING_FOR_SUBAGENTS");
         session
     }
 
@@ -331,7 +340,7 @@ fn test_a_wake_sharing_a_reply_leaves_it_to_the_chat() {
         handed: Arc::new(AtomicBool::new(true)),
         written: true,
         give_up: None,
-        pre_turn: None,
+        at_hook: false,
         halted: false,
     });
     session.play_all();
@@ -618,7 +627,8 @@ fn test_a_cancel_while_the_pre_turn_hook_decides_refuses_the_message() {
     session.play_one();
     session.cancel(1);
     assert!(session.response(1).was_cancelled());
-    assert_eq!(session.asked, [(Some(1), false), (Some(1), true)]);
+    // The hook's answer is refused with the turn's other work.
+    assert_eq!(session.asked, [(Some(1), false)]);
     assert_eq!(session.aborted, [1]);
     // The harness ends the refused run with the reason.
     session.chat(2);
@@ -1126,6 +1136,7 @@ fn test_stop_reason_surfaces_on_the_finished_response() {
         ("STOP_REASON_UNSPECIFIED", None),
     ] {
         let mut session = Session::at_work();
+        session.answer(1, "done");
         session.update(json!({
             "trajectoryId": "root", "state": "STATE_FULLY_IDLE", "stopReason": wire
         }));
@@ -1161,6 +1172,7 @@ fn test_a_failed_trajectory_names_its_kind() {
     }
     // 0.1.18 emits unpopulated strings explicitly: a blank error is none.
     let mut session = Session::at_work();
+    session.answer(1, "done");
     session.update(json!({"trajectoryId": "root", "state": "STATE_FULLY_IDLE", "error": ""}));
     session.response(1);
     // A cancel with no reason says so, and one before any step fails the
@@ -1452,3 +1464,6 @@ fn test_a_subagents_tokens_go_to_the_turn_that_delegated() {
 
 #[path = "segments/stop_tests.rs"]
 mod stop_tests;
+
+#[path = "segments/end_tests.rs"]
+mod end_tests;

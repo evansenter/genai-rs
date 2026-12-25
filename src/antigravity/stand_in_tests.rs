@@ -157,6 +157,14 @@ impl StandIn {
             .clone()
     }
 
+    /// The client's next message, which must refuse the tool call `id` as its
+    /// turn is over.
+    pub(super) async fn expect_refusal(&mut self, id: &str) {
+        let refused = self.expect("toolResponse").await;
+        assert_eq!(refused["id"], id, "{refused}");
+        assert!(refused.to_string().contains("cancelled"), "{refused}");
+    }
+
     /// Asserts that the client has nothing to say for a while.
     pub(super) async fn expect_silence(&mut self) {
         let quiet = tokio::time::timeout(Duration::from_millis(200), self.ws.next()).await;

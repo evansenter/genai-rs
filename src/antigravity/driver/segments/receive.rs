@@ -7,7 +7,7 @@ use std::sync::atomic::Ordering;
 
 use tokio::time::Instant;
 
-use super::{Dead, Effect, Heard, REFUSED, Run, Segments, Sender, Subagent, Turn, TurnId};
+use super::{Dead, Effect, Heard, REFUSED, Reply, Run, Segments, Sender, Subagent, Turn, TurnId};
 use crate::antigravity::driver::echo::{Echo, echo_of};
 use crate::antigravity::protocol::{
     CallHookRequest, OutputPayload, StepSource, StepState, StepTarget, StepUpdate, TrajectoryState,
@@ -17,6 +17,11 @@ use crate::antigravity::turn::{non_blank, step_key};
 use crate::antigravity::turn_requests::Request;
 use crate::antigravity::usage::{self, Growth};
 use crate::antigravity::{AgentEvent, AntigravityError, TurnFailure, TurnOrigin};
+
+/// Why a turn fails whose input the model was never asked about.
+const UNANSWERED: &str = "the harness ended its run without asking the model about the turn's \
+                          input, and without saying why; it drops a message that arrives just as \
+                          a subagent's report starts a run";
 
 impl Segments {
     // ---------------------------------------------------------------------
@@ -133,6 +138,15 @@ impl Segments {
         now: Instant,
     ) {
         let trajectory = self.reference(trajectory_id, step.parent_trajectory_id.as_deref());
+        let index = step.step_index.unwrap_or_default();
+        // A late update of the turn's latest input, or of a step before it,
+        // says nothing of the reply to that.
+        let is_late = self
+            .cuts
+            .iter()
+            .rev()
+            .find(|(_, turn)| Some(*turn) == id)
+            .is_some_and(|(start, _)| index <= *start);
         let Some((id, turn)) = id.and_then(|id| Some((id, self.turns.get_mut(&id)?))) else {
             tracing::debug!(
                 "A step of no turn under way (trajectory {trajectory_id:?}, index {:?}).",
@@ -140,33 +154,30 @@ impl Segments {
             );
             return;
         };
-        if is_main {
-            let index = step.step_index.unwrap_or_default();
+        if is_main && !is_late {
             let from_model = step.source == Some(StepSource::Model);
             let done = step.state == Some(StepState::Done);
             let said = step.target == Some(StepTarget::User)
                 && step.text.as_deref().is_some_and(|text| !text.is_empty());
             if from_model && done && (said || step.finish.is_some()) {
-                turn.answer_at = turn.answer_at.max(Some(index));
-            } else if from_model && turn.answer_at.is_none_or(|answer| index > answer) {
-                turn.answer_at = None;
-                turn.at_rest = false;
+                turn.reply = match turn.reply {
+                    Reply::Answered(earlier) => Reply::Answered(earlier.max(index)),
+                    Reply::Due | Reply::Working | Reply::Rested => Reply::Answered(index),
+                };
+            } else if (from_model || step.state == Some(StepState::Error))
+                && !matches!(turn.reply, Reply::Answered(answer) if index <= answer)
+            {
+                turn.reply = Reply::Working;
             }
         }
-        match turn.state.step(step, &trajectory, is_main) {
-            Ok(()) => {}
-            Err(error) => {
-                let kind = match &error {
-                    AntigravityError::Turn { kind, .. } if kind.ends_session() => Some(*kind),
-                    _ => None,
-                };
-                let Some(kind) = kind else {
-                    self.fail(id, error, now);
-                    return;
-                };
-                self.flush_events();
-                self.over(Some(id), error, kind);
-            }
+        if let Err(error) = turn.state.step(step, &trajectory, is_main) {
+            let AntigravityError::Turn { kind, .. } = &error else {
+                self.fail(id, error, now);
+                return;
+            };
+            let kind = *kind;
+            self.flush_events();
+            self.over(Some(id), error, kind);
         }
     }
 
@@ -215,7 +226,7 @@ impl Segments {
             if self.turns.get(&id).is_some_and(|turn| turn.dead.is_none())
                 && let Some(awaiting) = &mut self.awaiting
             {
-                awaiting.pre_turn = Some(request.clone());
+                awaiting.at_hook = true;
             }
             self.ask(Some(id), Request::Hook(request), now);
             return;
@@ -256,7 +267,7 @@ impl Segments {
                 if let Some(id) = self.awaited() {
                     self.taken_up();
                     self.awaiting = None;
-                    self.make_room(true, &TurnOrigin::User, Some(id), false);
+                    self.make_room(true, &TurnOrigin::User, Some(id), false, index);
                     self.open(id, index, now);
                 } else if self.current().is_none() {
                     // Nothing this client sent: another writer's.
@@ -294,7 +305,7 @@ impl Segments {
     /// Something other than the caller woke the agent.
     fn wake(&mut self, origin: TurnOrigin, index: u32, now: Instant) {
         let from_task = matches!(origin, TurnOrigin::Task { .. });
-        if !self.make_room(false, &origin, None, from_task) {
+        if !self.make_room(false, &origin, None, from_task, index) {
             return;
         }
         let id = self.ids.fetch_add(1, Ordering::Relaxed);
@@ -331,6 +342,7 @@ impl Segments {
         origin: &TurnOrigin,
         new: Option<TurnId>,
         task_ended: bool,
+        index: u32,
     ) -> bool {
         let Some(id) = self.current else {
             return true;
@@ -345,10 +357,10 @@ impl Segments {
         };
         if turn.is_stopped() {
             self.finish(id, false);
-        } else if delegating && (turn.answer_at.is_some() || turn.at_rest) {
+        } else if delegating && (turn.is_answered() || turn.reply == Reply::Rested) {
             // It resumes when a subagent reports.
             self.current = None;
-        } else if turn.answer_at.is_some() {
+        } else if turn.is_answered() {
             self.finish(id, task_ended);
         } else if new_is_dead {
             // A message whose turn is over gets no reply to share: its halt
@@ -356,6 +368,7 @@ impl Segments {
             self.current = None;
         } else if from_user {
             turn.shared_with.push(origin.clone());
+            turn.reply = Reply::Answered(index);
             let replaced = turn.origin.clone();
             if let Some(new) = new.and_then(|new| self.turns.get_mut(&new)) {
                 new.shared_with.push(replaced);
@@ -387,8 +400,8 @@ impl Segments {
             // keeps its reply. Otherwise the run is the stopped turn's until
             // another input's echo.
             let at_work = self.current.and_then(|id| self.turns.get(&id));
-            if at_work.is_none_or(|turn| turn.answer_at.is_some() || turn.is_stopped()) {
-                self.make_room(false, &TurnOrigin::User, None, false);
+            if at_work.is_none_or(|turn| turn.is_answered() || turn.is_stopped()) {
+                self.make_room(false, &TurnOrigin::User, None, false, index);
                 self.current = Some(stopped);
                 self.cuts.push((index, stopped));
             }
@@ -405,7 +418,7 @@ impl Segments {
             let answered = self
                 .turns
                 .get(&current)
-                .is_none_or(|turn| turn.answer_at.is_some() || turn.dead.is_some());
+                .is_none_or(|turn| turn.is_answered() || turn.dead.is_some());
             let yields = origins(&self.turns, current) != Some(TurnOrigin::User)
                 && origins(&self.turns, owner) == Some(TurnOrigin::User);
             if answered || yields {
@@ -417,6 +430,7 @@ impl Segments {
                     &origins(&self.turns, owner).unwrap_or(TurnOrigin::User),
                     None,
                     false,
+                    index,
                 );
             } else {
                 // The open turn's reply covers the report too.
@@ -434,8 +448,7 @@ impl Segments {
             }
         }
         if let Some(turn) = self.turns.get_mut(&owner) {
-            turn.answer_at = None;
-            turn.at_rest = false;
+            turn.reply = Reply::Due;
         }
         self.current = Some(owner);
         self.cuts.push((index, owner));
@@ -452,15 +465,21 @@ impl Segments {
             let named = named.filter_map(|id| Some((text.find(id.as_str())?, id)));
             named.min()?.1.clone()
         };
-        if let Some(earlier) = self.unheard.iter().position(|(of, _)| *of == id) {
-            return Some(self.unheard.remove(earlier).1);
+        if let Some(earlier) = self.unheard.iter().position(|(of, ..)| *of == id) {
+            let (_, owner, heard) = self.unheard[earlier];
+            if !wrote || heard != Heard::AllButItsFailure {
+                self.unheard.remove(earlier);
+            }
+            return Some(owner);
         }
         let subagent = self.subagents.get_mut(&id)?;
-        subagent.heard = if wrote && !subagent.has_ended() {
-            Heard::Message
-        } else {
-            Heard::All
-        };
+        if !wrote {
+            subagent.heard = Heard::All;
+        } else if !subagent.has_ended() {
+            subagent.heard = Heard::Message;
+        } else if subagent.heard != Heard::AllButItsFailure {
+            subagent.heard = Heard::All;
+        }
         subagent.owner
     }
 
@@ -499,22 +518,46 @@ impl Segments {
         if subagent.state.as_ref() == Some(&state) {
             return;
         }
+        // A nested one reports to the subagent that delegated to it.
+        let is_nested = parent.is_some() && parent != self.main.as_deref();
+        let has_failed = non_blank(update.error.as_deref()).is_some();
         let mut unclear = None;
         if subagent.has_ended() && state == TrajectoryState::Running {
             // Delegated to again, by whichever turn is at work now.
             if let Some(owner) = subagent.owner.filter(|id| !self.stopped.contains(id)) {
                 match subagent.heard {
-                    Heard::Nothing => self.unheard.push((id.to_string(), owner)),
+                    heard @ (Heard::Nothing | Heard::AllButItsFailure) => {
+                        self.unheard.push((id.to_string(), owner, heard));
+                    }
                     Heard::Message => unclear = working_for.map(|new| (owner, new)),
                     Heard::All => {}
                 }
             }
             subagent.owner = working_for.or(subagent.owner);
             subagent.heard = Heard::Nothing;
-        } else if state == TrajectoryState::Cancelled {
+        }
+        // Its end is reported to the main trajectory, or not (0.1.24): a
+        // failure always is, and otherwise only the end of a run of its own
+        // in which it sent no message.
+        let was_at_work = matches!(subagent.state, None | Some(TrajectoryState::Running));
+        subagent.state = Some(state.clone());
+        let mut is_over = false;
+        if state == TrajectoryState::Idle
+            && !is_nested
+            && has_failed
+            && subagent.heard != Heard::All
+        {
+            subagent.heard = Heard::AllButItsFailure;
+        } else if subagent.has_ended() {
+            let is_reported = state == TrajectoryState::Idle
+                && !is_nested
+                && was_at_work
+                && subagent.heard == Heard::Nothing;
+            is_over = !is_reported && self.run == Run::Waiting;
+        }
+        if is_over {
             subagent.heard = Heard::All;
         }
-        subagent.state = Some(state.clone());
         let owner = subagent.owner;
         if let Some((before, now)) = unclear.filter(|(before, now)| before != now) {
             // Whether another message of its last work is still to come, and
@@ -532,6 +575,9 @@ impl Segments {
                 depth: update.depth,
                 state,
             });
+        }
+        if is_over {
+            self.end_answered(false);
         }
     }
 
@@ -564,9 +610,12 @@ impl Segments {
     /// is over, unless a subagent it started still works for it.
     fn rest(&mut self, for_tasks: bool) {
         self.run = Run::Waiting;
-        if for_tasks {
-            self.all_heard();
-        }
+        self.all_heard();
+        self.end_answered(for_tasks);
+    }
+
+    /// Ends the turns that have their answer, as the run is at rest.
+    fn end_answered(&mut self, for_tasks: bool) {
         let open: Vec<TurnId> = self.open_turns().map(|(id, _)| *id).collect();
         for id in open {
             let delegating = self.is_delegating(id);
@@ -586,18 +635,20 @@ impl Segments {
             // An error reported as the run comes to rest fails the turn at
             // the run's end, which carries none (harness 0.1.23).
             let failing = turn.state.trajectory_error.is_some();
-            if turn.answer_at.is_some() && !delegating && attributed && !failing {
+            if turn.is_answered() && !delegating && attributed && !failing {
                 self.finish(id, for_tasks);
-            } else {
-                turn.at_rest = true;
+            } else if turn.reply == Reply::Working {
+                turn.reply = Reply::Rested;
             }
         }
     }
 
-    /// No subagent is at work, and the run does not go on for a report: one
-    /// that went idle and was not reported will not be. A subagent that has
-    /// sent the agent a message ends so (harness 0.1.24). Only a stopped
-    /// turn's report can still come, in a later run, and no turn waits for it.
+    /// The run rests, which it does not between a subagent's end and the
+    /// report of it (harness 0.1.24): one that has ended and was not reported
+    /// will not be. A subagent that has sent the agent a message ends so, and
+    /// one that the model stopped, and one that another subagent delegated
+    /// to. Only a stopped turn's report can still come, in a later run, and no
+    /// turn waits for it.
     fn all_heard(&mut self) {
         self.unheard.clear();
         for subagent in self.subagents.values_mut() {
@@ -646,7 +697,17 @@ impl Segments {
             return;
         }
         let Some(error) = error else {
+            let lost = self.unanswered();
+            if let Some(id) = lost {
+                self.flush_events();
+                let error = AntigravityError::turn(TurnFailure::Trajectory, UNANSWERED);
+                self.end_with(id, Some(error));
+            }
             self.settle(None);
+            if lost.is_some() {
+                self.effects
+                    .push(Effect::SessionOver(TurnFailure::Trajectory));
+            }
             return;
         };
         // An error ending the run after the model backend failed a call (a
@@ -659,6 +720,22 @@ impl Segments {
         self.run = Run::Idle;
         self.flush_events();
         self.over(id, AntigravityError::turn(kind, error), kind);
+    }
+
+    /// A turn whose input the run took in and ended on, with no word of the
+    /// model's, no error and no halt to say why. The harness drops an input so
+    /// when it arrives just as a subagent wakes the run, and then ends the
+    /// session (0.1.24). A turn that ends on a tool call has a step of the
+    /// model's, and one that a budget stops has its reason.
+    fn unanswered(&self) -> Option<TurnId> {
+        if self.halted.is_some() || self.halt_unread {
+            return None;
+        }
+        self.open_turns()
+            .find(|(_, turn)| {
+                turn.reply == Reply::Due && !turn.is_stopped() && !turn.state.stopped_early()
+            })
+            .map(|(id, _)| *id)
     }
 
     /// Ends every open turn, as the run is over: with what each has, or as
@@ -691,10 +768,11 @@ impl Segments {
         let last = self.cuts.pop();
         self.cuts.clear();
         self.cuts.extend(last);
+        // No subagent is at work now, though the harness says nothing of one
+        // that the model stopped while it was at rest (0.1.24).
         let stopped = &self.stopped;
-        self.subagents.retain(|_, subagent| {
-            !subagent.has_ended() || subagent.owner.is_some_and(|id| stopped.contains(&id))
-        });
+        self.subagents
+            .retain(|_, subagent| subagent.owner.is_some_and(|id| stopped.contains(&id)));
     }
 
     /// Closes a turn. Its reader gets the response, unless it has had the

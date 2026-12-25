@@ -924,6 +924,13 @@ turn before it. The exception is a turn that waits on its subagents. It lets
 the next message through, which may then be answered first, and cancelling
 that one ends both (see [Cancelling](#cancelling)).
 
+That exception has a rare cost, a race in harness 0.1.24. A message that
+arrives within milliseconds of a subagent reporting back can be dropped by the
+harness, which then ends the session. The message's turn fails with
+`TurnFailure::Trajectory`, saying that the model was never asked. If you
+cannot risk that, wait for a turn that delegates to end before you send the
+next message.
+
 ### Event decisions, trajectory identity, and error severity
 
 - **`ToolAction { action, decision, trajectory }`** — `decision` is a
@@ -946,8 +953,8 @@ that one ends both (see [Cancelling](#cancelling)).
   usually continues) — essentially every error event today. Not always: a
   model call whose retries ran out arrives as a `Transient` event just
   before the turn fails with `TurnFailure::ModelBackend` and the session
-  ends. `Severe` marks a serious mid-turn error (e.g. a fatal model-backend
-  status that did not abort the turn). Whether the turn failed is decided
+  ends. `Severe` marks a serious mid-turn error that did not end the turn,
+  such as a subagent's model call refused with a 400, 401 or 403. Whether the turn failed is decided
   by its result: turn-*ending* failures surface as `AntigravityError::Turn`
   from `chat` or the turn, never as this event alone.
 
@@ -965,7 +972,9 @@ arguments carry the `trajectory_id` of the call too.
 ### What a turn covers
 
 `chat` resolves once the agent has answered. Subagents are waited for: their
-work is part of the answer. A timer or background command the agent has set
+work is part of the answer. One that fails does not fail the turn: the error
+arrives as an event and in `response.errors()`, the agent's model is told of
+it, and its answer is the turn's. A timer or background command the agent has set
 is not: `response.has_pending_tasks()` says there is one, and what it leads
 to is a turn of its own (see [Background turns](#background-turns)). When
 such a wake arrives together with your message, the model answers both in one
@@ -998,9 +1007,9 @@ A cancel belongs to its turn:
 - before the turn's message is sent, it drops the message;
 - once the message is on its way, it cannot be taken back: the turn ends at
   once, and the harness is halted as it takes the message up;
-- while the turn runs, it aborts the turn's custom tools, refuses the calls
-  the harness still makes for it or its subagents, however late, and halts
-  the harness;
+- while the turn runs, it aborts the turn's custom tools and leaves its hooks
+  behind, refuses the calls they were to answer and those the harness still
+  makes for it or its subagents, however late, and halts the harness;
 - once the turn is over, it does nothing, whatever the agent is doing then.
 
 **Dropping** a `chat` future (an outer `tokio::time::timeout`, a losing
@@ -1031,7 +1040,7 @@ told apart otherwise. A harness that does not stop within 35 seconds, or is
 not working and leaves such a message for 30, ends the session: what is
 pending fails with `ConnectionClosed`, which says why. The key-free tests in
 `tests/antigravity_scripted/cancel.rs` stop a turn each way, with a tool
-hanging, a pre-tool hook pending or the model slow, and check that the next
+hanging, a pre-tool, stop or post-turn hook pending or the model slow, and check that the next
 two chats get their own replies.
 
 On the wire, every harness from 0.1.10 through the pinned 0.1.24 answers a
@@ -1685,8 +1694,8 @@ A failed turn is `Turn { kind, message }`, where `kind` is a
 
 | `TurnFailure` | When | The agent after it |
 |---|---|---|
-| `ModelBackend { status }` | the model backend failed a call: with a status the harness does not retry (400, 401 or 403), or with one whose retries ran out (a 503, say) on a call of the agent's own rather than a subagent's | gone: respawn |
-| `Trajectory` | the harness ended the turn with an error of its own, such as an MCP server that failed to load | gone: respawn |
+| `ModelBackend { status }` | the model backend failed a call of the agent's own: with a status the harness does not retry (400, 401 or 403), or with one whose retries ran out (a 503, say). A subagent's failed call ends only the subagent | gone: respawn |
+| `Trajectory` | the harness ended the turn with an error of its own, such as an MCP server that failed to load, or dropped the turn's message (see [Streaming](#streaming)) | gone: respawn |
 | `Denied` | the pre-turn hook refused the turn (`message` is its reason) | usable |
 | `Cancelled` | the harness cancelled the turn of its own accord | usable |
 
@@ -1736,6 +1745,10 @@ The ones a user is likeliest to look for:
   [Cancelling](#cancelling)).
 - **A halt is session-wide**: stopping one turn also stops the agent's
   timers and background commands.
+- **A subagent stopped while it waits is not reported**: when the model stops
+  a subagent that is itself waiting on a command or on a subagent of its own,
+  harness 0.1.24 does not say so. If another turn's subagent is at work then,
+  the turn that delegated ends only when that one does, or at its timeout.
 - **Only the bespoke `localharness` protocol**: 0.1.24 removed the
   harness's Interactions-mode transport, which never ran a turn (see the
   #494 decision in `docs/ANTIGRAVITY_BRIDGE_DESIGN.md`).
