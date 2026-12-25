@@ -34,7 +34,7 @@ cargo run --example command_guard --features antigravity
 - **Order does not decide precedence.** Within a tier, deny beats allow
   wherever it was registered; a rule whose condition rejects a call does
   not apply to it, and the call falls through.
-- **Conditions read the tool's own argument names** (`CommandLine` for
-  `run_command`). Treat a missing argument as a match in a deny rule.
+- **`call.command_line()` is `None` when the call has no readable command.**
+  Treat that as a match in a deny rule.
 - **Check the whole command line.** A first-word allowlist alone lets
   `ls; rm -rf .` through; this example also refuses shell operators.

@@ -1,8 +1,9 @@
 //! WebSocket transport to the harness: connect (with retry), proto-JSON
 //! send/receive, and wire inspection.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use futures_util::stream::{SplitSink, SplitStream};
@@ -12,11 +13,12 @@ use tokio_tungstenite::tungstenite;
 use tokio_tungstenite::tungstenite::client::ClientRequestBuilder;
 use tokio_tungstenite::tungstenite::error::ProtocolError;
 use tokio_tungstenite::tungstenite::http::Uri;
-use tokio_tungstenite::tungstenite::protocol::Message;
+use tokio_tungstenite::tungstenite::protocol::{Message, WebSocketConfig};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 use super::AntigravityError;
-use super::protocol::{InputEvent, OutputEvent};
+use super::protocol::OutputEvent;
+use super::tools::panic_message;
 use crate::wire::{WireEvent, WireInspector};
 
 type WsStream = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -45,10 +47,9 @@ const CLOSE_TIMEOUT: Duration = Duration::from_millis(500);
 /// the sink included. A harness that reads takes even a large frame (a
 /// prompt carrying inline media) over loopback in well under a second, so
 /// a send still pending after this means the harness has stopped reading.
-/// A caller with a budget of its own (a turn deadline, the halt-and-drain
-/// budget, the initialization and session-end budgets) sends with
-/// [`Session::send_before`] instead, bounded by that budget alone.
-const SEND_TIMEOUT: Duration = Duration::from_secs(30);
+/// A message of a turn with a deadline is bounded by the deadline instead,
+/// and the initialization and session-end exchanges by budgets of their own.
+pub(super) const SEND_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Session-scoped wire-inspection context.
 ///
@@ -87,24 +88,26 @@ impl WireContext {
     /// Fans an event out to the inspectors. The closure is only invoked
     /// when at least one inspector is installed, so event construction is
     /// free in the default configuration.
+    ///
+    /// An inspector is the caller's code, run on the task that reads the
+    /// connection: one that panics is logged, and ends nothing.
     pub(crate) fn emit(&self, make: impl FnOnce() -> WireEvent) {
         if self.inspectors.is_empty() {
             return;
         }
         let event = make();
         for inspector in self.inspectors.iter() {
-            inspector.on_event(&event);
+            if let Err(panic) = catch_unwind(AssertUnwindSafe(|| inspector.on_event(&event))) {
+                tracing::warn!("A wire inspector panicked: {}", panic_message(&*panic));
+            }
         }
     }
 }
 
 /// A live WebSocket session with the harness.
 ///
-/// The sink half is shared behind a mutex so that [`CancelHandle`]s
-/// (`halt_request`) can write concurrently with a turn in progress; the
-/// stream half is read sequentially by the agent's event loop.
-///
-/// [`CancelHandle`]: super::CancelHandle
+/// The sink half is shared behind a mutex so that a write in progress can
+/// be a future of its own, which the driver polls beside its reads.
 pub(crate) struct Session {
     sink: Arc<tokio::sync::Mutex<SplitSink<WsStream, Message>>>,
     stream: SplitStream<WsStream>,
@@ -134,12 +137,18 @@ impl Session {
             source: Box::new(e),
         })?;
         let request = ClientRequestBuilder::new(uri).with_header("x-goog-api-key", api_key);
+        // No size limits, which guard against a peer that is not trusted:
+        // a resumed conversation arrives whole, in one frame, and the
+        // default limit of 16 MiB made a large one impossible to resume.
+        let config = WebSocketConfig::default()
+            .max_frame_size(None)
+            .max_message_size(None);
 
         let mut attempt = 0;
         loop {
             let connected = tokio::time::timeout(
                 CONNECT_ATTEMPT_TIMEOUT,
-                tokio_tungstenite::connect_async(request.clone()),
+                tokio_tungstenite::connect_async_with_config(request.clone(), Some(config), false),
             )
             .await
             .unwrap_or_else(|_| {
@@ -180,8 +189,7 @@ impl Session {
         }
     }
 
-    /// A cloneable handle to the sink half, for out-of-band sends
-    /// (`halt_request`) while a turn is being driven.
+    /// A handle to the sink half, whose sends do not borrow the session.
     pub(crate) fn sink_handle(&self) -> SinkHandle {
         SinkHandle {
             sink: Arc::clone(&self.sink),
@@ -189,16 +197,10 @@ impl Session {
         }
     }
 
-    /// Sends one [`InputEvent`] as proto-JSON text, bounded by
-    /// [`SEND_TIMEOUT`].
-    pub(crate) async fn send(&self, event: &InputEvent) -> Result<(), AntigravityError> {
-        send_json(&self.sink, &self.wire, encode(event)?).await
-    }
-
-    /// Sends `message` as proto-JSON text (an [`InputEvent`], or the
+    /// Sends `message` as proto-JSON text (an
+    /// [`InputEvent`](super::protocol::InputEvent), or the
     /// `InitializeConversationEvent`, which is not one), bounded by
-    /// `deadline` alone rather than by [`SEND_TIMEOUT`]: for a caller with
-    /// a budget of its own, whose error then names that budget. `Err` when
+    /// `deadline`: for a caller whose error names that budget. `Err` when
     /// the deadline passes first, as `tokio::time::timeout_at` reports it.
     pub(crate) async fn send_before(
         &self,
@@ -209,16 +211,11 @@ impl Session {
             Ok(value) => value,
             Err(e) => return Ok(Err(e)),
         };
-        tokio::time::timeout_at(deadline, write_json(&self.sink, &self.wire, value)).await
-    }
-
-    /// Takes the sink, as a send in progress does, until the guard drops.
-    /// Its tests (`agent_tests.rs`) are Unix-only.
-    #[cfg(all(test, unix))]
-    pub(crate) async fn hold_sink(
-        &self,
-    ) -> tokio::sync::OwnedMutexGuard<SplitSink<WsStream, Message>> {
-        Arc::clone(&self.sink).lock_owned().await
+        tokio::time::timeout_at(
+            deadline,
+            write_json(&self.sink, &self.wire, value, &AtomicBool::new(false)),
+        )
+        .await
     }
 
     /// Reads the next [`OutputEvent`]. Returns `Ok(None)` when the harness
@@ -303,32 +300,28 @@ fn encode(message: &impl serde::Serialize) -> Result<serde_json::Value, Antigrav
     })
 }
 
-/// Sends `value` as one text frame, bounded by [`SEND_TIMEOUT`] (the wait
-/// for the sink included).
-async fn send_json(
-    sink: &tokio::sync::Mutex<SplitSink<WsStream, Message>>,
-    wire: &WireContext,
-    value: serde_json::Value,
-) -> Result<(), AntigravityError> {
-    tokio::time::timeout(SEND_TIMEOUT, write_json(sink, wire, value))
-        .await
-        .unwrap_or_else(|_| {
-            Err(AntigravityError::Timeout {
-                operation: "sending a message to the harness (it stopped reading)".to_string(),
-                timeout: SEND_TIMEOUT,
-            })
-        })
-}
-
 /// Writes `value` as one text frame, the wait for the sink included. It
-/// has no bound of its own: every caller puts one around it. A write that
-/// its bound abandons leaves the rest of its frame queued in the sink,
-/// ahead of the next message.
+/// has no bound of its own: every caller puts one around it.
+///
+/// `handed` is set as the frame goes into the sink. A write abandoned before
+/// that has sent nothing. One abandoned after it leaves the rest of its
+/// frame in the sink, ahead of whatever is written next, so the harness may
+/// still get the message.
 async fn write_json(
     sink: &tokio::sync::Mutex<SplitSink<WsStream, Message>>,
     wire: &WireContext,
     value: serde_json::Value,
+    handed: &AtomicBool,
 ) -> Result<(), AntigravityError> {
+    let failed = |e| AntigravityError::WebSocket {
+        message: "send failed".to_string(),
+        source: Box::new(e),
+    };
+    let text = value.to_string();
+    let mut sink = sink.lock().await;
+    std::future::poll_fn(|cx| sink.poll_ready_unpin(cx))
+        .await
+        .map_err(failed)?;
     // The inspection copy is redacted by the wire's own walk (the harness
     // receives the original): the Gemini `apiKey` in a model endpoint, and
     // the values of an MCP server's `env` and `headers` and an endpoint's
@@ -337,19 +330,13 @@ async fn write_json(
         id: wire.id(),
         payload: crate::redact::json(&value),
     });
-    let text = value.to_string();
-    sink.lock()
-        .await
-        .send(Message::Text(text.into()))
-        .await
-        .map_err(|e| AntigravityError::WebSocket {
-            message: "send failed".to_string(),
-            source: Box::new(e),
-        })
+    handed.store(true, Ordering::Release);
+    sink.start_send_unpin(Message::Text(text.into()))
+        .map_err(failed)?;
+    sink.flush().await.map_err(failed)
 }
 
-/// Cloneable write-only handle used by [`CancelHandle`](super::CancelHandle).
-#[derive(Clone)]
+/// The write half of a [`Session`].
 pub(crate) struct SinkHandle {
     sink: Arc<tokio::sync::Mutex<SplitSink<WsStream, Message>>>,
     wire: WireContext,
@@ -362,8 +349,43 @@ impl std::fmt::Debug for SinkHandle {
 }
 
 impl SinkHandle {
-    pub(crate) async fn send(&self, event: &InputEvent) -> Result<(), AntigravityError> {
-        send_json(&self.sink, &self.wire, encode(event)?).await
+    /// Takes the sink, as a send in progress does, until the guard drops.
+    /// Its tests are Unix-only.
+    #[cfg(all(test, unix))]
+    pub(crate) async fn hold(&self) -> tokio::sync::OwnedMutexGuard<SplitSink<WsStream, Message>> {
+        Arc::clone(&self.sink).lock_owned().await
+    }
+
+    /// Sends one [`InputEvent`](super::protocol::InputEvent) as proto-JSON
+    /// text, and fails with a `Timeout` when the harness has not taken it by
+    /// `deadline`.
+    pub(crate) async fn send_before(
+        &self,
+        event: &impl serde::Serialize,
+        deadline: tokio::time::Instant,
+    ) -> Result<(), AntigravityError> {
+        self.hand_over(event, deadline, &AtomicBool::new(false))
+            .await
+    }
+
+    /// [`send_before`](Self::send_before), setting `handed` once the harness
+    /// may get the message, whatever becomes of this call.
+    pub(crate) async fn hand_over(
+        &self,
+        event: &impl serde::Serialize,
+        deadline: tokio::time::Instant,
+        handed: &AtomicBool,
+    ) -> Result<(), AntigravityError> {
+        let started = tokio::time::Instant::now();
+        let write = write_json(&self.sink, &self.wire, encode(event)?, handed);
+        tokio::time::timeout_at(deadline, write)
+            .await
+            .unwrap_or_else(|_| {
+                Err(AntigravityError::Timeout {
+                    operation: "sending a message to the harness (it stopped reading)".to_string(),
+                    timeout: deadline.saturating_duration_since(started),
+                })
+            })
     }
 }
 
@@ -510,7 +532,8 @@ mod tests {
         // alone.
         tokio::time::pause();
         let started = tokio::time::Instant::now();
-        let send = send_json(&session.sink, &session.wire, oversized_message());
+        let (sink, message) = (session.sink_handle(), oversized_message());
+        let send = sink.send_before(&message, started + SEND_TIMEOUT);
         let error = tokio::time::timeout(SEND_TIMEOUT * 4, send)
             .await
             .expect("the send gives up rather than hanging")

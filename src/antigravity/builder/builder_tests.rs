@@ -138,7 +138,8 @@ fn test_add_tool_service_appends() {
         }
     }
     let builder = AgentBuilder::default()
-        .add_tool_service(Arc::new(NoTools))
+        .add_tool_service(NoTools)
+        // A shared service is taken too.
         .add_tool_service(Arc::new(NoTools));
     assert_eq!(
         builder.tool_services.len(),
@@ -183,7 +184,7 @@ fn harness_config_falls_back_to_a_real_model_when_none_is_set() {
     // used by the serialization tests — which the literal guard cannot
     // catch, because removing a literal is exactly what it wants.
     let builder = AntigravityAgent::builder().with_api_key("test-key");
-    let dispatcher = ToolDispatcher::new(builder.tools.clone(), &builder.tool_services);
+    let dispatcher = ToolDispatcher::new(&builder.tools, &builder.tool_services);
     let config = builder.build_harness_config(&dispatcher);
 
     assert_eq!(config.models[0].name.as_deref(), Some(crate::DEFAULT_MODEL));
@@ -204,7 +205,7 @@ fn test_builder_harness_config_assembly() {
         .add_policy(policy::allow_all())
         .add_mcp_server(McpServer::stdio("uvx", ["mcp-server-git"]).with_name("git"))
         .with_capabilities(Capabilities::read_only().enable(BuiltinTool::RunCommand));
-    let dispatcher = ToolDispatcher::new(builder.tools.clone(), &builder.tool_services);
+    let dispatcher = ToolDispatcher::new(&builder.tools, &builder.tool_services);
     let config = builder.build_harness_config(&dispatcher);
 
     assert_eq!(config.cascade_id.as_deref(), Some("resume-me"));
@@ -258,8 +259,21 @@ async fn test_spawn_rejects_zero_interval_trigger() {
     assert!(message.contains("tick"));
 }
 
+#[tokio::test]
+async fn test_spawn_rejects_a_trigger_with_an_empty_message() {
+    let err = AntigravityAgent::builder()
+        .add_trigger(TriggerConfig::new("", Duration::from_secs(1)))
+        .spawn()
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, AntigravityError::Config(m) if m.contains("empty message")),
+        "got {err:?}"
+    );
+}
+
 #[test]
-fn test_spawn_warns_that_trigger_turns_skip_the_pre_turn_hook() {
+fn test_spawn_warns_of_what_a_hook_is_not_asked_about() {
     // spawn() warns before it looks for the harness, so a path that names
     // no file ends the call right after.
     let missing = std::env::temp_dir().join("agy-no-such-harness-3460");
@@ -288,11 +302,68 @@ fn test_spawn_warns_that_trigger_turns_skip_the_pre_turn_hook() {
     assert!(warned(spawn_messages(
         pre_turn().add_custom_trigger(|_| async { Ok(()) })
     )));
+    // The agent's own timers start turns the hook does not see either.
+    let timers = |builder: AgentBuilder| {
+        builder
+            .with_capabilities(Capabilities::read_only().enable(BuiltinTool::Schedule))
+            .add_policy(policy::allow_all())
+    };
+    let warned_of_timers = |builder| {
+        spawn_messages(builder)
+            .iter()
+            .any(|m| m.contains("on_pre_turn") && m.contains("BuiltinTool::Schedule"))
+    };
+    assert!(warned_of_timers(timers(pre_turn())));
+    assert!(!warned_of_timers(timers(AntigravityAgent::builder())));
+    // Nor does a pre-tool hook see the timers being set.
+    let warned_of_calls = |builder| {
+        spawn_messages(builder)
+            .iter()
+            .any(|m| m.contains("on_pre_tool") && m.contains("BuiltinTool::Schedule"))
+    };
+    let pre_tool = || AntigravityAgent::builder().on_pre_tool(|_| PreToolDecision::Allow);
+    assert!(warned_of_calls(timers(pre_tool())));
+    assert!(!warned_of_calls(pre_tool()));
     // Either alone is fine.
     assert!(!warned(spawn_messages(pre_turn())));
     assert!(!warned(spawn_messages(
         AntigravityAgent::builder().add_trigger(tick())
     )));
+}
+
+#[cfg(unix)]
+#[test]
+fn test_spawn_warns_that_commands_fail_without_the_sandbox_asked_for() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let warned = |available: bool| {
+        let mut builder = AntigravityAgent::builder()
+            .with_capabilities(
+                Capabilities::none()
+                    .enable(BuiltinTool::RunCommand)
+                    .with_run_command(
+                        crate::antigravity::RunCommandOptions::new().with_sandbox(true),
+                    ),
+            )
+            .add_policy(policy::allow_all());
+        let response = serde_json::json!({
+            "cascadeId": "c",
+            "sandboxStatus": {"available": available, "unavailableReason": "no-userns-3470"}
+        });
+        crate::test_subscriber::capture_messages(|| {
+            runtime.block_on(crate::antigravity::stand_in::StandIn::open_with(
+                &mut builder,
+                response,
+            ));
+        })
+        .into_iter()
+        .find(|message| message.contains("no-userns-3470"))
+    };
+    let message = warned(false).expect("a warning");
+    assert!(message.contains("commands will fail"), "{message}");
+    assert_eq!(warned(true), None);
 }
 
 #[test]
@@ -335,19 +406,30 @@ async fn test_spawn_rejects_duplicate_subagent_names() {
     assert!(message.contains("unique"));
 }
 
+struct SeverityClassifier;
+
+impl CallableFunction for SeverityClassifier {
+    fn declaration(&self) -> crate::FunctionDeclaration {
+        crate::FunctionDeclaration::builder("severity_classifier")
+            .with_description("Classifies severity.")
+            .build()
+    }
+
+    fn call(&self, _args: Value) -> crate::FunctionFuture<'_> {
+        Box::pin(async { Ok(Value::Null) })
+    }
+}
+
 #[test]
 fn test_builder_subagents_reach_harness_config() {
-    let declaration = crate::FunctionDeclaration::builder("severity_classifier")
-        .with_description("Classifies severity.")
-        .build();
     let builder = AntigravityAgent::builder()
-        .add_tool(declaration)
+        .add_tool(SeverityClassifier)
         .add_subagent(
             Subagent::new("auditor")
                 .with_description("Audits files.")
                 .add_tool("severity_classifier"),
         );
-    let dispatcher = ToolDispatcher::new(builder.tools.clone(), &builder.tool_services);
+    let dispatcher = ToolDispatcher::new(&builder.tools, &builder.tool_services);
     let config = builder.build_harness_config(&dispatcher);
 
     assert_eq!(config.custom_subagents.len(), 1);
@@ -368,7 +450,7 @@ fn test_builder_gemini_base_url_reaches_the_model_endpoint() {
     let builder = AntigravityAgent::builder()
         .with_api_key("test-key")
         .with_gemini_base_url("http://127.0.0.1:9");
-    let config = builder.build_harness_config(&ToolDispatcher::new(vec![], &[]));
+    let config = builder.build_harness_config(&ToolDispatcher::new(&[], &[]));
     let endpoint = config.models[0]
         .gemini_api_endpoint
         .as_ref()
@@ -379,7 +461,7 @@ fn test_builder_gemini_base_url_reaches_the_model_endpoint() {
     // Unset, the field stays off the wire and the harness uses its default.
     let default = AntigravityAgent::builder()
         .with_api_key("test-key")
-        .build_harness_config(&ToolDispatcher::new(vec![], &[]));
+        .build_harness_config(&ToolDispatcher::new(&[], &[]));
     let endpoint = default.models[0].gemini_api_endpoint.as_ref().unwrap();
     assert_eq!(endpoint.base_url, None);
 }
@@ -439,7 +521,7 @@ async fn test_spawn_model_with_a_blank_api_key_is_config_error() {
 fn test_builder_blank_api_key_sends_no_models() {
     let config = AntigravityAgent::builder()
         .with_api_key(" ")
-        .build_harness_config(&ToolDispatcher::new(vec![], &[]));
+        .build_harness_config(&ToolDispatcher::new(&[], &[]));
     assert!(
         config.models.is_empty(),
         "a blank key must not reach the wire as a configured model"
@@ -449,7 +531,7 @@ fn test_builder_blank_api_key_sends_no_models() {
 #[test]
 fn test_builder_no_api_key_sends_no_models() {
     let builder = AntigravityAgent::builder();
-    let dispatcher = ToolDispatcher::new(vec![], &[]);
+    let dispatcher = ToolDispatcher::new(&[], &[]);
     let config = builder.build_harness_config(&dispatcher);
     assert!(config.models.is_empty());
     assert!(config.enabled_hooks.is_empty());
@@ -466,11 +548,37 @@ fn test_builder_with_workspace_replaces() {
 #[test]
 fn test_post_tool_hook_enables_post_tool_lifecycle_hook() {
     let builder = AntigravityAgent::builder().on_post_tool(|_| {});
-    let dispatcher = ToolDispatcher::new(vec![], &[]);
+    let dispatcher = ToolDispatcher::new(&[], &[]);
     let config = builder.build_harness_config(&dispatcher);
     assert_eq!(
         config.enabled_hooks,
         vec![protocol::LifecycleHook::PostTool]
+    );
+}
+
+/// Harness 0.1.24 hangs for good when a halt finds it waiting for a subagent
+/// and it makes the post-turn call, so it must never be asked to.
+#[test]
+fn test_the_harness_is_not_asked_to_call_the_post_turn_hook() {
+    let builder = AntigravityAgent::builder()
+        .on_session_start(|| {})
+        .on_session_end(|| {})
+        .on_pre_turn(|_| crate::antigravity::TurnDecision::Allow)
+        .on_post_turn(|_| {})
+        .on_tool_error(|_| None)
+        .on_compaction(|_| {})
+        .on_stop(|_| crate::antigravity::StopDecision::Stop);
+    let config = builder.build_harness_config(&ToolDispatcher::new(&[], &[]));
+    assert_eq!(
+        config.enabled_hooks,
+        vec![
+            protocol::LifecycleHook::OnSessionStart,
+            protocol::LifecycleHook::OnSessionEnd,
+            protocol::LifecycleHook::PreTurn,
+            protocol::LifecycleHook::OnToolError,
+            protocol::LifecycleHook::OnCompaction,
+            protocol::LifecycleHook::Stop,
+        ]
     );
 }
 
@@ -494,7 +602,7 @@ fn test_appended_instructions_keep_the_harness_prompt() {
     let builder = AntigravityAgent::builder()
         .with_system_instructions("Audit it.")
         .add_workspace("/repo");
-    let config = builder.build_harness_config(&ToolDispatcher::new(vec![], &[]));
+    let config = builder.build_harness_config(&ToolDispatcher::new(&[], &[]));
     let instructions = config.system_instructions.unwrap();
     assert!(instructions.custom.is_none(), "{instructions:?}");
     let appended = instructions.appended.unwrap();
@@ -507,7 +615,7 @@ fn test_appended_instructions_keep_the_harness_prompt() {
     // No instructions at all: none sent, so the harness prompt is whole.
     let config = AntigravityAgent::builder()
         .add_workspace("/repo")
-        .build_harness_config(&ToolDispatcher::new(vec![], &[]));
+        .build_harness_config(&ToolDispatcher::new(&[], &[]));
     assert!(config.system_instructions.is_none());
 }
 
@@ -516,7 +624,7 @@ fn test_builder_announces_workspace_with_custom_instructions() {
     let builder = AntigravityAgent::builder()
         .with_system_instructions(SystemInstructions::custom("Audit it."))
         .add_workspace("/repo");
-    let dispatcher = ToolDispatcher::new(vec![], &[]);
+    let dispatcher = ToolDispatcher::new(&[], &[]);
     let config = builder.build_harness_config(&dispatcher);
     let parts = config.system_instructions.unwrap().custom.unwrap().part;
     assert_eq!(parts[0].text.as_deref(), Some("Audit it."));
@@ -529,7 +637,7 @@ fn test_builder_workspace_announcement_opt_out() {
         .with_system_instructions(SystemInstructions::custom("Audit it."))
         .add_workspace("/repo")
         .with_workspace_announcement(false);
-    let dispatcher = ToolDispatcher::new(vec![], &[]);
+    let dispatcher = ToolDispatcher::new(&[], &[]);
     let config = builder.build_harness_config(&dispatcher);
     // Just the user's instruction, no announcement part.
     let parts = config.system_instructions.unwrap().custom.unwrap().part;
@@ -542,7 +650,7 @@ fn test_builder_no_workspace_no_announcement() {
     // No workspace → nothing to announce, instructions untouched.
     let builder =
         AntigravityAgent::builder().with_system_instructions(SystemInstructions::custom("Hi"));
-    let dispatcher = ToolDispatcher::new(vec![], &[]);
+    let dispatcher = ToolDispatcher::new(&[], &[]);
     let config = builder.build_harness_config(&dispatcher);
     let parts = config.system_instructions.unwrap().custom.unwrap().part;
     assert_eq!(parts.len(), 1);
@@ -552,7 +660,7 @@ fn test_builder_no_workspace_no_announcement() {
 fn test_builder_contains_workspaces_by_default() {
     // The harness contains file tools only when a policy config is sent.
     let builder = AntigravityAgent::builder().add_workspace("/repo");
-    let config = builder.build_harness_config(&ToolDispatcher::new(vec![], &[]));
+    let config = builder.build_harness_config(&ToolDispatcher::new(&[], &[]));
     assert_eq!(
         config.policy_config,
         Some(protocol::PolicyConfig::default())
@@ -566,15 +674,14 @@ fn test_builder_workspace_containment_opt_out() {
     let builder = AntigravityAgent::builder()
         .add_workspace("/repo")
         .with_workspace_containment(false);
-    let config = builder.build_harness_config(&ToolDispatcher::new(vec![], &[]));
+    let config = builder.build_harness_config(&ToolDispatcher::new(&[], &[]));
     assert_eq!(config.policy_config, None);
 }
 
 #[test]
 fn test_builder_no_workspace_no_policy_config() {
     // Nothing to contain to: no policy config, as before.
-    let config =
-        AntigravityAgent::builder().build_harness_config(&ToolDispatcher::new(vec![], &[]));
+    let config = AntigravityAgent::builder().build_harness_config(&ToolDispatcher::new(&[], &[]));
     assert_eq!(config.policy_config, None);
 }
 
@@ -605,6 +712,97 @@ fn test_overlapping_mcp_server_names_are_found() {
         ]
     );
     assert!(super::validate::overlapping_mcp_servers(["git", "github"].into_iter()).is_empty());
+}
+
+/// What `spawn()`'s checks refuse `builder` for.
+fn refusal(builder: &AgentBuilder) -> Option<String> {
+    let dispatcher = ToolDispatcher::new(&builder.tools, &builder.tool_services);
+    match builder.validate(&dispatcher) {
+        Ok(()) => None,
+        Err(AntigravityError::Config(message)) => Some(message),
+        Err(other) => panic!("expected a Config error, got {other:?}"),
+    }
+}
+
+#[test]
+fn test_a_setting_that_would_do_nothing_is_refused() {
+    use crate::antigravity::{QuestionReply, SessionContinuation};
+    let agent = |tools: &[BuiltinTool]| {
+        let capabilities = tools
+            .iter()
+            .fold(Capabilities::read_only(), |c, tool| c.enable(*tool));
+        AntigravityAgent::builder()
+            .with_capabilities(capabilities)
+            .add_policy(policy::allow_all())
+    };
+    let nesting = Subagent::new("lead")
+        .with_capabilities(Capabilities::read_only().enable(BuiltinTool::InvokeSubagent));
+    let asking = Subagent::new("asker")
+        .with_capabilities(Capabilities::read_only().enable(BuiltinTool::AskQuestion));
+    let resume = |builder: AgentBuilder| {
+        builder
+            .with_conversation_id("c1")
+            .with_session_continuation(SessionContinuation::Resume)
+    };
+    let delegating = &[BuiltinTool::InvokeSubagent];
+    for (case, needed, builder, enough) in [
+        (
+            "a subagent nobody can invoke",
+            "BuiltinTool::InvokeSubagent",
+            agent(&[]).add_subagent(Subagent::new("auditor")),
+            agent(delegating).add_subagent(Subagent::new("auditor")),
+        ),
+        (
+            "a subagent that nests by itself",
+            "with_max_subagent_depth(2)",
+            agent(delegating).add_subagent(nesting.clone()),
+            agent(delegating)
+                .add_subagent(nesting.clone())
+                .with_max_subagent_depth(2),
+        ),
+        (
+            "one level is not nesting",
+            "with_max_subagent_depth(2)",
+            agent(delegating)
+                .add_subagent(nesting)
+                .with_max_subagent_depth(1),
+            agent(delegating).with_max_subagent_depth(1),
+        ),
+        (
+            "a questions hook nothing calls",
+            "BuiltinTool::AskQuestion",
+            agent(&[]).on_questions(|_| QuestionReply::Cancel),
+            agent(&[BuiltinTool::AskQuestion]).on_questions(|_| QuestionReply::Cancel),
+        ),
+        (
+            "a questions hook only a subagent calls",
+            "BuiltinTool::AskQuestion",
+            agent(delegating)
+                .add_subagent(Subagent::new("silent"))
+                .on_questions(|_| QuestionReply::Cancel),
+            agent(delegating)
+                .add_subagent(asking)
+                .on_questions(|_| QuestionReply::Cancel),
+        ),
+        (
+            "a resume from nowhere",
+            "with_save_dir",
+            resume(agent(&[])),
+            resume(agent(&[])).with_save_dir("/tmp/saved"),
+        ),
+    ] {
+        let message = refusal(&builder).unwrap_or_else(|| panic!("{case}: accepted"));
+        assert!(message.contains(needed), "{case}: {message}");
+        assert_eq!(refusal(&enough), None, "{case}");
+    }
+}
+
+#[test]
+fn test_the_harness_gets_the_environments_key_only_without_one_of_its_own() {
+    let agent = AntigravityAgent::builder;
+    assert!(!agent().withholds_env_key());
+    assert!(!agent().with_api_key(" ").withholds_env_key());
+    assert!(agent().with_api_key("test-key").withholds_env_key());
 }
 
 // =============================================================================

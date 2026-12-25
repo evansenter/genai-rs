@@ -173,6 +173,24 @@ pub trait ToolService: Send + Sync {
     fn tools(&self) -> Vec<Arc<dyn CallableFunction>>;
 }
 
+/// A shared function is a function, so one can be handed to several agents.
+impl<T: CallableFunction + ?Sized> CallableFunction for Arc<T> {
+    fn declaration(&self) -> FunctionDeclaration {
+        (**self).declaration()
+    }
+
+    fn call(&self, args: Value) -> FunctionFuture<'_> {
+        (**self).call(args)
+    }
+}
+
+/// A shared service is a service, so one can be handed to several agents.
+impl<T: ToolService + ?Sized> ToolService for Arc<T> {
+    fn tools(&self) -> Vec<Arc<dyn CallableFunction>> {
+        (**self).tools()
+    }
+}
+
 // `#[tool]` registrations (`crate::__private::CallableFunctionFactory`),
 // collected into the global registry below.
 inventory::collect!(CallableFunctionFactory);

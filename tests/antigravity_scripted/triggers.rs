@@ -1,15 +1,17 @@
-//! Triggers (#493 item 7): custom and file-change triggers, the trigger-turn
-//! consumer, and the turn-timeout and trigger-discard wire discipline
+//! Triggers (#493 item 7): custom and file-change triggers, the stream of
+//! background turns, and the turn-timeout and trigger wire discipline
 //! (moved here from `antigravity_harness.rs`, where they called the real
 //! endpoint with a placeholder key).
 
 use super::*;
-use genai_rs::antigravity::{RetryConfig, StopDecision, TurnDecision, triggers};
+use genai_rs::antigravity::{
+    AgentTurn, BackgroundTurns, RetryConfig, StopDecision, TurnDecision, TurnOrigin, triggers,
+};
 
 /// Records every message this client sends the harness, and the lines the
 /// harness writes to its stderr.
 #[derive(Default)]
-struct WireCapture {
+pub(super) struct WireCapture {
     sends: Mutex<Vec<Value>>,
     stderr: Mutex<Vec<String>>,
 }
@@ -28,6 +30,14 @@ impl genai_rs::wire::WireInspector for WireCapture {
     }
 }
 
+/// The next turn the agent starts itself.
+async fn next_turn(turns: &mut BackgroundTurns) -> AgentTurn {
+    tokio::time::timeout(Duration::from_secs(20), turns.next())
+        .await
+        .expect("a turn starts within 20s")
+        .expect("the session goes on")
+}
+
 impl WireCapture {
     /// The index of the first send carrying `key`.
     fn first(&self, key: &str) -> Option<usize> {
@@ -44,7 +54,7 @@ impl WireCapture {
     }
 
     /// How many of the messages this client has sent carry `key`.
-    fn count(&self, key: &str) -> usize {
+    pub(super) fn count(&self, key: &str) -> usize {
         self.sends
             .lock()
             .unwrap()
@@ -74,23 +84,22 @@ impl WireCapture {
 
 #[tokio::test]
 #[ignore = "Requires localharness binary"]
-async fn test_scripted_custom_trigger_turn_is_consumed_by_next_trigger_turn() {
+async fn test_scripted_a_custom_triggers_turn_is_a_background_turn() {
     let fake = FakeGemini::start(vec![
         ModelTurn::text("trigger-reply-3411"),
         ModelTurn::text("user-reply-3412"),
     ])
     .await;
-    let mut agent = scripted_agent(&fake)
+    let agent = scripted_agent(&fake)
         .add_custom_trigger(|ctx| async move { ctx.send("custom-trigger-3410").await })
         .spawn()
         .await
         .expect("spawn");
 
-    let response = agent
-        .next_trigger_turn(Duration::from_secs(20))
-        .await
-        .expect("trigger turn")
-        .expect("the trigger started a turn");
+    let mut turns = agent.background_turns();
+    let turn = next_turn(&mut turns).await;
+    assert_eq!(turn.origin(), &TurnOrigin::Trigger);
+    let response = turn.response().await.expect("trigger turn");
     assert_eq!(response.text(), "trigger-reply-3411");
     assert!(
         fake.request_json(0)
@@ -98,17 +107,38 @@ async fn test_scripted_custom_trigger_turn_is_consumed_by_next_trigger_turn() {
             .to_string()
             .contains("custom-trigger-3410")
     );
-    // Nothing else is coming.
-    assert!(
-        agent
-            .next_trigger_turn(Duration::from_millis(500))
-            .await
-            .expect("no error")
-            .is_none()
-    );
-    // A user turn still works after a consumed trigger turn.
+    // A user turn still works after a trigger's, and is not one of the
+    // agent's own.
     let next = agent.chat("hello").await.expect("turn");
     assert_eq!(next.text(), "user-reply-3412");
+    let more = tokio::time::timeout(Duration::from_millis(500), turns.next()).await;
+    assert!(more.is_err(), "{more:?}");
+    agent.shutdown().await.expect("shutdown");
+}
+
+/// Harness 0.1.24 ends the session on an empty message, so it is not sent.
+#[tokio::test]
+#[ignore = "Requires localharness binary"]
+async fn test_scripted_a_triggers_empty_message_is_refused_and_the_session_goes_on() {
+    let fake = FakeGemini::start(vec![ModelTurn::text("trigger-reply-3421")]).await;
+    let refused: Arc<Mutex<Option<AntigravityError>>> = Arc::default();
+    let told = Arc::clone(&refused);
+    let agent = scripted_agent(&fake)
+        .add_custom_trigger(move |ctx| async move {
+            *told.lock().unwrap() = ctx.send("").await.err();
+            ctx.send("custom-trigger-3420").await
+        })
+        .spawn()
+        .await
+        .expect("spawn");
+    let mut turns = agent.background_turns();
+    let response = next_turn(&mut turns).await.response().await;
+    assert_eq!(response.expect("trigger turn").text(), "trigger-reply-3421");
+    let refused = refused.lock().unwrap().take();
+    assert!(
+        matches!(&refused, Some(AntigravityError::Config(m)) if m.contains("must not be empty")),
+        "{refused:?}"
+    );
     agent.shutdown().await.expect("shutdown");
 }
 
@@ -126,7 +156,7 @@ async fn test_scripted_a_trigger_turn_skips_the_pre_turn_hook() {
     .await;
     let log: Arc<Mutex<Vec<String>>> = Arc::default();
     let (pre, post, stop) = (Arc::clone(&log), Arc::clone(&log), Arc::clone(&log));
-    let mut agent = scripted_agent(&fake)
+    let agent = scripted_agent(&fake)
         .add_custom_trigger(|ctx| async move { ctx.send("custom-trigger-3450").await })
         .on_pre_turn(move |turn| {
             pre.lock().unwrap().push(format!("pre_turn:{}", turn.text));
@@ -146,11 +176,12 @@ async fn test_scripted_a_trigger_turn_skips_the_pre_turn_hook() {
         .await
         .expect("spawn");
 
-    let response = agent
-        .next_trigger_turn(Duration::from_secs(20))
+    let mut turns = agent.background_turns();
+    let response = next_turn(&mut turns)
         .await
-        .expect("the gate is not consulted, so the trigger turn runs")
-        .expect("the trigger started a turn");
+        .response()
+        .await
+        .expect("the gate is not consulted, so the trigger turn runs");
     assert_eq!(response.text(), "trigger-reply-3451");
     assert_eq!(
         log.lock().unwrap().as_slice(),
@@ -178,7 +209,7 @@ async fn test_scripted_a_trigger_turn_skips_the_pre_turn_hook() {
 async fn test_scripted_file_change_trigger_delivers_the_callbacks_message() {
     let watched = scratch_dir("agy-scripted-watch");
     let fake = FakeGemini::start(vec![ModelTurn::text("saw-it-3421")]).await;
-    let mut agent = scripted_agent(&fake)
+    let agent = scripted_agent(&fake)
         .add_custom_trigger(triggers::on_file_change(
             watched.path(),
             Duration::from_millis(100),
@@ -196,13 +227,14 @@ async fn test_scripted_file_change_trigger_delivers_the_callbacks_message() {
         .spawn()
         .await
         .expect("spawn");
+    let mut turns = agent.background_turns();
     // No wait: the watch's baseline was taken when it was declared.
     write_file(&watched, "notes.md", "new");
-    let response = agent
-        .next_trigger_turn(Duration::from_secs(20))
+    let response = next_turn(&mut turns)
         .await
-        .expect("trigger turn")
-        .expect("the change started a turn");
+        .response()
+        .await
+        .expect("trigger turn");
     assert_eq!(response.text(), "saw-it-3421");
     assert!(
         fake.request_json(0)
@@ -225,7 +257,7 @@ async fn test_scripted_turn_timeout_halts_the_harness_turn() {
     ])
     .await;
     let inspector = Arc::new(WireCapture::default());
-    let mut agent = scripted_agent(&fake)
+    let agent = scripted_agent(&fake)
         .with_turn_timeout(Duration::from_secs(1))
         .add_wire_inspector(inspector.clone())
         .spawn()
@@ -247,22 +279,21 @@ async fn test_scripted_turn_timeout_halts_the_harness_turn() {
     agent.shutdown().await.expect("shutdown");
 }
 
+/// A chat sent during a trigger's turn waits for it, and stops nothing:
+/// the trigger's turn, which nobody subscribed to, runs to its end.
 #[tokio::test]
 #[ignore = "Requires localharness binary"]
-async fn test_scripted_chat_after_a_trigger_discards_the_trigger_turn() {
-    // The trigger's turn is still waiting on the model when chat() starts:
-    // chat must halt and drain it, then run its own turn, whose answer is
-    // the user's, not the trigger's.
+async fn test_scripted_a_chat_behind_a_triggers_turn_waits_without_a_halt() {
     let fake = Arc::new(
         FakeGemini::start(vec![
-            ModelTurn::text("stale-trigger-3441").delayed(Duration::from_secs(60)),
+            ModelTurn::text("trigger-reply-3441").delayed(Duration::from_secs(3)),
             ModelTurn::text("user-turn-3442"),
         ])
         .await,
     );
     let inspector = Arc::new(WireCapture::default());
-    let mut agent = scripted_agent(&fake)
-        .add_trigger(TriggerConfig::new("tick-3440", Duration::from_secs(1)))
+    let agent = scripted_agent(&fake)
+        .add_custom_trigger(|ctx| async move { ctx.send("tick-3440").await })
         .add_wire_inspector(inspector.clone())
         .spawn()
         .await
@@ -274,23 +305,18 @@ async fn test_scripted_chat_after_a_trigger_discards_the_trigger_turn() {
 
     let response = agent.chat("hello after the trigger").await.expect("turn");
     assert_eq!(response.text(), "user-turn-3442");
-    let trigger = inspector.first("automatedTrigger").expect("delivered");
-    let halt = inspector
-        .first("haltRequest")
-        .expect("chat() must halt the unconsumed trigger turn");
-    let user_input = inspector.first("userInput").expect("userInput was sent");
-    assert!(
-        trigger < halt && halt < user_input,
-        "expected automatedTrigger < haltRequest < userInput"
-    );
+    assert!(response.shared_with().is_empty());
+    assert_eq!(inspector.count("haltRequest"), 0);
+    // The trigger's reply is part of the conversation the user's turn saw.
+    let request = fake.request_json(1).unwrap().to_string();
+    assert!(request.contains("trigger-reply-3441"), "{request}");
     agent.shutdown().await.expect("shutdown");
 }
 
-/// A trigger's turn that ends the session, left for the next chat to
-/// discard (K-3, #504): a 400, and a 503 with no retries left. The chat
-/// halts it, then fails with `ConnectionClosed` and the harness's stderr
-/// without sending its message, and so does the chat after it. Both used
-/// to send theirs into the closed connection and fail with a `WebSocket`
+/// A trigger's turn that ends the session (K-3, #504): a 400, and a 503
+/// with no retries left. Each later chat fails with `ConnectionClosed`,
+/// why, and the harness's stderr, without sending its message. Both used to
+/// send theirs into the closed connection and fail with a `WebSocket`
 /// error.
 #[tokio::test]
 #[ignore = "Requires localharness binary"]
@@ -298,7 +324,7 @@ async fn test_scripted_a_trigger_turn_that_ends_the_session_fails_the_next_chat_
     for status in [400, 503] {
         let fake = FakeGemini::start(vec![ModelTurn::error(status, "scripted-3460")]).await;
         let inspector = Arc::new(WireCapture::default());
-        let mut agent = scripted_agent(&fake)
+        let agent = scripted_agent(&fake)
             .add_custom_trigger(|ctx| async move { ctx.send("custom-trigger-3461").await })
             // No retries, which a 400 never gets: the first 503 ends it.
             .with_retry(RetryConfig::new().with_max_api_retries(0))
@@ -306,13 +332,13 @@ async fn test_scripted_a_trigger_turn_that_ends_the_session_fails_the_next_chat_
             .spawn()
             .await
             .expect("spawn");
-        // The harness's run has failed before the chat halts the turn.
         assert!(
             inspector
                 .wait_for_stderr("executor run failed", Duration::from_secs(20))
                 .await,
             "the trigger's turn never failed (HTTP {status})"
         );
+        wait_until_over(&agent).await;
         let delivered = inspector.sent();
         for (n, prompt) in ["first-chat-3462", "second-chat-3463"]
             .into_iter()
@@ -326,10 +352,7 @@ async fn test_scripted_a_trigger_turn_that_ends_the_session_fails_the_next_chat_
             assert!(message.contains(&cause), "{message}");
             assert!(stderr.contains("executor run failed"), "{stderr}");
         }
-        // The first chat sent only the halt that discarded the turn.
-        assert_eq!(inspector.sent(), delivered + 1);
-        assert_eq!(inspector.first("haltRequest"), Some(delivered));
-        assert_eq!(inspector.first("userInput"), None);
+        assert_eq!(inspector.sent(), delivered, "nothing was sent");
         assert_eq!(
             fake.requests().len(),
             1,
@@ -339,65 +362,38 @@ async fn test_scripted_a_trigger_turn_that_ends_the_session_fails_the_next_chat_
     }
 }
 
-/// As above, with an interval trigger (#504): idle, the agent keeps
-/// delivering after the session ended, into the closed connection, until a
-/// delivery fails on the harness's reset. The chat's halt then fails too;
-/// the chat still reads why the session ended, rather than sending its
-/// message and failing with a `WebSocket` error. Where the reset leaves the
-/// failure unread, the refusal says the harness ended the session.
+/// Waits for the agent to notice that its session is over, with no call
+/// made on it.
+async fn wait_until_over(agent: &AntigravityAgent) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while agent.is_alive() {
+        assert!(Instant::now() < deadline, "the session never ended");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// As above, with an interval trigger (#504): it used to keep delivering
+/// after the session ended, into the closed connection.
 #[tokio::test]
 #[ignore = "Requires localharness binary"]
-async fn test_scripted_an_interval_trigger_into_the_ended_session_fails_the_next_chat_unsent() {
+async fn test_scripted_an_interval_trigger_stops_when_the_session_ends() {
     let fake = FakeGemini::start(vec![ModelTurn::error(400, "scripted-3470")]).await;
     let inspector = Arc::new(WireCapture::default());
-    let mut agent = scripted_agent(&fake)
+    let agent = scripted_agent(&fake)
         .add_trigger(TriggerConfig::new("tick-3471", Duration::from_millis(500)))
         .add_wire_inspector(inspector.clone())
         .spawn()
         .await
         .expect("spawn");
-    assert!(
-        inspector
-            .wait_for_stderr("executor run failed", Duration::from_secs(20))
-            .await,
-        "the trigger's turn never failed"
-    );
-    // The trigger delivers into the closed connection until a send fails,
-    // then stops.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
-    let mut seen = inspector.count("automatedTrigger");
-    loop {
-        tokio::time::sleep(Duration::from_secs(2)).await;
-        let now = inspector.count("automatedTrigger");
-        if now == seen && now >= 2 {
-            break;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "the trigger kept delivering: {now}"
-        );
-        seen = now;
-    }
-    let delivered = inspector.sent();
-    for (n, prompt) in ["first-chat-3472", "second-chat-3473"]
-        .into_iter()
-        .enumerate()
-    {
-        let err = agent.chat(prompt).await.unwrap_err();
-        let AntigravityError::ConnectionClosed { message, stderr } = &err else {
-            panic!("chat {n} after deliveries into the ended session: {err:?}");
-        };
-        assert!(message.contains("ended the session"), "{message}");
-        assert!(stderr.contains("executor run failed"), "{stderr}");
-    }
-    // The first chat's halt was all it tried to send.
-    assert_eq!(inspector.sent(), delivered + 1);
-    assert_eq!(inspector.first("haltRequest"), Some(delivered));
+    wait_until_over(&agent).await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(inspector.count("automatedTrigger"), 1);
+    let err = agent.chat("chat-3472").await.unwrap_err();
+    let AntigravityError::ConnectionClosed { message, .. } = &err else {
+        panic!("a chat in the ended session: {err:?}");
+    };
+    assert!(message.contains("ended the session"), "{message}");
     assert_eq!(inspector.first("userInput"), None);
-    assert_eq!(
-        fake.requests().len(),
-        1,
-        "the trigger's turn made the one call"
-    );
+    assert_eq!(fake.requests().len(), 1);
     drop(agent);
 }

@@ -11,9 +11,9 @@ use serde_json::json;
 use tokio::io::AsyncWriteExt;
 use tokio_tungstenite::tungstenite::protocol::Message;
 
-use super::super::tests::{STAND_IN_STDERR, fake_harness, hold_the_sink};
-use super::{INIT_TIMEOUT, SESSION_END_TIMEOUT};
+use super::{INIT_TIMEOUT, Opening};
 use crate::antigravity::protocol::InitializeConversationEvent;
+use crate::antigravity::stand_in::{STAND_IN_STDERR, fake_harness, hold_the_sink};
 use crate::antigravity::{AgentBuilder, AntigravityAgent, AntigravityError, TurnFailure};
 
 /// The stand-in harness's end of the WebSocket.
@@ -44,15 +44,8 @@ enum Then {
     /// Reports the main trajectory running, sends the session-start hook's
     /// request, then holds.
     RunningThenStartHook,
-    /// Sends the session-end hook's request, then holds.
-    EndHook,
     /// Skips two events that are not the answer, answers, then holds.
     NoiseThenAnswer,
-    /// Waits for the session-end request, then closes the connection.
-    CloseOnSessionEnd,
-    /// Waits for the session-end request, then calls the session-end hook,
-    /// reports a cancelled trajectory, and confirms the end.
-    EndSessionWithHook,
 }
 
 async fn send_json(ws: &mut Peer, value: serde_json::Value) {
@@ -77,19 +70,6 @@ fn cancelled_trajectory() -> serde_json::Value {
     json!({"trajectoryStateUpdate": {
         "trajectoryId": "main", "state": "STATE_CANCELLED", "error": "stand-in cancel"
     }})
-}
-
-/// Reads messages until one is a session-end request.
-async fn await_session_end_request(ws: &mut Peer) {
-    while let Some(Ok(message)) = ws.next().await {
-        if message
-            .to_text()
-            .is_ok_and(|t| t.contains("sessionEndRequest"))
-        {
-            return;
-        }
-    }
-    panic!("the client never asked to end the session");
 }
 
 /// The stand-in harness's WebSocket peer on `listener`.
@@ -121,33 +101,19 @@ async fn peer(listener: tokio::net::TcpListener, answer_init: bool, then: Then) 
             send_json(&mut ws, running_trajectory()).await;
             send_json(&mut ws, hook_request("LIFECYCLE_HOOK_ON_SESSION_START")).await;
         }
-        Then::EndHook => send_json(&mut ws, hook_request("LIFECYCLE_HOOK_ON_SESSION_END")).await,
         Then::NoiseThenAnswer => {
             send_json(&mut ws, json!({})).await;
             send_json(&mut ws, running_trajectory()).await;
             send_json(&mut ws, init_response()).await;
-        }
-        Then::CloseOnSessionEnd => {
-            await_session_end_request(&mut ws).await;
-            ws.close(None).await.unwrap();
-            return;
-        }
-        Then::EndSessionWithHook => {
-            await_session_end_request(&mut ws).await;
-            send_json(&mut ws, hook_request("LIFECYCLE_HOOK_ON_SESSION_END")).await;
-            // The hook's answer.
-            ws.next().await.unwrap().unwrap();
-            send_json(&mut ws, cancelled_trajectory()).await;
-            send_json(&mut ws, json!({"sessionEndResponse": true})).await;
         }
     }
     // Hold the connection until the test aborts this task.
     std::future::pending::<()>().await;
 }
 
-/// A `spawn()` against the stand-in harness, and its WebSocket peer.
+/// An agent opened against the stand-in harness, and its WebSocket peer.
 struct Spawned {
-    result: Result<AntigravityAgent, AntigravityError>,
+    result: Result<Opening, AntigravityError>,
     peer: tokio::task::JoinHandle<()>,
     _dir: tempfile::TempDir,
 }
@@ -155,15 +121,13 @@ struct Spawned {
 impl Spawned {
     /// Spawns `builder`'s agent against a stand-in whose peer answers the
     /// initialization when `answer_init` is set, then does `then`.
-    async fn new(builder: AgentBuilder, answer_init: bool, then: Then) -> Self {
+    async fn new(mut builder: AgentBuilder, answer_init: bool, then: Then) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let listener = tokio::net::TcpListener::bind("localhost:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let peer = tokio::spawn(peer(listener, answer_init, then));
-        let result = builder
-            .with_harness_path(fake_harness(dir.path(), port))
-            .spawn()
-            .await;
+        builder = builder.with_harness_path(fake_harness(dir.path(), port));
+        let result = builder.open().await;
         Self {
             result,
             peer,
@@ -173,7 +137,7 @@ impl Spawned {
 
     /// The agent, once its stderr tail holds the stand-in's line, so a
     /// paused clock cannot outrun the drain that reads it.
-    async fn agent(&mut self) -> &mut AntigravityAgent {
+    async fn agent(&mut self) -> &mut Opening {
         let agent = self.result.as_mut().expect("spawn");
         for _ in 0..100 {
             if agent.harness.stderr_tail().await.contains(STAND_IN_STDERR) {
@@ -274,7 +238,7 @@ async fn test_a_failed_initialization_exchange_is_init_failed_with_its_cause() {
 async fn test_events_before_the_initialization_response_are_skipped() {
     let mut spawned = Spawned::new(AntigravityAgent::builder(), false, Then::NoiseThenAnswer).await;
     let agent = spawned.agent().await;
-    assert_eq!(agent.conversation_id(), Some("stand-in"));
+    assert_eq!(agent.conversation_id.as_deref(), Some("stand-in"));
 }
 
 #[tokio::test]
@@ -389,16 +353,6 @@ async fn timed<T>(call: impl std::future::Future<Output = T>) -> (T, Duration) {
     (result, elapsed)
 }
 
-/// Runs `call`, which waits on the peer, on real time and returns how
-/// long it took.
-async fn real_time(call: impl std::future::Future<Output = ()>) -> Duration {
-    let started = std::time::Instant::now();
-    tokio::time::timeout(GUARD, call)
-        .await
-        .expect("gives up rather than hanging");
-    started.elapsed()
-}
-
 /// Whether `elapsed` is `bound`, give or take the stderr read.
 fn at(elapsed: Duration, bound: Duration) -> bool {
     elapsed >= bound && elapsed < bound + Duration::from_secs(1)
@@ -419,7 +373,7 @@ async fn test_a_harness_that_stops_answering_fails_initialization_at_init_timeou
 
     // No call of the session-start hook.
     let (release, hook) = blocking_hook();
-    agent.lifecycle.session_start = Some(hook);
+    agent.client.lifecycle.session_start = Some(hook);
     let (result, elapsed) = timed(agent.start_session()).await;
     let error = result.expect_err("no hook call");
     let (message, source) = init_failed(&error);
@@ -436,7 +390,7 @@ async fn test_a_harness_that_stops_answering_fails_initialization_at_init_timeou
 async fn test_an_initialization_message_the_harness_never_takes_fails_at_init_timeout() {
     let mut spawned = Spawned::new(AntigravityAgent::builder(), true, Then::Hold).await;
     let agent = spawned.agent().await;
-    let releaser = hold_the_sink(agent, GUARD).await;
+    let releaser = hold_the_sink(&agent.session.sink_handle(), GUARD).await;
     let (result, elapsed) = timed(agent.initialize(InitializeConversationEvent::default())).await;
     // Dropping the task drops the sink's guard.
     releaser.abort();
@@ -459,7 +413,7 @@ async fn test_a_session_start_hook_that_overruns_fails_at_init_timeout() {
     tokio::time::sleep(Duration::from_millis(100)).await;
 
     let (release, hook) = blocking_hook();
-    agent.lifecycle.session_start = Some(hook);
+    agent.client.lifecycle.session_start = Some(hook);
     let (result, elapsed) = timed(agent.start_session()).await;
     drop(release);
     let error = result.expect_err("the hook overran");
@@ -482,7 +436,8 @@ async fn test_a_session_start_hook_whose_answer_fails_is_init_failed_with_the_se
     agent.session.close().await;
     let ran = Arc::new(AtomicBool::new(false));
     let hook_ran = Arc::clone(&ran);
-    agent.lifecycle.session_start = Some(Arc::new(move || hook_ran.store(true, Ordering::SeqCst)));
+    agent.client.lifecycle.session_start =
+        Some(Arc::new(move || hook_ran.store(true, Ordering::SeqCst)));
     let error = tokio::time::timeout(GUARD, agent.start_session())
         .await
         .expect("start_session gives up rather than hanging")
@@ -494,124 +449,4 @@ async fn test_a_session_start_hook_whose_answer_fails_is_init_failed_with_the_se
         "{message}"
     );
     assert_eq!(websocket_message(source), "send failed");
-}
-
-/// Runs `test` on a runtime of its own under a recording subscriber, and
-/// returns its output and the messages it logged.
-fn logged<T>(test: impl std::future::Future<Output = T>) -> (T, Vec<String>) {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let mut output = None;
-    let messages = crate::test_subscriber::capture_messages(|| {
-        output = Some(runtime.block_on(test));
-    });
-    (output.expect("the test ran"), messages)
-}
-
-/// Whether one of `messages` contains `text`.
-fn logs(messages: &[String], text: &str) -> bool {
-    messages.iter().any(|m| m.contains(text))
-}
-
-#[test]
-fn test_a_session_end_request_that_fails_ends_session_end_at_once() {
-    let (elapsed, messages) = logged(async {
-        let mut spawned = Spawned::new(AntigravityAgent::builder(), true, Then::Hold).await;
-        let agent = spawned.agent().await;
-        agent.session.close().await;
-        timed(agent.end_session()).await.1
-    });
-    assert!(elapsed < Duration::from_secs(1), "{elapsed:?}");
-    assert!(
-        logs(&messages, "Could not ask the harness to end the session"),
-        "{messages:?}"
-    );
-}
-
-#[test]
-fn test_a_session_end_request_the_harness_never_takes_ends_at_its_bound() {
-    let (elapsed, messages) = logged(async {
-        let mut spawned = Spawned::new(AntigravityAgent::builder(), true, Then::Hold).await;
-        let agent = spawned.agent().await;
-        let releaser = hold_the_sink(agent, GUARD).await;
-        let (_, elapsed) = timed(agent.end_session()).await;
-        // Dropping the task drops the sink's guard.
-        releaser.abort();
-        elapsed
-    });
-    assert!(at(elapsed, SESSION_END_TIMEOUT), "{elapsed:?}");
-    assert!(
-        logs(&messages, "did not take the session-end request"),
-        "{messages:?}"
-    );
-}
-
-#[test]
-fn test_a_session_end_the_harness_never_confirms_ends_at_its_bound() {
-    let (elapsed, messages) = logged(async {
-        // The peer takes the request (into the socket's buffer) and never
-        // answers it.
-        let mut spawned = Spawned::new(AntigravityAgent::builder(), true, Then::Hold).await;
-        let agent = spawned.agent().await;
-        timed(agent.end_session()).await.1
-    });
-    assert!(at(elapsed, SESSION_END_TIMEOUT), "{elapsed:?}");
-    assert!(
-        logs(&messages, "The session-end hooks did not finish"),
-        "{messages:?}"
-    );
-}
-
-#[test]
-fn test_session_end_runs_the_hook_and_returns_on_the_harness_confirmation() {
-    let ran = Arc::new(AtomicBool::new(false));
-    let hook_ran = Arc::clone(&ran);
-    let builder = AntigravityAgent::builder().on_session_end(move || {
-        hook_ran.store(true, Ordering::SeqCst);
-    });
-    let (elapsed, messages) = logged(async {
-        let mut spawned = Spawned::new(builder, true, Then::EndSessionWithHook).await;
-        let agent = spawned.agent().await;
-        real_time(agent.end_session()).await
-    });
-    assert!(ran.load(Ordering::SeqCst), "the session-end hook ran");
-    assert!(elapsed < SESSION_END_TIMEOUT / 2, "{elapsed:?}");
-    // The cancelled trajectory between the hook and the confirmation is
-    // skipped, not taken for the end.
-    assert!(logs(&messages, "Ignoring a late event"), "{messages:?}");
-    assert!(!logs(&messages, "did not finish"), "{messages:?}");
-}
-
-#[test]
-fn test_session_end_returns_when_the_harness_closes_the_connection() {
-    let (elapsed, messages) = logged(async {
-        let mut spawned =
-            Spawned::new(AntigravityAgent::builder(), true, Then::CloseOnSessionEnd).await;
-        let agent = spawned.agent().await;
-        real_time(agent.end_session()).await
-    });
-    assert!(elapsed < SESSION_END_TIMEOUT / 2, "{elapsed:?}");
-    assert!(!logs(&messages, "did not finish"), "{messages:?}");
-}
-
-#[test]
-fn test_a_session_end_hook_that_overruns_ends_session_end_at_its_bound() {
-    let (elapsed, messages) = logged(async {
-        // The hook's request is sent unasked, so it waits unread.
-        let mut spawned = Spawned::new(AntigravityAgent::builder(), true, Then::EndHook).await;
-        let agent = spawned.agent().await;
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        let (release, hook) = blocking_hook();
-        agent.lifecycle.session_end = Some(hook);
-        let (_, elapsed) = timed(agent.end_session()).await;
-        drop(release);
-        elapsed
-    });
-    assert!(at(elapsed, SESSION_END_TIMEOUT), "{elapsed:?}");
-    assert!(
-        logs(&messages, "The session-end hook did not finish"),
-        "{messages:?}"
-    );
 }

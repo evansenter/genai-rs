@@ -20,7 +20,9 @@ impl AgentBuilder {
     /// [modify](PreToolDecision::modify) the call's arguments.
     ///
     /// It sees a subagent's calls since harness 0.1.24; earlier ones ran
-    /// them without asking.
+    /// them without asking. A few of the harness's own tools, `schedule`
+    /// among them, run without asking it or any policy: see
+    /// [the list](crate::antigravity::policy#tools-no-rule-reaches).
     ///
     /// Like every hook, it runs on a thread of its own and is bounded by the
     /// turn deadline. A hook still running at the deadline is abandoned,
@@ -69,15 +71,12 @@ impl AgentBuilder {
     /// [`on_pre_tool`](Self::on_pre_tool)), but every second it takes is
     /// spent from that budget.
     ///
-    /// The hook only fires if [`BuiltinTool::AskQuestion`] is enabled —
-    /// it is *not* in [`Capabilities::read_only()`] (the default), so on a
-    /// default builder this hook is a no-op: the agent never asks, and
-    /// `spawn()` emits a `warn!` for the hook-set-but-builtin-disabled
-    /// combination. Enable it with
+    /// The hook needs [`BuiltinTool::AskQuestion`], which is not in
+    /// [`Capabilities::read_only()`] (the default): `spawn()` fails when
+    /// neither the agent nor a subagent enables it. Enable it with
     /// `Capabilities::read_only().enable(BuiltinTool::AskQuestion)`, which
     /// as a write-capable capability also needs a policy or
-    /// [`on_pre_tool`](Self::on_pre_tool) hook to pass the spawn-time
-    /// gate — and set
+    /// [`on_pre_tool`](Self::on_pre_tool) hook, and set
     /// [`with_agent_behavior(AgentBehavior::Interactive)`](Self::with_agent_behavior),
     /// without which the model is told nobody will answer.
     ///
@@ -136,11 +135,16 @@ impl AgentBuilder {
     /// of kind [`TurnFailure::Denied`](crate::antigravity::TurnFailure::Denied),
     /// the reason as its message, and the agent stays usable.
     ///
-    /// Not consulted on trigger turns (harness 0.1.23): a turn a
-    /// [trigger](Self::add_trigger) starts runs without asking it, though
-    /// its stop and post-turn hooks run. A gate meant for those turns
-    /// belongs in the trigger, which decides whether to send; `spawn()`
-    /// logs a warning when this hook and a trigger are both set.
+    /// It sees only the turns `chat` and `start_turn` start. The harness
+    /// does not ask it about a turn the agent starts itself, on a
+    /// [trigger](Self::add_trigger), a timer it set
+    /// ([`BuiltinTool::Schedule`](crate::antigravity::BuiltinTool::Schedule))
+    /// or a background command that ended, though the turn's tool, stop and
+    /// post-turn hooks run. Gate a trigger in the trigger, which decides
+    /// whether to send, and a background command with a policy for
+    /// `run_command`. Nothing gates a timer: leave `schedule` disabled if
+    /// every turn must pass this hook. `spawn()` logs a warning when the
+    /// hook is set beside a trigger or `schedule`.
     #[must_use]
     pub fn on_pre_turn(
         mut self,
@@ -150,7 +154,27 @@ impl AgentBuilder {
         self
     }
 
-    /// Runs `hook` after each turn with its final response text.
+    /// Runs `hook` as each turn ends with a response, with the response's
+    /// text, before `chat` or the turn's stream returns it. The turns the
+    /// agent starts itself are included, read or not, and so are those that
+    /// leave timers, background commands or another turn's subagents at work.
+    /// It does not run for a turn that failed or was cancelled, nor for a
+    /// subagent.
+    ///
+    /// It runs for one turn at a time, in the order they end, and the next
+    /// message to the agent waits for it: a hook that itself waits for a
+    /// `chat` with this agent holds both up until the turn timeout. A
+    /// hook still running then fails the turn with
+    /// [`AntigravityError::Timeout`](crate::antigravity::AntigravityError::Timeout),
+    /// though the agent had answered. Cancelling the turn while the hook runs
+    /// ends it at once, with the whole response and
+    /// [`was_cancelled`](crate::antigravity::ChatResponse::was_cancelled)
+    /// true, and halts nothing. If the session ends first, by a shutdown
+    /// included, the turn returns its response without waiting. In each case
+    /// the hook runs on, on its own thread. A turn still waiting behind
+    /// another's hook gets its own call only if it returns its response: when
+    /// the session ends, not when it is cancelled or times out first. A hook
+    /// that panics is logged.
     #[must_use]
     pub fn on_post_turn(mut self, hook: impl Fn(&TurnEnd) + Send + Sync + 'static) -> Self {
         self.lifecycle.post_turn = Some(Arc::new(hook));
@@ -159,7 +183,9 @@ impl AgentBuilder {
 
     /// Consulted when a tool call fails (a builtin, MCP or custom tool).
     /// Returning `Some(text)` replaces the error the model sees with
-    /// `text`, to steer it toward a fix; `None` keeps the harness's.
+    /// `text`, to steer it toward a fix; `None` keeps the harness's. A
+    /// custom tool fails when its call returns `Err` or panics; a result
+    /// that describes a problem is still a result.
     #[must_use]
     pub fn on_tool_error(
         mut self,

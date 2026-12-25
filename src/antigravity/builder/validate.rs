@@ -6,8 +6,8 @@ use super::AgentBuilder;
 use crate::antigravity::process::API_KEY_ENV_VARS;
 use crate::antigravity::tools::ToolDispatcher;
 use crate::antigravity::{
-    AgentBehavior, AntigravityError, Budget, BuiltinTool, McpServer, Policy, PolicyDecision,
-    SessionContinuation,
+    AgentBehavior, AntigravityError, Budget, BuiltinTool, Capabilities, McpServer, Policy,
+    PolicyDecision, SessionContinuation,
 };
 
 /// A configuration error.
@@ -102,8 +102,9 @@ impl AgentBuilder {
             ));
         }
         // Safety parity with the reference SDK: refuse to run write-capable
-        // agents with no policy and no pre-tool hook.
-        if (self.capabilities.has_write_tools() || !self.mcp_servers.is_empty())
+        // agents with no policy and no pre-tool hook. `schedule` alone asks
+        // for neither, since it would obey neither.
+        if (self.capabilities.needs_a_gate() || !self.mcp_servers.is_empty())
             && self.policies.is_empty()
             && self.pre_tool.is_none()
         {
@@ -153,6 +154,8 @@ impl AgentBuilder {
                  is set; the harness would send it to the custom host",
             ));
         }
+        self.validate_policy_targets(dispatcher)?;
+        self.validate_schedule()?;
         self.validate_options()?;
         if let Some(trigger) = self.triggers.iter().find(|t| t.interval.is_zero()) {
             return Err(AntigravityError::Config(format!(
@@ -160,19 +163,26 @@ impl AgentBuilder {
                 trigger.message
             )));
         }
-        // Not an error (the combination is harmless), but the likeliest
-        // first-time misconfiguration: a questions hook with the builtin
-        // disabled never fires, and without this there is no signal
-        // distinguishing "the agent chose not to ask" from "asking was
-        // never enabled".
-        if self.questions.is_some() && !self.capabilities.is_enabled(BuiltinTool::AskQuestion) {
-            tracing::warn!(
-                "on_questions hook set but BuiltinTool::AskQuestion is not enabled - the agent \
-                 will never ask questions and the hook will never run. Enable it with \
-                 Capabilities::read_only().enable(BuiltinTool::AskQuestion)."
-            );
+        if self.triggers.iter().any(|t| t.message.is_empty()) {
+            return Err(config(
+                "add_trigger(..) has an empty message, on which the harness would end the session",
+            ));
         }
-        // Same failure shape one layer down (reference-SDK parity): the
+        // The likeliest first-time misconfiguration: with the builtin
+        // disabled the hook never runs, which would read as an agent that
+        // chose not to ask. A subagent may be the one that asks.
+        let asks = |capabilities: &Capabilities| capabilities.is_enabled(BuiltinTool::AskQuestion);
+        if self.questions.is_some()
+            && !asks(&self.capabilities)
+            && !self.subagents.iter().any(|s| asks(s.capabilities()))
+        {
+            return Err(config(
+                "on_questions(..) needs the ask_question builtin, without which the hook never \
+                 runs: enable it with \
+                 with_capabilities(Capabilities::read_only().enable(BuiltinTool::AskQuestion))",
+            ));
+        }
+        // One layer down (reference-SDK parity), and only a warning: the
         // tool is declared, but the default autonomous prompt tells the
         // model nobody will answer, so it asks in prose instead.
         if self.capabilities.is_enabled(BuiltinTool::AskQuestion)
@@ -220,11 +230,11 @@ impl AgentBuilder {
         }
         let invokes = self.capabilities.is_enabled(BuiltinTool::InvokeSubagent);
         if !self.subagents.is_empty() && !invokes {
-            tracing::warn!(
-                "Subagents are configured but the invoke_subagent builtin is disabled; \
-                 the parent agent cannot invoke them. Enable it with \
-                 with_capabilities(Capabilities::read_only().enable(BuiltinTool::InvokeSubagent))."
-            );
+            return Err(config(
+                "add_subagent(..) needs the invoke_subagent builtin, without which the agent \
+                 cannot delegate: enable it with \
+                 with_capabilities(Capabilities::read_only().enable(BuiltinTool::InvokeSubagent))",
+            ));
         }
         if !invokes
             && let Some(setter) = [
@@ -247,6 +257,19 @@ impl AgentBuilder {
         }
         if self.options.max_subagent_depth == Some(0) {
             return Err(config("with_max_subagent_depth(..) must be at least 1"));
+        }
+        if !self.nests_subagents()
+            && let Some(nesting) = self
+                .subagents
+                .iter()
+                .find(|s| s.capabilities().is_enabled(BuiltinTool::InvokeSubagent))
+        {
+            return Err(config(format!(
+                "subagent '{}' enables invoke_subagent, but the agent allows one level of \
+                 subagents: set with_max_subagent_depth(2) or more, or take the builtin from the \
+                 subagent",
+                nesting.name()
+            )));
         }
         let lists = std::iter::once(("the agent", self.options.allowed_subagents.as_deref()))
             .chain(
@@ -332,6 +355,14 @@ impl AgentBuilder {
         {
             return Err(config(
                 "SessionContinuation::Resume needs with_conversation_id(..)",
+            ));
+        }
+        if options.session_continuation == Some(SessionContinuation::Resume)
+            && self.save_dir.is_none()
+        {
+            return Err(config(
+                "SessionContinuation::Resume needs with_save_dir(..), the directory the \
+                 conversation was saved in",
             ));
         }
         Ok(())

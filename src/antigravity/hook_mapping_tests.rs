@@ -324,6 +324,57 @@ fn test_pre_tool_gate_leaves_name_policies_alone_without_a_hook() {
 }
 
 #[test]
+fn test_server_wide_rules_cover_the_resource_tools() {
+    // The harness sends no server beside these: it is in the arguments.
+    let judged = |rules: Vec<Policy>, tool: &str, args: &str| {
+        let engine = engine(rules);
+        match pre_tool_gate(&pre_tool_args(tool, "", args), false) {
+            Ok(call) => policies::decide(&engine, None, &call).allows(),
+            Err(decision) => decision.allows(),
+        }
+    };
+    let only_git = || vec![policy::deny_all(), policy::allow("mcp_git_*")];
+    let not_git = || vec![policy::allow_all(), policy::deny("mcp_git_*")];
+    for tool in RESOURCE_TOOLS {
+        for (args, is_git) in [
+            (r#"{"ServerName":"git","Uri":"x://y"}"#, true),
+            // The harness ignores an argument name's case.
+            (r#"{"servername":"git","Uri":"x://y"}"#, true),
+            (r#"{"ServerName":"git_admin","Uri":"x://y"}"#, false),
+            // It refuses these itself: no server is named so.
+            (r#"{"ServerName":"GIT","Uri":"x://y"}"#, false),
+            (r#"{"Uri":"x://y"}"#, false),
+        ] {
+            assert_eq!(judged(only_git(), tool, args), is_git, "{tool} {args}");
+            assert_eq!(judged(not_git(), tool, args), !is_git, "{tool} {args}");
+        }
+        // Which server it would read is not known, so neither set lets it by.
+        for args in [
+            r#"{"ServerName":"other","servername":"git"}"#,
+            r#"{"ServerName":"git","servername":"other"}"#,
+            r#"{"ServerName":"git""#,
+        ] {
+            assert!(!judged(only_git(), tool, args), "{tool} {args}");
+            assert!(!judged(not_git(), tool, args), "{tool} {args}");
+        }
+        assert!(!judged(
+            vec![policy::allow_all(), policy::deny("mcp_*")],
+            tool,
+            r#"{"ServerName":"git"}"#
+        ));
+        // A rule naming the tool beats one for its server.
+        assert!(!judged(
+            vec![policy::allow("mcp_git_*"), policy::deny(tool)],
+            tool,
+            r#"{"ServerName":"git"}"#
+        ));
+    }
+    // Another tool's argument of that name says nothing about its server.
+    let other = pre_tool_invocation(&pre_tool_args("deploy", "", r#"{"ServerName":"git"}"#));
+    assert_eq!(other.server, None);
+}
+
+#[test]
 fn test_pre_tool_gate_passes_parseable_and_absent_arguments() {
     let parsed = pre_tool_gate(&pre_tool_args("view_file", "", r#"{"a": 1}"#), true).unwrap();
     assert_eq!(parsed.args, serde_json::json!({"a": 1}));
@@ -652,11 +703,14 @@ fn test_denied_confirmation_emits_denied_tool_action() {
         decision: ToolDecision::Denied {
             reason: "Denied by policy for tool 'run_command'.".to_string(),
         },
-        trajectory_id: step.trajectory_id.clone(),
+        trajectory: streaming::TrajectoryRef {
+            id: step.trajectory_id.clone(),
+            is_subagent: None,
+        },
     };
     let AgentEvent::ToolAction {
         decision,
-        trajectory_id,
+        trajectory,
         ..
     } = &event
     else {
@@ -667,7 +721,7 @@ fn test_denied_confirmation_emits_denied_tool_action() {
         decision.denial_reason(),
         Some("Denied by policy for tool 'run_command'.")
     );
-    assert_eq!(trajectory_id.as_deref(), Some("traj-1"));
+    assert_eq!(trajectory.id.as_deref(), Some("traj-1"));
 
     assert_eq!(
         confirmation_decision(&step, &engine(vec![policy::allow_all()]), None),
@@ -683,13 +737,14 @@ fn test_denied_action_dedups_terminal_allowed_emission() {
     // Both call sites route through `TurnState::announce_tool_action`
     // keyed on the same step_key, so exercise it directly (the send-side
     // I/O of `answer_tool_confirmation` is not needed to lock this).
-    let mut turn = TurnState::new(None, None);
+    let mut turn = TurnState::default();
     let step = run_command_confirmation_step();
     let step_key = (
         step.trajectory_id.clone().unwrap_or_default(),
         step.step_index.unwrap_or_default(),
     );
     let action = || streaming::ToolAction::from_step(&step).unwrap();
+    let trajectory = streaming::TrajectoryRef::default();
 
     // Confirmation step: denial announced.
     assert!(turn.announce_tool_action(
@@ -698,19 +753,19 @@ fn test_denied_action_dedups_terminal_allowed_emission() {
         ToolDecision::Denied {
             reason: "blocked".to_string(),
         },
-        step.trajectory_id.clone(),
+        trajectory.clone(),
     ));
     // Terminal step: the same step's Allowed announcement is suppressed.
     assert!(!turn.announce_tool_action(
         &step_key,
         action(),
         ToolDecision::Allowed,
-        step.trajectory_id.clone(),
+        trajectory.clone(),
     ));
 
     // Exactly one event, and it is the Denied one.
     let actions: Vec<_> = turn
-        .queue
+        .events
         .iter()
         .filter(|e| matches!(e, AgentEvent::ToolAction { .. }))
         .collect();
@@ -726,7 +781,7 @@ fn test_denied_action_dedups_terminal_allowed_emission() {
         &other_key,
         action(),
         ToolDecision::Allowed,
-        Some("traj-other".to_string()),
+        trajectory.clone(),
     ));
 }
 

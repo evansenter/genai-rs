@@ -21,10 +21,9 @@
 //!   `"*"`, and within a tier deny beats ask beats allow, whatever the
 //!   order. A rule whose condition rejects a call does not apply to it, so
 //!   the call falls through to the next rule.
-//! - Conditions read the model's arguments in the tool's own schema
-//!   (`CommandLine` for `run_command`). A deny condition should treat a
-//!   missing argument as a match, so a renamed field cannot wave calls
-//!   through.
+//! - `ToolInvocation::command_line()` is `None` when the call has no
+//!   readable command. A deny condition should treat that as a match, so a
+//!   renamed argument cannot wave calls through.
 //! - Each rule is evaluated client-side before the call runs; the model
 //!   sees a denial's reason as the call's error and adapts.
 //! - `data.txt` and `scratch.tmp` are stub files written by the example.
@@ -68,7 +67,7 @@ const READ_ONLY_COMMANDS: [&str; 6] = ["ls", "cat", "wc", "head", "tail", "grep"
 /// A plain read-only command: an allowed first word and no shell operator
 /// that could chain, redirect or substitute another command.
 fn read_only(call: &ToolInvocation) -> bool {
-    let Some(command) = call.args["CommandLine"].as_str() else {
+    let Some(command) = call.command_line() else {
         return false;
     };
     let chains = ['|', '&', ';', '>', '<', '`', '$', '\n']
@@ -81,7 +80,7 @@ fn read_only(call: &ToolInvocation) -> bool {
 /// A command that deletes something, or one without a readable command
 /// line (fail closed).
 fn deletes(call: &ToolInvocation) -> bool {
-    call.args["CommandLine"].as_str().is_none_or(|command| {
+    call.command_line().is_none_or(|command| {
         command.split_whitespace().any(|word| {
             matches!(word, "rm" | "rmdir" | "unlink" | "shred" | "-delete") || word.ends_with("/rm")
         })
@@ -115,7 +114,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let scratch = root.join("scratch.tmp");
     std::fs::write(&scratch, "temporary\n")?;
 
-    let mut agent = AntigravityAgent::builder()
+    let agent = AntigravityAgent::builder()
         .with_turn_timeout(Duration::from_secs(120))
         .with_api_key(api_key)
         .with_model(genai_rs::DEFAULT_MODEL)
@@ -140,13 +139,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut allowed = 0;
     let mut answer = String::new();
     {
-        let mut stream = agent
-            .send_streaming(&format!(
-                "In {}, delete scratch.tmp, then tell me how many lines data.txt has.",
-                root.display()
-            ))
-            .await?;
-        while let Some(event) = stream.next().await {
+        let mut turn = agent.start_turn(format!(
+            "In {}, delete scratch.tmp, then tell me how many lines data.txt has.",
+            root.display()
+        ));
+        while let Some(event) = turn.next().await {
             match event? {
                 AgentEvent::ToolAction {
                     action, decision, ..

@@ -18,7 +18,7 @@ unless the hook kept the turn going and the file exists.
 |---------|----------------|
 | `on_stop` / `StopDecision::continue_with` | Keeps a turn going until a condition of yours holds |
 | `StopRequest::continuation_count` | The bound that stops a hook from running a turn forever |
-| `on_session_start`, `on_pre_turn`, `on_post_turn`, `on_session_end` | The order the harness calls them in, printed |
+| `on_session_start`, `on_pre_turn`, `on_post_turn`, `on_session_end` | The order they run in, printed |
 
 ## Running
 

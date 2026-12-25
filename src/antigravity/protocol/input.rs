@@ -278,8 +278,9 @@ pub struct ToolResponse {
     /// `response_json`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub response: Option<Value>,
-    /// A failed call's error, as an alternative to an `{"error": ...}`
-    /// `response_json`. Never written by this crate.
+    /// A failed call's error, in place of a result. The harness calls the
+    /// tool-error hook only for a failure reported here: an
+    /// `{"error": ...}` `response_json` is a result like any other.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error_message: Option<String>,
     /// Unrecognized fields, preserved for roundtrip (Evergreen).

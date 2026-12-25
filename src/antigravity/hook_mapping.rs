@@ -10,6 +10,16 @@ use serde_json::Value;
 // Pre-tool hook mapping
 // =============================================================================
 
+/// The harness's tools that read an MCP server's resources, offered beside
+/// any server. It asks about them by these names and sends no
+/// `server_name`: the server is their [`RESOURCE_SERVER`] argument.
+pub(super) const RESOURCE_TOOLS: [&str; 2] = ["list_resources", "read_resource"];
+
+/// The argument of a [resource tool](RESOURCE_TOOLS) that names the server.
+/// The harness takes it exactly as written, and refuses the call when no
+/// server has that name.
+const RESOURCE_SERVER: &str = "ServerName";
+
 /// Builds the policy-facing [`ToolInvocation`] for a harness pre-tool hook
 /// callback. Pure, for unit testing.
 ///
@@ -24,6 +34,9 @@ use serde_json::Value;
 ///   object is what the model passed, and what [`ToolAction::args`]
 ///   reports for the same call, so a predicate like `args["repo"]` sees
 ///   one shape.
+///
+/// A [resource tool](RESOURCE_TOOLS)'s server comes from its arguments, so
+/// that server-wide rules cover it.
 ///
 /// [`ToolAction::args`]: super::ToolAction::args
 pub(super) fn pre_tool_invocation(args: &protocol::PreToolArgs) -> ToolInvocation {
@@ -44,12 +57,17 @@ pub(super) fn pre_tool_invocation(args: &protocol::PreToolArgs) -> ToolInvocatio
     {
         value = inner.clone();
     }
-    ToolInvocation {
+    let mut invocation = ToolInvocation {
         name,
         args: value,
         id: args.call_id.clone().filter(|id| !id.is_empty()),
         server: server.map(str::to_owned),
+        trajectory_id: args.trajectory_id.clone().filter(|id| !id.is_empty()),
+    };
+    if server.is_none() && RESOURCE_TOOLS.contains(&invocation.name.as_str()) {
+        invocation.server = invocation.text(RESOURCE_SERVER).map(str::to_owned);
     }
+    invocation
 }
 
 /// Why a pre-tool hook request's `arguments_json` did not parse, if it is
@@ -73,23 +91,42 @@ fn arguments_error(args: &protocol::PreToolArgs) -> Option<String> {
 /// failed. Without a hook the policies decide by name as usual, since the
 /// arguments play no part in that decision. Either way a `warn!` records
 /// the parse error.
+///
+/// A [resource tool](RESOURCE_TOOLS) is the exception: server-wide rules
+/// read its server from its arguments. So it is denied, hook or not, when
+/// they do not parse, and when they name the server twice, since the harness
+/// would read from the last one and a rule might be shown the other.
 pub(super) fn pre_tool_gate(
     args: &protocol::PreToolArgs,
     has_hook: bool,
 ) -> Result<ToolInvocation, PreToolDecision> {
     let invocation = pre_tool_invocation(args);
-    let Some(error) = arguments_error(args) else {
-        return Ok(invocation);
-    };
-    if has_hook {
+    let reads_resources = args.server_name.as_deref().is_none_or(str::is_empty)
+        && RESOURCE_TOOLS.contains(&invocation.name.as_str());
+    if reads_resources && invocation.times_given(RESOURCE_SERVER) > 1 {
         tracing::warn!(
-            "Denying '{}': its arguments did not parse ({error}), so the pre-tool hook \
-             cannot judge the call.",
+            "Denying '{}': its arguments name the MCP server more than once, so no rule can tell \
+             which one it reads.",
             invocation.name
         );
         return Err(PreToolDecision::deny(format!(
-            "Tool '{}' denied: its arguments could not be parsed ({error}), so the pre-tool \
-             hook could not check them (failing closed).",
+            "Tool '{}' denied: its arguments give {RESOURCE_SERVER} more than once (failing \
+             closed).",
+            invocation.name
+        )));
+    }
+    let Some(error) = arguments_error(args) else {
+        return Ok(invocation);
+    };
+    if has_hook || reads_resources {
+        tracing::warn!(
+            "Denying '{}': its arguments did not parse ({error}), so the policies and the \
+             pre-tool hook cannot judge the call.",
+            invocation.name
+        );
+        return Err(PreToolDecision::deny(format!(
+            "Tool '{}' denied: its arguments could not be parsed ({error}), so they could not \
+             be checked (failing closed).",
             invocation.name
         )));
     }
@@ -195,6 +232,7 @@ pub(super) fn confirmation_decision(
                 }
                 _ => None,
             },
+            trajectory_id: step.trajectory_id.clone().filter(|id| !id.is_empty()),
         };
         let decision = confirmation_only(policies::decide(engine, pre_tool, &invocation), &name);
         if let PreToolDecision::Deny { reason } = &decision {
@@ -221,6 +259,7 @@ pub(super) fn confirmation_decision(
         args,
         id: None,
         server: None,
+        trajectory_id: step.trajectory_id.clone().filter(|id| !id.is_empty()),
     };
     let decision = confirmation_only(
         policies::decide_with_default(

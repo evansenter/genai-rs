@@ -8,7 +8,7 @@ follow.
 | Kind | Where | Needs a key | Run with |
 |------|-------|-------------|----------|
 | Unit | `#[cfg(test)]` modules and `src/*_tests.rs` | No | `make test` |
-| Property (proptest) | `src/proptest_tests.rs` and `src/proptest_<feature>.rs` | No | `make test` (or `cargo test proptest`) |
+| Property (proptest) | `src/proptest_tests.rs` and `src/proptest_<feature>.rs`; for the Antigravity turns, `src/antigravity/driver/segments/model_tests.rs`, random sessions against a simulated harness (`PROPTEST_CASES=300000` for a long run) | No | `make test` (or `cargo test proptest`) |
 | Offline HTTP | `tests/http_mock_tests.rs`, `tests/http_mock_resources.rs` (and `tests/http_mock_resources/`), `tests/reliability_tests.rs` | No | `make test` |
 | Offline values | Builders and the macro: `tests/interaction_builder_tests.rs`, `tests/function_declaration_builder_tests.rs`, `tests/macro_tests.rs`. Serde against the documented wire: `tests/wire_format_verification_tests.rs`, `tests/unknown_variant_tests.rs`, `tests/round_trip_fidelity_tests.rs`, `tests/envelope_extra.rs`, and `tests/strict_unknown_tests.rs` (both modes) | No | `make test` (and `make test-strict`) |
 | Captured responses | `tests/captured_fixtures.rs` over `tests/fixtures/captured/` (see [Captured fixtures](#captured-fixtures)) | No | `make test` |
@@ -169,7 +169,7 @@ let fake = FakeGemini::start(vec![
     ModelTurn::text("read it"),
 ])
 .await;
-let mut agent = AntigravityAgent::builder()
+let agent = AntigravityAgent::builder()
     .with_api_key("scripted-placeholder-key")
     .with_model(genai_rs::DEFAULT_MODEL)
     .with_gemini_base_url(fake.base_url())
@@ -195,7 +195,11 @@ answers by request rather than by position, and `system_prompt(n)` and
 The Python SDK options the bridge models are proved in
 `tests/antigravity_scripted/` (options, limits, skills, subagents,
 hooks, lifecycle (the harness dying mid-turn), MCP, policies, triggers,
-cancellation). `parity.rs` holds the guard on the parity table in
+cancellation). `background.rs` and `schedule.rs` cover the turns the agent
+starts itself: which turn each reply belongs to, and that a session nobody
+reads stays up. `gated_tools.rs` calls every tool the harness declares and
+holds the ones it asks about to the names `spawn()` takes in a policy.
+`parity.rs` holds the guard on the parity table in
 `docs/ANTIGRAVITY_BRIDGE_DESIGN.md`: `.github/scripts/dump_sdk_options.py`
 reads the installed wheel's sources with `ast` (never importing them), and
 the test fails when the wheel exposes an option the table lacks or the
@@ -222,17 +226,21 @@ the harness's tool-schema names (`AbsolutePath`, `CommandLine`), which a
 `LOUD_WIRE` trace or `fake.request_json(0)["tools"]` shows. Two harness
 behaviors to know: it allows the system temp directory besides the
 workspaces, so a file meant to be outside them goes under
-`CARGO_TARGET_TMPDIR`; and a turn with a backgrounded `run_command` does not
-finish until the command does. A test of the turn deadline over a
-synchronous tool that blocks needs
-`#[tokio::test(flavor = "multi_thread", worker_threads = 2)]`: only workers
-drive the timer, and on `#[tokio::test]`'s current-thread runtime, or a
-multi-thread one that gets a single worker on a one-CPU runner, the blocked
-body holds the only one. A deadline test also records when the tool or hook
+`CARGO_TARGET_TMPDIR`; and a backgrounded `run_command` outlives the turn
+that started it, whose response says so with `has_pending_tasks()`, and
+starts a turn of the agent's own when it ends. A deadline test records when the tool or hook
 it blocks on starts, and retries on a fresh agent with a larger budget when
 the deadline fired first (`DEADLINE_BUDGETS`): a slow runner may not reach
 that work within a short budget, and this suite is a required check, so it
 must not flake.
+
+Two layers below it need no harness. The driver's unit tests
+(`src/antigravity/agent_tests.rs`, `agent/opening_tests.rs`) run against a
+stand-in that speaks the WebSocket protocol (`stand_in_tests.rs`), on a
+paused clock where they test a timeout. `driver/segments_tests.rs` replays
+frames captured from the harness (`tests/fixtures/antigravity/`) through the
+code that decides which turn each one belongs to. When a harness bump changes
+the order or shape of those frames, capture them again rather than edit them.
 
 ## Live tests
 

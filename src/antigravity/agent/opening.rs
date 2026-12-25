@@ -1,35 +1,64 @@
-//! Opening and closing the conversation: the initialization exchange and
-//! the session-start hook during `spawn()`, and the session-end hooks
-//! during `shutdown()`.
+//! Opening the conversation during `spawn()`: the initialization exchange
+//! and the session-start hook. Closing it is the driver's.
 
 use std::time::Duration;
 
-use crate::antigravity::protocol::{self, InputEvent, OutputPayload};
-use crate::antigravity::turn::TurnState;
-use crate::antigravity::{AntigravityAgent, AntigravityError};
-use crate::errors::ErrorChain;
+use crate::antigravity::driver::ending::{is_hook, request_in};
+use crate::antigravity::process::HarnessProcess;
+use crate::antigravity::protocol::{
+    self, LifecycleHook, OutputPayload, StepUpdate, TrajectoryState,
+};
+use crate::antigravity::session::Session;
+use crate::antigravity::turn_requests::{ClientCode, Running};
+use crate::antigravity::usage::UsageLedger;
+use crate::antigravity::{AntigravityError, TurnFailure};
 
 /// How long the initialization may take, sending its message included,
 /// until the `initializeConversationResponse` arrives (and, separately, how
 /// long to wait for the session-start hook's request after it).
 pub(super) const INIT_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// How long `shutdown()` gives the session-end hooks, sending the request
-/// to run them included.
-pub(super) const SESSION_END_TIMEOUT: Duration = Duration::from_secs(30);
+/// A session being opened: the harness runs and is connected, and nothing
+/// drives the connection yet.
+#[derive(Debug)]
+pub(in crate::antigravity) struct Opening {
+    pub(in crate::antigravity) harness: HarnessProcess,
+    pub(in crate::antigravity) session: Session,
+    pub(in crate::antigravity) client: ClientCode,
+    pub(in crate::antigravity) conversation_id: Option<String>,
+    pub(in crate::antigravity) initial_history: Vec<StepUpdate>,
+    /// The OS command sandbox status the harness reported at init.
+    pub(in crate::antigravity) sandbox_status: Option<protocol::SandboxStatus>,
+    pub(in crate::antigravity) usage: UsageLedger,
+}
 
-impl AntigravityAgent {
+impl Opening {
+    pub(in crate::antigravity) fn new(
+        harness: HarnessProcess,
+        session: Session,
+        client: ClientCode,
+    ) -> Self {
+        Self {
+            harness,
+            session,
+            client,
+            conversation_id: None,
+            initial_history: Vec::new(),
+            sandbox_status: None,
+            usage: UsageLedger::default(),
+        }
+    }
+
     /// Answers the session-start hook, which the harness calls right after
     /// initialization when it is enabled. Bounded by [`INIT_TIMEOUT`], and
     /// part of `spawn()`'s start-up as [`Self::initialize`] is: every
     /// failure is [`AntigravityError::InitFailed`] with the harness's
     /// stderr tail, and the error that caused it, if any, as its source.
     pub(in crate::antigravity) async fn start_session(&mut self) -> Result<(), AntigravityError> {
-        if self.lifecycle.session_start.is_none() {
+        if self.client.lifecycle.session_start.is_none() {
             return Ok(());
         }
         let deadline = tokio::time::Instant::now() + INIT_TIMEOUT;
-        let mut state = TurnState::new(None, None);
         loop {
             let event = match tokio::time::timeout_at(deadline, self.session.next_event()).await {
                 Ok(Ok(Some(event))) => event,
@@ -56,12 +85,28 @@ impl AntigravityAgent {
                     ));
                 }
             };
-            let is_start = matches!(
-                &event.payload,
-                Some(OutputPayload::CallHookRequest(request))
-                    if request.hook_type == Some(protocol::LifecycleHook::OnSessionStart)
-            );
-            match tokio::time::timeout_at(deadline, self.process_event(event, &mut state)).await {
+            if let Some(OutputPayload::TrajectoryStateUpdate(update)) = &event.payload
+                && let Some(failure) = failed(update)
+            {
+                return Err(AntigravityError::init_failed_by(
+                    "the harness's run failed before the session-start hook",
+                    self.harness.stderr_tail().await,
+                    failure,
+                ));
+            }
+            let Some(request) = event.payload.and_then(request_in) else {
+                continue;
+            };
+            let is_start = is_hook(&request, &LifecycleHook::OnSessionStart);
+            let answer = async {
+                let (answer, _) = self.client.answer(request, &Running::default()).await;
+                match self.session.send_before(&answer, deadline).await {
+                    Ok(sent) => sent,
+                    // The timeout around this one fires with it.
+                    Err(_) => std::future::pending().await,
+                }
+            };
+            match tokio::time::timeout_at(deadline, answer).await {
                 Ok(Ok(())) if is_start => return Ok(()),
                 Ok(Ok(())) => {}
                 Ok(Err(e)) => {
@@ -81,64 +126,6 @@ impl AntigravityAgent {
                         format!("the session-start hook did not finish within {INIT_TIMEOUT:?}"),
                         self.harness.stderr_tail().await,
                     ));
-                }
-            }
-        }
-    }
-
-    /// Runs the session-end hooks: asks the harness to end the session and
-    /// answers its hook calls until it confirms. Best-effort and bounded by
-    /// [`SESSION_END_TIMEOUT`]: shutdown proceeds either way.
-    pub(super) async fn end_session(&mut self) {
-        let deadline = tokio::time::Instant::now() + SESSION_END_TIMEOUT;
-        let request = InputEvent::SessionEndRequest(true);
-        match self.session.send_before(&request, deadline).await {
-            Ok(Ok(())) => {}
-            Ok(Err(e)) => {
-                tracing::warn!(
-                    "Could not ask the harness to end the session: {}",
-                    ErrorChain(&e)
-                );
-                return;
-            }
-            Err(_) => {
-                tracing::warn!(
-                    "The harness did not take the session-end request within \
-                     {SESSION_END_TIMEOUT:?}."
-                );
-                return;
-            }
-        }
-        let mut state = TurnState::new(None, None);
-        loop {
-            let event = match tokio::time::timeout_at(deadline, self.session.next_event()).await {
-                Ok(Ok(Some(event))) => event,
-                Ok(Ok(None)) | Ok(Err(_)) => return,
-                Err(_) => {
-                    tracing::warn!(
-                        "The session-end hooks did not finish within {SESSION_END_TIMEOUT:?}."
-                    );
-                    return;
-                }
-            };
-            if event
-                .payload
-                .as_ref()
-                .is_some_and(OutputPayload::is_session_end_response)
-            {
-                return;
-            }
-            match tokio::time::timeout_at(deadline, self.process_event(event, &mut state)).await {
-                Ok(Ok(())) => state.queue.clear(),
-                Ok(Err(e)) => tracing::debug!(
-                    "Ignoring a late event during session end: {}",
-                    ErrorChain(&e)
-                ),
-                Err(_) => {
-                    tracing::warn!(
-                        "The session-end hook did not finish within {SESSION_END_TIMEOUT:?}."
-                    );
-                    return;
                 }
             }
         }
@@ -196,6 +183,7 @@ impl AntigravityAgent {
             };
             match event.payload {
                 Some(OutputPayload::InitializeConversationResponse(response)) => {
+                    self.usage = UsageLedger::opened(&response);
                     self.conversation_id.clone_from(&response.cascade_id);
                     self.initial_history = response.history;
                     self.sandbox_status = response.sandbox_status;
@@ -212,6 +200,25 @@ impl AntigravityAgent {
     }
 }
 
+/// The failure a trajectory's end reports, if it is one.
+fn failed(update: &protocol::TrajectoryStateUpdate) -> Option<AntigravityError> {
+    let error = update.error.as_deref().filter(|error| !error.is_empty());
+    let kind = match update.state.as_ref()? {
+        TrajectoryState::Cancelled => TurnFailure::Cancelled,
+        TrajectoryState::Idle if error.is_some() => TurnFailure::Trajectory,
+        TrajectoryState::Idle
+        | TrajectoryState::Unspecified
+        | TrajectoryState::Running
+        | TrajectoryState::WaitingForSubagents
+        | TrajectoryState::WaitingForTasks
+        | TrajectoryState::Unknown { .. } => return None,
+    };
+    Some(AntigravityError::turn(
+        kind,
+        error.unwrap_or("no reason given"),
+    ))
+}
+
 #[cfg(test)]
-#[path = "session_lifecycle_tests.rs"]
+#[path = "opening_tests.rs"]
 mod tests;

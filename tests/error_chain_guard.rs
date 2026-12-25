@@ -25,8 +25,8 @@ use syn::visit::{self, Visit};
 /// The files whose log lines carry a transport error.
 const FILES: [&str; 6] = [
     "src/antigravity/agent.rs",
-    "src/antigravity/agent/session_lifecycle.rs",
-    "src/antigravity/agent/trigger_turn.rs",
+    "src/antigravity/agent/opening.rs",
+    "src/antigravity/driver/mod.rs",
     "src/antigravity/session.rs",
     "src/antigravity/triggers.rs",
     "src/http/interactions.rs",

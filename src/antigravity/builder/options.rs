@@ -266,9 +266,10 @@ impl AgentBuilder {
 
     /// Adds an environment variable for the harness process (Python:
     /// `env`), which commands it runs (`run_command`) and stdio MCP servers
-    /// inherit. With [`Self::with_gemini_base_url`] set, `GEMINI_API_KEY`
-    /// and `GOOGLE_API_KEY` are refused (`spawn()` fails): the harness
-    /// would send them to the custom host.
+    /// inherit. This is how to give them `GEMINI_API_KEY` or
+    /// `GOOGLE_API_KEY`, which [`Self::with_api_key`] otherwise keeps from
+    /// them. With [`Self::with_gemini_base_url`] set, those two are refused
+    /// (`spawn()` fails): the harness would send them to the custom host.
     #[must_use]
     pub fn add_harness_env(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
         self.options.harness_env.insert(key.into(), value.into());

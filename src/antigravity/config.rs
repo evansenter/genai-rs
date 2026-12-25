@@ -104,8 +104,32 @@ pub enum BuiltinTool {
     /// read-only and enables it by default: a fetched URL can carry data
     /// out as easily as it brings data in.
     ReadUrlContent,
+    /// Set a timer or a recurring job that wakes the agent (`schedule`).
+    /// Each firing is a turn the agent starts itself (see
+    /// [`background_turns`](super::AntigravityAgent::background_turns)), on
+    /// a prompt it wrote. Timers last as long as the session, and
+    /// [`shutdown`](super::AntigravityAgent::shutdown) ends them.
+    ///
+    /// **Enabling it is the only control there is.** The harness runs
+    /// `schedule`, and the `manage_task` that comes with it, without asking
+    /// this client: no policy and no pre-tool hook judges a call, so an agent
+    /// that has it can start any number of turns. It is therefore in neither
+    /// [`all`](Self::all) nor [`read_only`](Self::read_only); enable it by
+    /// name. Where a policy would refuse, ask about or conditionally judge
+    /// it, as `deny_all()` would, `spawn()` fails with
+    /// [`AntigravityError::Config`](super::AntigravityError::Config) until
+    /// `policy::allow(BuiltinTool::Schedule)` says that it may run.
+    Schedule,
     /// Finish with structured output (`finish`).
     Finish,
+}
+
+/// The [wire name](BuiltinTool::wire_name), so a [`policy`](super::policy)
+/// can name the tool: `policy::deny(BuiltinTool::RunCommand)`.
+impl From<BuiltinTool> for String {
+    fn from(tool: BuiltinTool) -> Self {
+        tool.wire_name().to_string()
+    }
 }
 
 impl BuiltinTool {
@@ -125,11 +149,14 @@ impl BuiltinTool {
             Self::GenerateImage => "generate_image",
             Self::SearchWeb => "search_web",
             Self::ReadUrlContent => "read_url_content",
+            Self::Schedule => "schedule",
             Self::Finish => "finish",
         }
     }
 
-    /// All built-in tools.
+    /// All built-in tools but [`Schedule`](Self::Schedule), which starts
+    /// turns nobody asked for and which no policy or hook can refuse. It is
+    /// enabled by name only.
     #[must_use]
     pub fn all() -> Vec<Self> {
         vec![
@@ -158,8 +185,8 @@ impl BuiltinTool {
     /// and added `read_url_content` and `schedule`. Without the three
     /// local-exploration tools a read-only agent can open a file only by
     /// guessing its path; `read_url_content` is egress (see
-    /// [`BuiltinTool::ReadUrlContent`]); and `schedule` is not offered at
-    /// all (see [`Capabilities`]).
+    /// [`BuiltinTool::ReadUrlContent`]); and `schedule` starts turns nobody
+    /// asked for (see [`BuiltinTool::Schedule`]).
     #[must_use]
     pub fn read_only() -> Vec<Self> {
         vec![
@@ -172,7 +199,9 @@ impl BuiltinTool {
     }
 
     /// Whether enabling this tool lets the agent mutate state or reach
-    /// beyond read-only inspection. Used by the spawn-time safety check.
+    /// beyond read-only inspection. The spawn-time safety check asks for a
+    /// policy or pre-tool hook beside such a tool, except
+    /// [`Schedule`](Self::Schedule), which would not obey one.
     #[must_use]
     pub fn is_write_capable(self) -> bool {
         !Self::read_only().contains(&self)
@@ -182,15 +211,13 @@ impl BuiltinTool {
 /// Which built-in harness tools the agent may use.
 ///
 /// The default is the read-only set ([`BuiltinTool::read_only`]). Enabling
-/// any write-capable tool requires a policy or pre-tool hook at spawn time
-/// (safety parity with the reference SDK).
+/// any write-capable tool but [`BuiltinTool::Schedule`] requires a policy or
+/// pre-tool hook at spawn time (safety parity with the reference SDK).
 ///
-/// Two harness builtins are not selectable here. `schedule` lets the agent
-/// schedule its own future turns; this client drives one turn at a time
-/// and cannot observe a turn it did not start, so a self-scheduled turn's
-/// events would be read as the *next* `chat`'s response. It is always
-/// sent disabled. `manage_task` (list/kill background tasks) follows
-/// [`BuiltinTool::RunCommand`], as in the reference SDK.
+/// The harness's `manage_task` builtin, which lists and stops background
+/// commands and timers, is not selectable here: it comes with the tools
+/// that start them, [`BuiltinTool::RunCommand`] and
+/// [`BuiltinTool::Schedule`]. No policy or hook is asked about it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Capabilities {
     enabled: HashSet<BuiltinTool>,
@@ -213,7 +240,10 @@ impl Capabilities {
         }
     }
 
-    /// All built-ins, including shell access and file writes.
+    /// All built-ins, including shell access and file writes, but
+    /// [`BuiltinTool::Schedule`]: no policy or hook can refuse its calls, so
+    /// it is enabled by name only, with
+    /// `Capabilities::all().enable(BuiltinTool::Schedule)`.
     #[must_use]
     pub fn all() -> Self {
         Self {
@@ -255,6 +285,14 @@ impl Capabilities {
     #[must_use]
     pub fn has_write_tools(&self) -> bool {
         self.enabled.iter().any(|t| t.is_write_capable())
+    }
+
+    /// Whether any enabled built-in is one a policy or pre-tool hook should
+    /// judge: write-capable, and one the harness asks about.
+    pub(super) fn needs_a_gate(&self) -> bool {
+        self.enabled
+            .iter()
+            .any(|&t| t.is_write_capable() && t != BuiltinTool::Schedule)
     }
 
     /// Sets the `run_command` builtin's timeout, daemon and sandbox options
@@ -306,8 +344,10 @@ impl Capabilities {
             // to tools declared with deferred loading, which this crate
             // never declares.
             tool_search_config: None,
-            manage_task: on(BuiltinTool::RunCommand),
-            schedule: Some(protocol::ToolToggle::new(false)),
+            manage_task: Some(protocol::ToolToggle::new(
+                self.is_enabled(BuiltinTool::RunCommand) || self.is_enabled(BuiltinTool::Schedule),
+            )),
+            schedule: on(BuiltinTool::Schedule),
             run_workflow: Some(protocol::ToolToggle::new(false)),
         }
     }
@@ -365,8 +405,6 @@ mod tests {
         assert!(!flags.user_questions.unwrap().enabled);
         assert!(!flags.read_url_content.unwrap().enabled);
         assert!(!flags.manage_task.unwrap().enabled);
-        // `schedule` is never offered: a self-scheduled turn is one this
-        // client cannot observe.
         assert!(!flags.schedule.unwrap().enabled);
         // `run_workflow` (0.1.23) is written, disabled, under every
         // capability set.
@@ -378,23 +416,34 @@ mod tests {
                 .unwrap()
                 .enabled
         );
-        assert!(
-            !Capabilities::all()
-                .to_harness_side_tools()
-                .schedule
-                .unwrap()
-                .enabled
-        );
     }
 
     #[test]
-    fn test_manage_task_follows_run_command() {
-        // Reference-SDK parity: background tasks come from run_command, so
-        // the tool that lists/kills them comes with it.
-        let with = Capabilities::none().enable(BuiltinTool::RunCommand);
-        assert!(with.to_harness_side_tools().manage_task.unwrap().enabled);
+    fn test_manage_task_comes_with_the_tools_that_start_tasks() {
+        // Background commands and timers are both tasks, and the tool that
+        // lists and stops them comes with either.
+        for starter in [BuiltinTool::RunCommand, BuiltinTool::Schedule] {
+            let with = Capabilities::none().enable(starter);
+            let flags = with.to_harness_side_tools();
+            assert!(flags.manage_task.unwrap().enabled, "{starter:?}");
+        }
         let without = Capabilities::all().disable(BuiltinTool::RunCommand);
         assert!(!without.to_harness_side_tools().manage_task.unwrap().enabled);
+    }
+
+    #[test]
+    fn test_schedule_is_enabled_by_name_only() {
+        for set in [Capabilities::read_only(), Capabilities::all()] {
+            assert!(!set.is_enabled(BuiltinTool::Schedule));
+            let caps = set.enable(BuiltinTool::Schedule);
+            assert!(caps.to_harness_side_tools().schedule.unwrap().enabled);
+        }
+        assert!(!BuiltinTool::all().contains(&BuiltinTool::Schedule));
+        // More than reading, but nothing a policy could gate.
+        let caps = Capabilities::read_only().enable(BuiltinTool::Schedule);
+        assert!(caps.has_write_tools());
+        assert!(!caps.needs_a_gate());
+        assert!(caps.enable(BuiltinTool::RunCommand).needs_a_gate());
     }
 
     #[test]
@@ -428,10 +477,14 @@ mod tests {
             (BuiltinTool::GenerateImage, "generate_image"),
             (BuiltinTool::SearchWeb, "search_web"),
             (BuiltinTool::ReadUrlContent, "read_url_content"),
+            (BuiltinTool::Schedule, "schedule"),
             (BuiltinTool::Finish, "finish"),
         ];
+        // All of them but `schedule`, which is enabled by name only.
+        assert_eq!(expected.len(), BuiltinTool::all().len() + 1);
         for (tool, name) in expected {
             assert_eq!(tool.wire_name(), name);
+            assert_eq!(String::from(tool), name);
         }
     }
 }

@@ -2,6 +2,7 @@
 //! returns. Tool policies live in `policies.rs`.
 
 use serde_json::Value;
+use std::path::Path;
 use std::sync::Arc;
 
 /// A tool call the agent is about to make (or asking permission for).
@@ -10,14 +11,24 @@ use std::sync::Arc;
 pub struct ToolInvocation {
     /// The tool name (see the module docs for naming of builtins/MCP tools).
     pub name: String,
-    /// The tool arguments.
+    /// The tool arguments, as the model wrote them: under the names in the
+    /// tool's own schema (`CommandLine`, `AbsolutePath`), not those of
+    /// [`ToolAction::args`](crate::antigravity::ToolAction::args).
+    /// [`command_line`](Self::command_line) and [`path`](Self::path) read
+    /// the ones a gate usually needs.
     pub args: Value,
     /// The harness's correlation id for custom tool calls, when available.
     pub id: Option<String>,
-    /// The MCP server the tool belongs to, for an MCP tool. Server-wide
+    /// The MCP server the tool belongs to, for an MCP tool, or the one a
+    /// `list_resources` or `read_resource` call reads. Server-wide
     /// policy rules (`mcp_<server>_*`, `mcp_*`) match on it, not on the
     /// name, so a rule for server `git` never matches server `git_admin`.
     pub server: Option<String>,
+    /// The trajectory making the call: the agent's
+    /// [`conversation_id`](crate::antigravity::AntigravityAgent::conversation_id),
+    /// or a subagent's own id. `None` when the harness did not say, which
+    /// does not mean the agent's own.
+    pub trajectory_id: Option<String>,
 }
 
 impl ToolInvocation {
@@ -37,6 +48,7 @@ impl ToolInvocation {
             args,
             id: None,
             server: None,
+            trajectory_id: None,
         }
     }
 
@@ -58,8 +70,101 @@ impl ToolInvocation {
             args,
             id: None,
             server: Some(server),
+            trajectory_id: None,
         }
     }
+
+    /// The command a `run_command` call would run.
+    ///
+    /// `None` for any other tool, and when the call has no readable command
+    /// line. A rule that refuses commands should count that `None` as a
+    /// match, or a renamed argument waves everything through:
+    ///
+    /// ```
+    /// use genai_rs::antigravity::policy;
+    ///
+    /// let no_push = policy::deny("run_command")
+    ///     .when(|call| call.command_line().is_none_or(|cmd| cmd.contains("git push")));
+    /// # let _ = no_push;
+    /// ```
+    #[must_use]
+    pub fn command_line(&self) -> Option<&str> {
+        (self.name == "run_command")
+            .then(|| self.first_text(&["CommandLine", "commandLine"]))
+            .flatten()
+    }
+
+    /// The file or directory a file tool would work on: `view_file`,
+    /// `list_directory`, `find_file`, `search_directory`, `edit_file` or
+    /// `create_file`.
+    ///
+    /// It is the path as the call gives it, with neither `..` nor symlinks
+    /// resolved. `None` for any other tool, and when the call has no
+    /// readable path, which a gate should refuse:
+    ///
+    /// ```
+    /// use genai_rs::antigravity::policy;
+    ///
+    /// let no_secrets = policy::deny("view_file")
+    ///     .when(|call| call.path().is_none_or(|path| path.ends_with(".env")));
+    /// # let _ = no_secrets;
+    /// ```
+    #[must_use]
+    pub fn path(&self) -> Option<&Path> {
+        // The tool schema's name, then the action record's, which a
+        // confirmation carries.
+        let keys = match self.name.as_str() {
+            "view_file" => ["AbsolutePath", "filePath"],
+            "edit_file" | "create_file" => ["TargetFile", "filePath"],
+            "list_directory" => ["DirectoryPath", "directoryPath"],
+            "find_file" => ["SearchDirectory", "directoryPath"],
+            "search_directory" => ["SearchPath", "directoryPath"],
+            _ => return None,
+        };
+        self.first_text(&keys)
+            .map(|path| Path::new(path.strip_prefix("file://").unwrap_or(path)))
+    }
+
+    /// The first of the arguments `keys` that is there, if it is text.
+    fn first_text(&self, keys: &[&str]) -> Option<&str> {
+        let given = keys.iter().find(|key| self.times_given(key) > 0)?;
+        self.text(given)
+    }
+
+    /// The argument `key`, if it is text that is not blank.
+    ///
+    /// The harness ignores the case of a name, and takes the last of two
+    /// that match (0.1.24). Which it takes is not this client's to guess, so
+    /// a call that names one twice has no readable one.
+    pub(super) fn text(&self, key: &str) -> Option<&str> {
+        let mut values = self.values(key);
+        match (values.next(), values.next()) {
+            (Some(value), None) => value.as_str().filter(|text| !text.trim().is_empty()),
+            _ => None,
+        }
+    }
+
+    /// How many arguments the harness would read as `key`.
+    pub(super) fn times_given(&self, key: &str) -> usize {
+        self.values(key).count()
+    }
+
+    /// The value of every argument the harness would read as `key`.
+    fn values(&self, key: &str) -> impl Iterator<Item = &Value> {
+        let key = fold(key);
+        self.args
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(move |(name, _)| fold(name) == key)
+            .map(|(_, value)| value)
+    }
+}
+
+/// `name` without its case, as the harness's JSON decoder compares names: a
+/// Kelvin sign is a `k`, and a long s is an `s`.
+fn fold(name: &str) -> String {
+    name.to_lowercase().to_uppercase()
 }
 
 /// The outcome of a completed tool call, passed to post-tool hooks.
@@ -72,6 +177,9 @@ pub struct ToolOutcome {
     pub result: Option<String>,
     /// The error, when the call failed.
     pub error: Option<String>,
+    /// The trajectory that made the call, as in
+    /// [`ToolInvocation::trajectory_id`].
+    pub trajectory_id: Option<String>,
 }
 
 /// A pre-tool hook's verdict.
@@ -168,7 +276,9 @@ impl TurnDecision {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct TurnEnd {
-    /// The turn's final response text.
+    /// The turn's final response text, as
+    /// [`ChatResponse::text`](crate::antigravity::ChatResponse::text)
+    /// gives it.
     pub response_text: String,
     /// The trajectory the turn ran on.
     pub trajectory_id: Option<String>,
@@ -268,14 +378,15 @@ pub(crate) struct LifecycleHooks {
 }
 
 impl LifecycleHooks {
-    /// The harness lifecycle points these hooks need callbacks for.
+    /// The harness lifecycle points these hooks need callbacks for. The
+    /// post-turn hook needs none: the driver runs it, since asking for that
+    /// callback can hang the harness (see `driver/post_turn.rs`).
     pub(crate) fn enabled(&self) -> Vec<crate::antigravity::protocol::LifecycleHook> {
         use crate::antigravity::protocol::LifecycleHook as Hook;
         [
             (self.session_start.is_some(), Hook::OnSessionStart),
             (self.session_end.is_some(), Hook::OnSessionEnd),
             (self.pre_turn.is_some(), Hook::PreTurn),
-            (self.post_turn.is_some(), Hook::PostTurn),
             (self.tool_error.is_some(), Hook::OnToolError),
             (self.compaction.is_some(), Hook::OnCompaction),
             (self.stop.is_some(), Hook::Stop),
@@ -290,6 +401,7 @@ impl std::fmt::Debug for LifecycleHooks {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LifecycleHooks")
             .field("enabled", &self.enabled())
+            .field("post_turn", &self.post_turn.is_some())
             .finish()
     }
 }
@@ -463,3 +575,7 @@ pub enum QuestionReply {
 /// (`ask_question` builtin). Return answers or cancel; without a hook the
 /// harness receives "unanswered" for every question.
 pub type QuestionHook = Arc<dyn Fn(&[AgentQuestion]) -> QuestionReply + Send + Sync>;
+
+#[cfg(test)]
+#[path = "hooks_tests.rs"]
+mod tests;

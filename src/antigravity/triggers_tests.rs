@@ -8,31 +8,36 @@ fn test_trigger_config_construction() {
     assert_eq!(trigger.interval, Duration::from_secs(60));
 }
 
-/// Spawns a trigger task whose sends are observable through an mpsc
-/// channel.
-fn observable_trigger_with_sync(
-    config: TriggerConfig,
+/// A context whose deliveries land in a channel, each once the agent is
+/// `idle`, as the driver's do.
+fn observable_context(
     idle: watch::Receiver<bool>,
-    turn_sync: Arc<tokio::sync::Mutex<()>>,
-) -> (JoinHandle<()>, mpsc::UnboundedReceiver<String>) {
+) -> (TriggerContext, mpsc::UnboundedReceiver<String>) {
     let (tx, rx) = mpsc::unbounded_channel();
-    let handle = spawn_trigger_task(config, idle, turn_sync, move |message| {
-        let tx = tx.clone();
-        async move {
-            tx.send(message).map_err(|e| AntigravityError::WebSocket {
-                message: "send failed".to_string(),
-                source: Box::new(e),
+    let watched = idle.clone();
+    let context = TriggerContext::new(
+        idle,
+        Arc::new(move |message| {
+            let (tx, mut idle) = (tx.clone(), watched.clone());
+            Box::pin(async move {
+                let gone = || AntigravityError::ConnectionClosed {
+                    message: "the agent was shut down or dropped".to_string(),
+                    stderr: String::new(),
+                };
+                idle.wait_for(|idle| *idle).await.map_err(|_| gone())?;
+                tx.send(message).map_err(|_| gone())
             })
-        }
-    });
-    (handle, rx)
+        }),
+    );
+    (context, rx)
 }
 
 fn observable_trigger(
     config: TriggerConfig,
     idle: watch::Receiver<bool>,
 ) -> (JoinHandle<()>, mpsc::UnboundedReceiver<String>) {
-    observable_trigger_with_sync(config, idle, Arc::new(tokio::sync::Mutex::new(())))
+    let (context, rx) = observable_context(idle);
+    (spawn_trigger_task(config, context), rx)
 }
 
 #[tokio::test(start_paused = true)]
@@ -49,14 +54,14 @@ async fn test_trigger_fires_repeatedly_when_idle() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn test_trigger_defers_while_busy_and_collapses_missed_intervals() {
+async fn test_trigger_collapses_the_intervals_missed_while_a_delivery_waits() {
     let (idle_tx, idle_rx) = watch::channel(false); // busy
     let (handle, mut rx) = observable_trigger(
         TriggerConfig::new("check", Duration::from_millis(10)),
         idle_rx,
     );
 
-    // Ten intervals elapse while the agent is busy: nothing delivered.
+    // Ten intervals elapse while the first delivery waits.
     tokio::time::sleep(Duration::from_millis(105)).await;
     assert!(rx.try_recv().is_err(), "must not deliver while busy");
 
@@ -73,76 +78,14 @@ async fn test_trigger_defers_while_busy_and_collapses_missed_intervals() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn test_trigger_defers_when_turn_begins_during_delivery_window() {
-    // TOCTOU regression test: the trigger passes its idle check, but a
-    // turn begins (takes the lock, marks busy) before the trigger can
-    // send. The trigger must re-check idleness under the lock and
-    // defer, not deliver into the freshly started turn.
-    let (idle_tx, idle_rx) = watch::channel(true);
-    let turn_sync = Arc::new(tokio::sync::Mutex::new(()));
-    let (handle, mut rx) = observable_trigger_with_sync(
-        TriggerConfig::new("check", Duration::from_millis(10)),
-        idle_rx,
-        Arc::clone(&turn_sync),
-    );
-
-    // Simulate begin_turn acquiring the lock first: the trigger's
-    // interval elapses and its idle wait passes (idle is true), but it
-    // blocks on the lock before sending.
-    let sync = turn_sync.lock().await;
-    tokio::time::sleep(Duration::from_millis(15)).await;
-    for _ in 0..20 {
-        tokio::task::yield_now().await;
-    }
-    assert!(
-        rx.try_recv().is_err(),
-        "must not deliver while the turn lock is held"
-    );
-
-    // The turn marks the agent busy and releases the lock (as
-    // begin_turn does). The trigger acquires the lock, re-checks
-    // idleness, sees the turn, and defers.
-    idle_tx.send_replace(false);
-    drop(sync);
-    for _ in 0..20 {
-        tokio::task::yield_now().await;
-    }
-    assert!(
-        rx.try_recv().is_err(),
-        "must re-check idleness under the lock and defer"
-    );
-
-    // Turn ends: the deferred delivery lands.
-    idle_tx.send_replace(true);
-    assert_eq!(rx.recv().await.as_deref(), Some("check"));
-    handle.abort();
-}
-
-#[tokio::test(start_paused = true)]
-async fn test_trigger_task_exits_when_idle_channel_closes() {
+async fn test_trigger_task_exits_when_send_fails() {
     let (idle_tx, idle_rx) = watch::channel(false);
     let (handle, _rx) =
         observable_trigger(TriggerConfig::new("x", Duration::from_millis(1)), idle_rx);
-    // Dropping the sender (the agent) ends the task without an abort.
+    // The agent goes away while a delivery waits.
+    tokio::time::sleep(Duration::from_millis(5)).await;
     drop(idle_tx);
     handle.await.expect("task exits cleanly, not aborted");
-}
-
-#[tokio::test(start_paused = true)]
-async fn test_trigger_task_exits_when_send_fails() {
-    let (_idle_tx, idle_rx) = watch::channel(true);
-    let handle = spawn_trigger_task(
-        TriggerConfig::new("x", Duration::from_millis(1)),
-        idle_rx,
-        Arc::new(tokio::sync::Mutex::new(())),
-        |_message| async {
-            Err(AntigravityError::WebSocket {
-                message: "send failed".to_string(),
-                source: "closed".into(),
-            })
-        },
-    );
-    handle.await.expect("task exits cleanly after send failure");
 }
 
 #[tokio::test(start_paused = true)]
@@ -161,29 +104,8 @@ async fn test_trigger_tasks_abort_on_drop() {
     }
 }
 
-/// A context whose deliveries land in a channel.
-fn observable_context(
-    idle: watch::Receiver<bool>,
-) -> (TriggerContext, mpsc::UnboundedReceiver<String>) {
-    let (tx, rx) = mpsc::unbounded_channel();
-    let context = TriggerContext::new(
-        idle,
-        Arc::new(tokio::sync::Mutex::new(())),
-        Arc::new(move |message| {
-            let tx = tx.clone();
-            Box::pin(async move {
-                tx.send(message).map_err(|e| AntigravityError::WebSocket {
-                    message: "send failed".to_string(),
-                    source: Box::new(e),
-                })
-            })
-        }),
-    );
-    (context, rx)
-}
-
 #[tokio::test(start_paused = true)]
-async fn test_custom_trigger_sends_through_its_context_when_idle() {
+async fn test_custom_trigger_sends_through_its_context() {
     let (idle_tx, idle_rx) = watch::channel(false);
     let (context, mut rx) = observable_context(idle_rx);
     let trigger: CustomTrigger = Box::new(|context: TriggerContext| {
@@ -200,18 +122,6 @@ async fn test_custom_trigger_sends_through_its_context_when_idle() {
     assert_eq!(rx.recv().await.as_deref(), Some("custom-1"));
     assert_eq!(rx.recv().await.as_deref(), Some("custom-2"));
     handle.await.expect("the trigger returns on its own");
-}
-
-#[tokio::test]
-async fn test_trigger_context_send_fails_once_the_agent_is_gone() {
-    let (idle_tx, idle_rx) = watch::channel(false);
-    let (context, _rx) = observable_context(idle_rx);
-    drop(idle_tx);
-    let err = context.send("late").await.unwrap_err();
-    assert!(
-        matches!(err, AntigravityError::ConnectionClosed { .. }),
-        "{err:?}"
-    );
 }
 
 #[test]
@@ -599,7 +509,6 @@ async fn test_on_file_change_raises_a_zero_poll_interval_to_the_floor() {
     let counted = Arc::clone(&deliveries);
     let context = TriggerContext::new(
         idle_rx,
-        Arc::new(tokio::sync::Mutex::new(())),
         Arc::new(move |_| {
             let delivered = counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
             Box::pin(async move {

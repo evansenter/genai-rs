@@ -39,7 +39,7 @@ async fn test_scripted_each_budget_cap_and_its_scope_stop_the_turn() {
             ModelTurn::text("uncapped-6101"),
         ])
         .await;
-        let mut agent = scripted_agent(&fake)
+        let agent = scripted_agent(&fake)
             .add_workspace(workspace.path().to_string_lossy())
             .with_budget(budget)
             .spawn()
@@ -62,7 +62,7 @@ async fn test_scripted_each_budget_cap_and_its_scope_stop_the_turn() {
     ] {
         let save_dir = scratch_dir("agy-scripted-scope");
         let fake = FakeGemini::start(vec![ModelTurn::text("scoped-6102")]).await;
-        let mut agent = scripted_agent(&fake)
+        let agent = scripted_agent(&fake)
             .with_save_dir(save_dir.path().to_string_lossy())
             .spawn()
             .await
@@ -72,7 +72,7 @@ async fn test_scripted_each_budget_cap_and_its_scope_stop_the_turn() {
         let conversation = agent.conversation_id().expect("an id").to_string();
         agent.shutdown().await.expect("shutdown");
 
-        let mut agent = scripted_agent(&fake)
+        let agent = scripted_agent(&fake)
             .with_save_dir(save_dir.path().to_string_lossy())
             .with_conversation_id(&conversation)
             .with_session_continuation(SessionContinuation::Resume)
@@ -105,7 +105,7 @@ async fn test_scripted_backoff_settings_space_the_model_retries() {
     })
     .await;
     let initial = Duration::from_millis(300);
-    let mut agent = scripted_agent(&fake)
+    let agent = scripted_agent(&fake)
         .with_retry(
             RetryConfig::new()
                 .with_max_api_retries(3)
@@ -150,7 +150,7 @@ async fn test_scripted_output_retries_decide_whether_a_malformed_call_ends_the_t
 
     // No output retries: the malformed call ends the turn.
     let fake = FakeGemini::start(script()).await;
-    let mut agent = scripted_agent(&fake)
+    let agent = scripted_agent(&fake)
         .with_retry(RetryConfig::new().with_max_output_retries(0))
         .spawn()
         .await
@@ -165,7 +165,7 @@ async fn test_scripted_output_retries_decide_whether_a_malformed_call_ends_the_t
 
     // One retry: the harness tells the model and takes the valid answer.
     let fake = FakeGemini::start(script()).await;
-    let mut agent = scripted_agent(&fake)
+    let agent = scripted_agent(&fake)
         .with_retry(RetryConfig::new().with_max_output_retries(1))
         .spawn()
         .await

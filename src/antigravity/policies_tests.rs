@@ -194,6 +194,7 @@ fn test_decide_hook_receives_invocation_details() {
         args: json!({"commandLine": "ls"}),
         id: Some("call-7".to_string()),
         server: None,
+        trajectory_id: None,
     };
     assert_eq!(decide(&engine, Some(&hook), &inv), PreToolDecision::Allow);
 }

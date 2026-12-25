@@ -1,79 +1,61 @@
-//! Custom-tool dispatch: bridges harness `ToolCall`s to the crate's
-//! existing function-calling machinery (`#[tool]` macro / global
-//! [`FunctionRegistry`](crate::function_calling), [`ToolService`]).
+//! Custom-tool dispatch: runs the agent's own tools for the harness's
+//! `ToolCall`s, and shapes what they return.
 
-use crate::function_calling::{CallableFunction, FunctionError, get_global_function_registry};
+use crate::function_calling::{CallableFunction, FunctionError};
 use crate::{FunctionDeclaration, ToolService};
 use serde_json::{Value, json};
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::protocol;
 
 /// Owns the agent's custom tools and executes harness tool calls.
 ///
-/// Tools come from two places:
-///
-/// - `add_tool(FunctionDeclaration)` — declarations from the `#[tool]`
-///   macro; execution resolves through the crate's global function registry
-///   by name (exactly like the Interactions-API auto-function path).
-/// - `add_tool_service(Arc<dyn ToolService>)` — stateful tools carrying
-///   their own [`CallableFunction`] implementations.
-///
-/// Only tools registered here are declared to the harness, and only
-/// declared names are executable (an unknown name returns an error result
-/// to the model instead of probing the global registry — defense in depth).
+/// Only the tools registered with the builder (`add_tool`,
+/// `add_tool_service`) are declared to the harness, and only those run: a
+/// call for any other name is an error the model sees.
 pub(crate) struct ToolDispatcher {
-    declarations: Vec<FunctionDeclaration>,
-    service_tools: HashMap<String, Arc<dyn CallableFunction>>,
+    /// In the order they were added.
+    tools: Vec<(FunctionDeclaration, Arc<dyn CallableFunction>)>,
 }
 
 impl std::fmt::Debug for ToolDispatcher {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let names: Vec<&str> = self.tools.iter().map(|(d, _)| d.name()).collect();
         f.debug_struct("ToolDispatcher")
-            .field(
-                "declarations",
-                &self
-                    .declarations
-                    .iter()
-                    .map(FunctionDeclaration::name)
-                    .collect::<Vec<_>>(),
-            )
-            .field(
-                "service_tools",
-                &self.service_tools.keys().collect::<Vec<_>>(),
-            )
+            .field("tools", &names)
             .finish()
     }
 }
 
 impl ToolDispatcher {
     pub(crate) fn new(
-        declarations: Vec<FunctionDeclaration>,
+        tools: &[Arc<dyn CallableFunction>],
         services: &[Arc<dyn ToolService>],
     ) -> Self {
-        let mut service_tools = HashMap::new();
-        for service in services {
-            for tool in service.tools() {
-                let name = tool.declaration().name().to_string();
-                if service_tools.insert(name.clone(), tool).is_some() {
-                    tracing::warn!(
-                        "Duplicate tool name from tool services: '{name}'. \
-                         Last registration will be used."
-                    );
-                }
+        let provided = services.iter().flat_map(ToolService::tools);
+        let mut registered: Vec<(FunctionDeclaration, Arc<dyn CallableFunction>)> = Vec::new();
+        for tool in tools.iter().cloned().chain(provided) {
+            let declaration = tool.declaration();
+            let same_name = registered
+                .iter_mut()
+                .find(|(known, _)| known.name() == declaration.name());
+            if let Some(known) = same_name {
+                tracing::warn!(
+                    "Two custom tools are named '{}'; the last one added is used.",
+                    declaration.name()
+                );
+                *known = (declaration, tool);
+            } else {
+                registered.push((declaration, tool));
             }
         }
-        Self {
-            declarations,
-            service_tools,
-        }
+        Self { tools: registered }
     }
 
     /// Whether any custom tools are registered.
     #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
-        self.declarations.is_empty() && self.service_tools.is_empty()
+        self.tools.is_empty()
     }
 
     /// Builds the harness `Tool` declarations for the init config.
@@ -82,121 +64,85 @@ impl ToolDispatcher {
     /// serialized as a JSON *string* (the harness's `parameters_json_schema`
     /// wire format).
     pub(crate) fn harness_declarations(&self) -> Vec<protocol::Tool> {
-        let mut tools = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        let service_declarations = self
-            .service_tools
-            .values()
-            .map(|t| t.declaration())
-            .collect::<Vec<_>>();
-        for declaration in self.declarations.iter().chain(service_declarations.iter()) {
-            if !seen.insert(declaration.name().to_string()) {
-                tracing::warn!(
-                    "Duplicate tool declaration '{}' skipped.",
-                    declaration.name()
-                );
-                continue;
-            }
-            let schema = serde_json::to_string(declaration.parameters())
-                .unwrap_or_else(|_| r#"{"type":"object"}"#.to_string());
-            tools.push(protocol::Tool {
+        self.tools
+            .iter()
+            .map(|(declaration, _)| protocol::Tool {
                 name: Some(declaration.name().to_string()),
                 description: Some(declaration.description().to_string()),
-                parameters_json_schema: Some(schema),
+                parameters_json_schema: Some(
+                    serde_json::to_string(declaration.parameters())
+                        .unwrap_or_else(|_| r#"{"type":"object"}"#.to_string()),
+                ),
                 response_json_schema: None,
-            });
-        }
-        tools
+            })
+            .collect()
     }
 
-    fn resolve(&self, name: &str) -> Option<ResolvedTool> {
-        if let Some(tool) = self.service_tools.get(name) {
-            return Some(ResolvedTool::Service(Arc::clone(tool)));
-        }
-        if self.declarations.iter().any(|d| d.name() == name)
-            && let Some(function) = get_global_function_registry().get(name)
-        {
-            return Some(ResolvedTool::Registry(function));
-        }
-        None
-    }
-
-    /// Executes a tool call and shapes the result the way the harness
-    /// expects (`{"result": ...}` / verbatim object on success,
-    /// `{"error": ...}` on failure). Never fails: errors become error
-    /// results so the model can react — mirroring the reference SDK.
+    /// Runs a tool call. `Ok` is its result in the shape the harness takes:
+    /// an object as it is, anything else as `{"result": ...}`. `Err` is the
+    /// error for the model, which can react to it.
     ///
-    /// The tool runs on a task of its own (see [`run_tool`]), so the turn
-    /// deadline can abandon it.
-    pub(crate) async fn execute(&self, name: &str, args: Value) -> Value {
-        let Some(tool) = self.resolve(name) else {
+    /// The tool runs on a thread of its own (see [`run_tool`]), so a turn
+    /// that ends can abandon it.
+    pub(crate) async fn execute(&self, name: &str, args: Value) -> Result<Value, String> {
+        let Some((_, tool)) = self.tools.iter().find(|(d, _)| d.name() == name) else {
             tracing::warn!("Harness called unregistered tool '{name}'.");
-            return json!({
-                "error": format!(
-                    "Tool '{name}' is not registered with this agent."
-                )
-            });
+            return Err(format!("Tool '{name}' is not registered with this agent."));
         };
-        match run_tool(tool, args).await {
-            Ok(Value::Object(map)) => Value::Object(map),
-            Ok(other) => json!({ "result": other }),
+        match run_tool(Arc::clone(tool), args).await {
+            Ok(Value::Object(map)) => Ok(Value::Object(map)),
+            Ok(other) => Ok(json!({ "result": other })),
             Err(err) => {
                 let error = crate::function_calling::error_for_model(&err);
                 tracing::warn!("Tool '{name}' failed: {error}");
-                json!({ "error": error })
+                Err(error)
             }
         }
     }
 }
 
-/// A tool a dispatch task can own: service tools are shared `Arc`s, and
-/// registry tools live in the `'static` global registry.
-enum ResolvedTool {
-    Service(Arc<dyn CallableFunction>),
-    Registry(&'static dyn CallableFunction),
-}
-
-impl ResolvedTool {
-    async fn call(&self, args: Value) -> Result<Value, FunctionError> {
-        match self {
-            Self::Service(tool) => tool.call(args).await,
-            Self::Registry(tool) => tool.call(args).await,
-        }
-    }
-}
-
-/// Runs a tool call on a task of its own.
+/// Runs a tool call on a thread of its own, from the runtime's blocking
+/// pool.
 ///
-/// Called inline, a tool whose body blocks (a synchronous `#[tool]` fn runs
-/// its body directly inside `call`) holds the task that polls the turn
-/// deadline, so the deadline cannot fire until the tool returns. On its own
-/// task, the turn waits on a join handle the deadline can abandon, and on a
-/// multi-thread runtime with another worker free, that worker drives the
-/// timer. Only workers drive a multi-thread runtime's timer, so with a
-/// single worker, as on a current-thread runtime, a blocking body holds the
-/// only thread that could; nothing in this crate can preempt it there.
+/// A synchronous `#[tool]` fn runs its body directly inside `call`. On a
+/// worker thread, a body that blocks can hold up the whole runtime, however
+/// many workers it has: tokio wakes no second worker for a task a worker
+/// spawns, and the blocked one may be the one that watches the sockets and
+/// the timers. The harness ends a session whose socket is not read for
+/// about five seconds.
 ///
-/// Abandoning the call aborts the task: an async tool is cancelled at its
-/// next `.await`, as it was when the call ran inline, and a blocking body
-/// runs to completion with its result discarded. A panicking tool re-raises
-/// its panic here, as an inline call would.
-async fn run_tool(tool: ResolvedTool, args: Value) -> Result<Value, FunctionError> {
-    let mut task = AbortOnDrop(tokio::spawn(async move { tool.call(args).await }));
-    match (&mut task.0).await {
+/// Dropping the future abandons the call: an async tool is dropped at its
+/// next `.await`, and a blocking body runs to completion with its result
+/// discarded. A panicking tool is a failed one: the model gets the panic's
+/// message as the tool's error.
+async fn run_tool(tool: Arc<dyn CallableFunction>, args: Value) -> Result<Value, FunctionError> {
+    let (_waiting, abandoned) = tokio::sync::oneshot::channel::<()>();
+    let runtime = tokio::runtime::Handle::current();
+    let call = tokio::task::spawn_blocking(move || {
+        runtime.block_on(async move {
+            tokio::select! {
+                biased;
+                _ = abandoned => Err(FunctionError::ExecutionError("the call was abandoned".into())),
+                result = tool.call(args) => result,
+            }
+        })
+    });
+    match call.await {
         Ok(result) => result,
-        Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
+        Err(e) if e.is_panic() => Err(FunctionError::ExecutionError(
+            format!("the tool panicked: {}", panic_message(&*e.into_panic())).into(),
+        )),
         Err(e) => Err(FunctionError::ExecutionError(Box::new(e))),
     }
 }
 
-/// Aborts the task when the waiter goes away (the turn deadline fired, or
-/// the turn was dropped).
-struct AbortOnDrop<T>(tokio::task::JoinHandle<T>);
-
-impl<T> Drop for AbortOnDrop<T> {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
+/// What a panic said, when it said it in text.
+pub(super) fn panic_message(panic: &(dyn std::any::Any + Send)) -> String {
+    panic
+        .downcast_ref::<&str>()
+        .map(ToString::to_string)
+        .or_else(|| panic.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "no message".to_string())
 }
 
 #[cfg(test)]
@@ -270,7 +216,7 @@ mod tests {
 
     fn dispatcher() -> ToolDispatcher {
         let services: Vec<Arc<dyn ToolService>> = vec![Arc::new(TestService)];
-        ToolDispatcher::new(vec![], &services)
+        ToolDispatcher::new(&[], &services)
     }
 
     #[test]
@@ -295,21 +241,21 @@ mod tests {
     async fn test_execute_object_result_passes_through() {
         let d = dispatcher();
         let result = d.execute("antigravity_echo", json!({"value": "hi"})).await;
-        assert_eq!(result, json!({"echo": "hi"}));
+        assert_eq!(result, Ok(json!({"echo": "hi"})));
     }
 
     #[tokio::test]
     async fn test_execute_scalar_result_is_wrapped() {
         let d = dispatcher();
         let result = d.execute("antigravity_scalar", json!({})).await;
-        assert_eq!(result, json!({"result": 42}));
+        assert_eq!(result, Ok(json!({"result": 42})));
     }
 
     #[tokio::test]
-    async fn test_execute_error_becomes_error_result() {
+    async fn test_execute_reports_a_failing_tool_as_an_error() {
         let d = dispatcher();
-        let result = d.execute("antigravity_fails", json!({})).await;
-        assert!(result["error"].as_str().unwrap().contains("bad input"));
+        let error = d.execute("antigravity_fails", json!({})).await.unwrap_err();
+        assert!(error.contains("bad input"), "{error}");
     }
 
     /// An error whose `Display` leaves its cause to `source()`, as
@@ -362,39 +308,79 @@ mod tests {
         // The model gets the error and each cause below it (D-049): with the
         // error's `Display` alone it would read only "HTTP request error".
         let services: Vec<Arc<dyn ToolService>> = vec![Arc::new(TransportService)];
-        let d = ToolDispatcher::new(vec![], &services);
+        let d = ToolDispatcher::new(&[], &services);
         let result = d.execute("antigravity_transport_fails", json!({})).await;
         assert_eq!(
-            result,
-            json!({"error": "Function execution error: HTTP request error: connection refused"})
+            result.unwrap_err(),
+            "Function execution error: HTTP request error: connection refused"
         );
     }
 
     #[tokio::test]
-    async fn test_execute_unknown_tool_returns_error_result() {
+    async fn test_execute_refuses_a_tool_that_was_not_registered() {
+        // "test_function_global" is in the crate's global `#[tool]`
+        // registry, which this agent's tools do not include.
         let d = dispatcher();
-        let result = d.execute("never_registered", json!({})).await;
-        assert!(result["error"].as_str().unwrap().contains("not registered"));
+        for name in ["never_registered", "test_function_global"] {
+            let error = d.execute(name, json!({})).await.unwrap_err();
+            assert!(error.contains("not registered"), "{error}");
+        }
+    }
+
+    /// A tool that takes its name and answer from the test.
+    struct Named(&'static str, Value);
+
+    impl CallableFunction for Named {
+        fn declaration(&self) -> FunctionDeclaration {
+            FunctionDeclaration::builder(self.0)
+                .with_description(self.1.to_string())
+                .build()
+        }
+
+        fn call(&self, _args: Value) -> crate::FunctionFuture<'_> {
+            Box::pin(async move { Ok(self.1.clone()) })
+        }
     }
 
     #[tokio::test]
-    async fn test_declared_tools_resolve_through_global_registry() {
-        // "test_function_global" is registered in function_calling's tests
-        // via inventory; declaring it here should make it dispatchable.
-        let declaration = FunctionDeclaration::new(
-            "test_function_global".to_string(),
-            "A global test function".to_string(),
-            FunctionParameters::new(
-                "object".to_string(),
-                json!({"param": {"type": "string"}}),
-                vec!["param".to_string()],
-            ),
+    async fn test_an_added_tool_is_the_one_that_runs() {
+        // A hand-written tool, in no registry.
+        let d = ToolDispatcher::new(&[Arc::new(Named("by_hand", json!("ran-5120")))], &[]);
+        let result = d.execute("by_hand", json!({})).await;
+        assert_eq!(result, Ok(json!({"result": "ran-5120"})));
+    }
+
+    #[tokio::test]
+    async fn test_an_object_with_an_error_key_is_a_result() {
+        let report = json!({"error": "none found", "checked": 3});
+        let d = ToolDispatcher::new(&[Arc::new(Named("lint", report.clone()))], &[]);
+        assert_eq!(d.execute("lint", json!({})).await, Ok(report));
+    }
+
+    #[tokio::test]
+    async fn test_the_last_tool_of_a_name_is_declared_and_run() {
+        let d = ToolDispatcher::new(
+            &[
+                Arc::new(Named("twin", json!("first"))),
+                Arc::new(Named("other", json!("other"))),
+                Arc::new(Named("twin", json!("last"))),
+            ],
+            &[],
         );
-        let d = ToolDispatcher::new(vec![declaration], &[]);
-        let result = d
-            .execute("test_function_global", json!({"param": "World"}))
-            .await;
-        assert_eq!(result["result"], "Global says: Hello, World");
+        let declared: Vec<_> = d
+            .harness_declarations()
+            .into_iter()
+            .map(|tool| (tool.name.unwrap(), tool.description.unwrap()))
+            .collect();
+        assert_eq!(
+            declared,
+            [
+                ("twin".to_string(), "\"last\"".to_string()),
+                ("other".to_string(), "\"other\"".to_string()),
+            ]
+        );
+        let result = d.execute("twin", json!({})).await;
+        assert_eq!(result, Ok(json!({"result": "last"})));
     }
 
     /// Reports that its body started, then blocks its thread until released
@@ -450,34 +436,47 @@ mod tests {
             release: Arc::new(std::sync::Mutex::new(release_rx)),
         };
         let services: Vec<Arc<dyn ToolService>> = vec![Arc::new(BlockingService(tool))];
-        (ToolDispatcher::new(vec![], &services), release, started)
+        (ToolDispatcher::new(&[], &services), release, started)
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn test_a_blocking_tool_does_not_hold_the_callers_timer() {
-        // Regression: the tool ran inline on the turn's task, so a body that
-        // blocked held the poll the turn deadline needed, and a 2s turn ran
-        // as long as the tool.
-        let (d, release, _started) = blocking_dispatcher();
-        let start = std::time::Instant::now();
-        let outcome = tokio::time::timeout(
-            std::time::Duration::from_millis(200),
-            d.execute("antigravity_blocks", json!({})),
-        )
-        .await;
-        let elapsed = start.elapsed();
-        release.send(()).unwrap();
-        assert!(outcome.is_err(), "the timeout must win: {outcome:?}");
-        assert!(
-            elapsed < std::time::Duration::from_secs(5),
-            "the timer fired late: {elapsed:?}"
-        );
+    #[test]
+    fn test_a_blocking_tool_does_not_hold_the_runtime() {
+        // Regression: a body that blocked held a worker, and with it the
+        // timer the turn deadline needs, wherever that was the only one.
+        for mut builder in [
+            tokio::runtime::Builder::new_current_thread(),
+            tokio::runtime::Builder::new_multi_thread(),
+        ] {
+            let runtime = builder.worker_threads(1).enable_all().build().unwrap();
+            let (d, release, started) = blocking_dispatcher();
+            let elapsed = runtime.block_on(async move {
+                // As the driver calls it: from a task.
+                tokio::spawn(async move {
+                    let start = std::time::Instant::now();
+                    let limit = std::time::Duration::from_millis(200);
+                    let call = d.execute("antigravity_blocks", json!({}));
+                    let outcome = tokio::time::timeout(limit, call).await;
+                    assert!(outcome.is_err(), "the timeout must win: {outcome:?}");
+                    start.elapsed()
+                })
+                .await
+                .unwrap()
+            });
+            started
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .expect("the tool's body never started");
+            release.send(()).unwrap();
+            assert!(
+                elapsed < std::time::Duration::from_secs(5),
+                "the timer fired late: {elapsed:?}"
+            );
+        }
     }
 
     #[test]
     fn test_dropping_the_runtime_waits_for_an_abandoned_blocking_tool() {
         // Pins the doc note on with_turn_timeout and in docs/ANTIGRAVITY.md:
-        // an abandoned blocking body keeps its worker until it returns, and
+        // an abandoned blocking body keeps its thread until it returns, and
         // dropping the runtime (the end of `#[tokio::main]`) waits for it.
         const HOLD: std::time::Duration = std::time::Duration::from_millis(500);
         let (d, release, started) = blocking_dispatcher();
@@ -505,41 +504,7 @@ mod tests {
         assert!(
             elapsed >= HOLD - std::time::Duration::from_millis(50),
             "the runtime dropped in {elapsed:?} while an abandoned body still held a \
-             worker; the runtime-drop note in the docs no longer holds"
-        );
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-    async fn test_a_blocking_tool_holds_a_single_worker_runtimes_timer() {
-        // Pins what with_turn_timeout, docs/ANTIGRAVITY.md and the CHANGELOG
-        // tell users: only a multi-thread runtime's workers drive its timer,
-        // so with one worker (`#[tokio::main]` on a one-CPU host) a blocking
-        // tool body stops the deadline until the body returns, as on a
-        // current-thread runtime. If the deadline starts firing on time
-        // here, those docs can drop the single-worker caveat.
-        const HOLD: std::time::Duration = std::time::Duration::from_millis(500);
-        let (d, release, started) = blocking_dispatcher();
-        let mut call = Box::pin(d.execute("antigravity_blocks", json!({})));
-        // Start the call, then wait on this (non-worker) thread until the
-        // tool's body holds the only worker, so the timer below cannot have
-        // fired before the body blocked.
-        let first = std::future::poll_fn(|cx| std::task::Poll::Ready(call.as_mut().poll(cx))).await;
-        assert!(first.is_pending(), "the call must still be running");
-        started
-            .recv_timeout(std::time::Duration::from_secs(10))
-            .expect("the tool's body never started");
-        let start = std::time::Instant::now();
-        let releaser = std::thread::spawn(move || {
-            std::thread::sleep(HOLD);
-            release.send(()).unwrap();
-        });
-        let _ = tokio::time::timeout(std::time::Duration::from_millis(100), &mut call).await;
-        let elapsed = start.elapsed();
-        releaser.join().unwrap();
-        assert!(
-            elapsed >= HOLD,
-            "the 100ms timer fired while the only worker was blocked ({elapsed:?}); \
-             the single-worker caveat in the docs no longer holds"
+             thread; the runtime-drop note in the docs no longer holds"
         );
     }
 
@@ -570,23 +535,19 @@ mod tests {
     }
 
     #[tokio::test]
-    #[should_panic(expected = "tool panic 4417")]
-    async fn test_a_panicking_tool_panics_the_caller() {
-        // Same as an inline call: the panic is not turned into a tool error.
+    async fn test_a_panicking_tool_is_a_tool_error() {
         let services: Vec<Arc<dyn ToolService>> = vec![Arc::new(PanickingService)];
-        let d = ToolDispatcher::new(vec![], &services);
-        let _ = d.execute("antigravity_panics", json!({})).await;
+        let d = ToolDispatcher::new(&[], &services);
+        let error = d
+            .execute("antigravity_panics", json!({}))
+            .await
+            .expect_err("an error for the model");
+        assert!(error.contains("tool panic 4417"), "{error}");
     }
 
-    #[tokio::test]
-    async fn test_undeclared_registry_tool_is_not_dispatchable() {
-        // The global registry has "test_function_global", but a dispatcher
-        // that never declared it must refuse to run it.
-        let d = ToolDispatcher::new(vec![], &[]);
-        assert!(d.is_empty());
-        let result = d
-            .execute("test_function_global", json!({"param": "x"}))
-            .await;
-        assert!(result["error"].as_str().unwrap().contains("not registered"));
+    #[test]
+    fn test_a_dispatcher_without_tools_is_empty() {
+        assert!(ToolDispatcher::new(&[], &[]).is_empty());
+        assert!(!dispatcher().is_empty());
     }
 }

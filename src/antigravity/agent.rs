@@ -1,148 +1,80 @@
-use super::hooks::LifecycleHooks;
-use super::policies::PolicyEngine;
+//! The agent's handle: starting turns, subscribing to the agent's own, and
+//! shutting down. The task that does the work is in `driver/`.
+
+use super::agent_turn::{AgentTurn, BackgroundTurns};
+use super::driver::ending::Life;
+use super::driver::{Command, Connection, Driver, Shared};
 use super::process::HarnessProcess;
 use super::prompt::{Prompt, user_input};
-use super::protocol::{self, InputEvent, OutputEvent, OutputPayload, StepUpdate};
-use super::session::{Session, SinkHandle};
-use super::tools::ToolDispatcher;
-use super::turn::TurnState;
-use super::{
-    AgentBuilder, AgentEvent, AgentEventStream, AntigravityError, ChatResponse, PostToolHook,
-    PreToolHook, QuestionHook, TurnFailure, triggers,
-};
-use crate::errors::ErrorChain;
-use std::sync::Arc;
+use super::protocol::{self, StepUpdate};
+use super::usage::UsageLedger;
+use super::{AgentBuilder, AntigravityError, ChatResponse, TurnOrigin, triggers};
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
+use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
+use tokio::sync::{oneshot, watch};
 
-mod session_lifecycle;
-mod trigger_turn;
+mod opening;
 
-/// Overall budget for halting-and-draining an orphaned harness turn (one
-/// that timed out, or one started by a trigger) before giving up.
-const HALT_DRAIN_BUDGET: Duration = Duration::from_secs(5);
-
-/// How long the event stream must stay silent during a halt-and-drain
-/// before it is considered fully drained.
-const HALT_DRAIN_SILENCE: Duration = Duration::from_millis(500);
-
-// =============================================================================
-// Agent
-// =============================================================================
+pub(super) use opening::Opening;
 
 /// A running Antigravity agent session.
 ///
-/// Created with [`AntigravityAgent::builder`]. One turn runs at a time:
-/// [`chat`](Self::chat) drives it to completion, and
-/// [`send_streaming`](Self::send_streaming) exposes the same loop as an
-/// event stream. Call [`shutdown`](Self::shutdown) for a graceful exit (the
-/// harness then persists trajectories); dropping the agent kills the
-/// harness process without persistence.
+/// Created with [`AntigravityAgent::builder`]. [`chat`](Self::chat) sends a
+/// message and waits for the answer; [`start_turn`](Self::start_turn)
+/// returns the turn as an [`AgentTurn`], to stream, cancel or leave running.
+/// The agent also starts turns of its own, on a trigger, a timer or a
+/// background command that ended:
+/// [`background_turns`](Self::background_turns) yields those.
+///
+/// A task of the agent's own reads the harness and runs the tools, hooks and
+/// policies, whether or not anything waits on a turn. So the methods take
+/// `&self`, and one agent can be shared between tasks in an [`Arc`].
+/// Messages are sent to the agent one at a time, in order, and answered in
+/// that order but for one case: while a turn waits on its subagents the next
+/// message goes through, and may be answered first.
+///
+/// Call [`shutdown`](Self::shutdown) for a graceful exit (the harness then
+/// persists trajectories); dropping the agent kills the harness process
+/// without persistence.
 pub struct AntigravityAgent {
-    pub(super) harness: HarnessProcess,
-    pub(super) session: Session,
-    pub(super) dispatcher: ToolDispatcher,
-    /// Shared with hook calls on their own threads (see
-    /// `turn_requests::run_hook`).
-    pub(super) policy_engine: Arc<PolicyEngine>,
-    pub(super) pre_tool: Option<PreToolHook>,
-    pub(super) questions: Option<QuestionHook>,
-    pub(super) post_tool: Option<PostToolHook>,
-    /// Session, turn, tool-error, compaction and stop hooks.
-    pub(super) lifecycle: LifecycleHooks,
-    pub(super) conversation_id: Option<String>,
-    pub(super) initial_history: Vec<StepUpdate>,
+    /// Aborts the driver when the agent is dropped.
+    _driver: AbortOnDrop,
+    /// Taken by the shutdown that ends it. Dropping it kills the process.
+    harness: tokio::sync::Mutex<Option<HarnessProcess>>,
+    harness_version: Option<String>,
+    commands: UnboundedSender<Command>,
+    /// The next turn's id, shared with the driver, which names the turns
+    /// the agent starts itself.
+    ids: Arc<AtomicU64>,
+    life: Arc<Life>,
+    turn_timeout: Option<Duration>,
+    conversation_id: Option<String>,
+    initial_history: Vec<StepUpdate>,
     /// The OS command sandbox status the harness reported at init.
-    pub(super) sandbox_status: Option<protocol::SandboxStatus>,
-    pub(super) turn_timeout: Option<Duration>,
-    /// `true` while no turn is being driven; trigger tasks watch this to
-    /// defer deliveries (see [`triggers`]).
-    pub(super) idle: Arc<tokio::sync::watch::Sender<bool>>,
-    /// Set by trigger tasks on each delivery. A delivered trigger starts a
-    /// harness-side turn nobody consumes; the next `chat`/`send_streaming`
-    /// checks this flag and halts-and-drains that turn before sending its
-    /// own input, so stale events cannot desync the user's turn.
-    pub(super) trigger_fired: Arc<std::sync::atomic::AtomicBool>,
-    /// Serializes trigger delivery against turn begin. A trigger task
-    /// holds this lock across [idle re-check → set `trigger_fired` →
-    /// send]; [`begin_turn`](Self::begin_turn) holds it across [mark busy
-    /// → consume `trigger_fired`]. Without it, a trigger that passed its
-    /// idle check could deliver *after* the new turn consumed the flag,
-    /// injecting its message into the user's turn (see [`triggers`]).
-    pub(super) turn_sync: Arc<tokio::sync::Mutex<()>>,
-    /// `true` from the moment a turn starts until this client sees the
-    /// harness end it (its `Finished`, its terminal error, or a timeout's
-    /// halt-and-drain). A turn abandoned before that, by a dropped `chat`
-    /// future or `send_streaming` stream, leaves it set, and the next
-    /// [`begin_turn`](Self::begin_turn) halts and drains the harness's
-    /// still-running turn before sending its own input.
-    pub(super) turn_unfinished: bool,
-    /// What ended the session, once something has. Each later `chat`,
-    /// `send_streaming` and `next_trigger_turn` fails with
-    /// [`AntigravityError::ConnectionClosed`] without sending (`cancel()`
-    /// and `shutdown()` do not check): harness 0.1.23 ends its run and
-    /// closes the connection, but can first take the next message and
-    /// answer it with an empty turn, which would read as a success.
-    pub(super) session_ended: Option<SessionEnd>,
-    /// Timer tasks spawned for [`AgentBuilder::add_trigger`] configs;
-    /// aborted on shutdown and on drop.
-    pub(super) trigger_tasks: triggers::TriggerTasks,
+    sandbox_status: Option<protocol::SandboxStatus>,
+    usage: UsageLedger,
+    /// The triggers' tasks; aborted on shutdown and on drop.
+    trigger_tasks: Mutex<triggers::TriggerTasks>,
+}
+
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 impl std::fmt::Debug for AntigravityAgent {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AntigravityAgent")
-            .field("harness", &self.harness)
+            .field("harness_version", &self.harness_version)
             .field("conversation_id", &self.conversation_id)
-            .field("dispatcher", &self.dispatcher)
+            .field("alive", &self.is_alive())
             .finish_non_exhaustive()
-    }
-}
-
-/// What ended an agent's session (its `session_ended`).
-#[derive(Debug, Clone, Copy)]
-pub(super) enum SessionEnd {
-    /// A turn failed in a way that ends the session
-    /// ([`TurnFailure::ends_session`]): one the agent drove, or one a
-    /// halt-and-drain discarded (a trigger's turn, say).
-    Failed(TurnFailure),
-    /// The harness closed the connection while a halt-and-drain read it.
-    Closed,
-}
-
-/// Cancels an in-flight turn from outside the turn-driving future (e.g.
-/// while consuming an [`AgentEventStream`]). Obtain via
-/// [`AntigravityAgent::cancel_handle`]; cheap to clone.
-///
-/// # What a cancelled turn returns
-///
-/// Every harness from 0.1.10 through the pinned 0.1.24 answers a halt by
-/// taking the trajectory to
-/// `STATE_FULLY_IDLE` — the same terminal state as a natural completion,
-/// not `STATE_CANCELLED`. So the in-flight `chat`/stream **resolves
-/// normally**, returning whatever partial output the turn had produced;
-/// it does not fail with [`AntigravityError::Turn`]. Treat `cancel` as
-/// "stop early and keep what you have", and track the cancellation on
-/// your side if you need to tell a halted turn from a completed one.
-///
-/// [`AntigravityError::Turn`] remains the outcome when the *harness*
-/// cancels a turn itself (`STATE_CANCELLED`), which is a different event
-/// from this handle's halt request. Pinned by
-/// `test_scripted_cancel_halts_a_turn_waiting_on_the_model`.
-#[derive(Debug, Clone)]
-pub struct CancelHandle {
-    sink: SinkHandle,
-}
-
-impl CancelHandle {
-    /// Sends a halt request for the current turn.
-    ///
-    /// # Errors
-    ///
-    /// [`AntigravityError::WebSocket`] when the halt request cannot be sent,
-    /// and [`AntigravityError::Timeout`] when the harness has not taken it
-    /// within 30 seconds (it stopped reading).
-    pub async fn cancel(&self) -> Result<(), AntigravityError> {
-        self.sink.send(&InputEvent::HaltRequest(true)).await
     }
 }
 
@@ -153,8 +85,64 @@ impl AntigravityAgent {
         AgentBuilder::default()
     }
 
+    /// Hands an opened conversation to a driver and starts the triggers.
+    pub(super) fn run(
+        opening: Opening,
+        turn_timeout: Option<Duration>,
+        interval_triggers: Vec<triggers::TriggerConfig>,
+        custom_triggers: Vec<triggers::CustomTrigger>,
+    ) -> Self {
+        let harness_version = opening.harness.version().map(str::to_owned);
+        let (commands, receiver) = unbounded_channel();
+        let ids = Arc::new(AtomicU64::new(1));
+        let life = Arc::new(Life::default());
+        let (idle, watch_idle) = watch::channel(true);
+        let driver = Driver::new(
+            Connection {
+                session: opening.session,
+                client: opening.client,
+                conversation_id: opening.conversation_id.clone(),
+                stderr: opening.harness.stderr_ring(),
+                harness_version: harness_version.clone(),
+                turn_timeout,
+            },
+            receiver,
+            Shared {
+                commands: commands.clone(),
+                ids: Arc::clone(&ids),
+                life: Arc::clone(&life),
+                idle,
+                usage: opening.usage.clone(),
+            },
+        );
+        let context = triggers::TriggerContext::new(watch_idle, trigger_delivery(&commands, &life));
+        let mut trigger_tasks = triggers::TriggerTasks::default();
+        for trigger in interval_triggers {
+            trigger_tasks.push(triggers::spawn_trigger_task(trigger, context.clone()));
+        }
+        for trigger in custom_triggers {
+            trigger_tasks.push(triggers::spawn_custom_trigger(trigger, context.clone()));
+        }
+        Self {
+            _driver: AbortOnDrop(tokio::spawn(driver.run())),
+            harness: tokio::sync::Mutex::new(Some(opening.harness)),
+            harness_version,
+            commands,
+            ids,
+            life,
+            turn_timeout,
+            conversation_id: opening.conversation_id,
+            initial_history: opening.initial_history,
+            sandbox_status: opening.sandbox_status,
+            usage: opening.usage,
+            trigger_tasks: Mutex::new(trigger_tasks),
+        }
+    }
+
     /// The conversation id assigned by the harness. Persist it together
     /// with [`AgentBuilder::with_save_dir`] to resume the session later.
+    /// It is also the id of the agent's own trajectory (see
+    /// [`TrajectoryRef`](super::TrajectoryRef)).
     #[must_use]
     pub fn conversation_id(&self) -> Option<&str> {
         self.conversation_id.as_deref()
@@ -169,11 +157,33 @@ impl AntigravityAgent {
     /// Whether the harness can run `run_command` inside the OS sandbox, as
     /// it reported at start-up. With
     /// [`RunCommandOptions::with_sandbox`](super::RunCommandOptions::with_sandbox)
-    /// on and `available` false, commands run unsandboxed (`spawn()` also
-    /// logs a `warn!`). `None` when the harness reported nothing.
+    /// on and `available` false, commands fail rather than run unsandboxed
+    /// (`spawn()` also logs a `warn!`). `None` when the harness reported
+    /// nothing.
     #[must_use]
     pub fn sandbox_status(&self) -> Option<&protocol::SandboxStatus> {
         self.sandbox_status.as_ref()
+    }
+
+    /// The tokens the session has used so far, subagents' and the agent's
+    /// own turns' included. A resumed session goes on from its saved total.
+    /// `None` until the harness reports any.
+    ///
+    /// Can be read at any time: during a turn, after one that failed, and
+    /// once the session is over. For one turn's tokens see
+    /// [`ChatResponse::usage`].
+    #[must_use]
+    pub fn total_usage(&self) -> Option<protocol::UsageMetadata> {
+        self.usage.total()
+    }
+
+    /// [`total_usage`](Self::total_usage) by trajectory: the agent's own,
+    /// under its [`conversation_id`](Self::conversation_id), and each
+    /// subagent's, under the id its events carry
+    /// ([`TrajectoryRef::id`](super::TrajectoryRef::id)).
+    #[must_use]
+    pub fn usage_by_trajectory(&self) -> BTreeMap<String, protocol::UsageMetadata> {
+        self.usage.by_trajectory()
     }
 
     /// The `google-antigravity` version of the running harness, read from
@@ -198,170 +208,150 @@ impl AntigravityAgent {
     /// ```
     #[must_use]
     pub fn harness_version(&self) -> Option<&str> {
-        self.harness.version()
+        self.harness_version.as_deref()
     }
 
-    /// Returns a handle that can cancel an in-flight turn.
+    /// Whether the session can still run a turn. False once it is over: the
+    /// agent was shut down, a turn's failure ended the session
+    /// ([`TurnFailure::ends_session`](super::TurnFailure::ends_session)), or
+    /// the harness went away or stopped reading. Every later turn then fails with
+    /// [`AntigravityError::ConnectionClosed`]; spawn a new agent.
     #[must_use]
-    pub fn cancel_handle(&self) -> CancelHandle {
-        CancelHandle {
-            sink: self.session.sink_handle(),
-        }
+    pub fn is_alive(&self) -> bool {
+        self.life.is_alive()
     }
 
-    /// Cancels the current turn (equivalent to
-    /// [`CancelHandle::cancel`]).
-    ///
-    /// # Errors
-    ///
-    /// [`AntigravityError::WebSocket`] when the halt request cannot be sent,
-    /// and [`AntigravityError::Timeout`] when the harness has not taken it
-    /// within 30 seconds (it stopped reading).
-    pub async fn cancel(&self) -> Result<(), AntigravityError> {
-        self.session.send(&InputEvent::HaltRequest(true)).await
-    }
-
-    /// Sends a message and drives the turn to completion.
+    /// Sends a message and waits for the agent's answer.
     ///
     /// The message is a string, or a [`Prompt`] of text, [`Media`] and
-    /// [`SlashCommand`](super::SlashCommand)s.
+    /// [`SlashCommand`](super::SlashCommand)s. It waits its turn behind the
+    /// messages sent before it, and behind a turn the agent started itself,
+    /// but not behind a turn that waits on its subagents: it may be answered
+    /// before that one, and cancelling it then ends that one too. Rarely,
+    /// harness 0.1.24 drops a message that arrives just as such a subagent
+    /// reports back. The turn then fails with
+    /// [`TurnFailure::Trajectory`](super::TurnFailure::Trajectory), and the
+    /// session is over.
     ///
-    /// If a [trigger](AgentBuilder::add_trigger) started a harness-side turn
-    /// since the last call, that turn is halted and its events are discarded
-    /// before this message is sent (see [`triggers`]). The turn deadline
-    /// starts with the call, so that halt, and the wait for a trigger's
-    /// message still going out to the harness, count against it.
+    /// `chat` resolves once the agent has answered. Timers and background
+    /// commands the agent has set may still be pending
+    /// ([`ChatResponse::has_pending_tasks`]); what they lead to is a turn of
+    /// its own (see [`background_turns`](Self::background_turns)). Subagents
+    /// are waited for: their work is part of the answer.
     ///
     /// # Cancellation
     ///
     /// Dropping the future before it resolves (an outer
-    /// `tokio::time::timeout`, a losing `select!` branch) abandons the turn.
-    /// A custom tool it was running is aborted, as at the turn timeout, and
-    /// a hook it was waiting on runs to completion with its answer
-    /// discarded. The harness is still inside the turn, waiting on an answer
-    /// that will not come or still working. The agent records that the turn
-    /// never ended, and the next `chat` or
-    /// [`send_streaming`](Self::send_streaming) halts it and discards its
-    /// events before sending its own message (half a second when nothing is
-    /// left running, five seconds at most), so that call gets its own
-    /// reply. A turn that failed on this side before the harness ended it
-    /// is halted the same way; one the harness failed itself (a pre-turn
-    /// denial) is not. A failure whose
-    /// [`TurnFailure::ends_session`](crate::antigravity::TurnFailure::ends_session)
-    /// is true ends the whole session instead (see
-    /// [`AntigravityError::Turn`]). To stop the harness at once
-    /// instead, or to keep the turn's partial output, cancel through
-    /// [`cancel_handle`](Self::cancel_handle) rather than dropping the
-    /// future.
+    /// `tokio::time::timeout`, a losing `select!` branch) cancels the turn,
+    /// as [`CancelHandle`](super::CancelHandle) describes. To let a turn
+    /// outlive its caller, use [`start_turn`](Self::start_turn) and
+    /// [`AgentTurn::detach`].
     ///
     /// # Errors
     ///
     /// [`AntigravityError::Config`] for an empty [`Prompt`];
     /// [`AntigravityError::Turn`] when the turn fails, its `kind` saying
     /// why (a model backend error, an error of the harness's own, a
-    /// cancellation by the harness, a pre-turn denial, or a hook that could
-    /// not run);
-    /// [`AntigravityError::Timeout`] past the turn timeout, what comes
-    /// before the turn and the sends included (a harness that stopped
-    /// reading fails here too, its `operation` naming the message it did
-    /// not take; with no turn timeout, each send gives up after 30 seconds);
+    /// cancellation by the harness, or a pre-turn denial);
+    /// [`AntigravityError::Timeout`] past the
+    /// [turn timeout](AgentBuilder::with_turn_timeout), which starts with
+    /// the call (a harness that stopped reading fails here too, its
+    /// `operation` naming the message it did not take; with no turn timeout,
+    /// a send it has not taken after 30 seconds fails, and ends the session);
     /// [`AntigravityError::ConnectionClosed`] or
     /// [`AntigravityError::WebSocket`] when the connection to the harness
     /// fails, and `ConnectionClosed`, without sending the message, once the
-    /// session has ended: a turn's failure ended it (a trigger's turn this
-    /// call discards included), or the harness closed the connection while
-    /// a call discarded a turn; and [`AntigravityError::Protocol`] when the
-    /// turn ends without a `Finished` event.
+    /// session is over (see [`is_alive`](Self::is_alive)); and
+    /// [`AntigravityError::Protocol`] when the harness sends a message this
+    /// client cannot parse.
     ///
     /// [`Media`]: super::Media
-    pub async fn chat(
-        &mut self,
-        prompt: impl Into<Prompt>,
-    ) -> Result<ChatResponse, AntigravityError> {
-        let input = user_input(prompt)?;
-        self.fail_if_session_ended().await?;
-        // The deadline starts first, so it bounds everything below.
-        let mut turn = TurnState::new(self.turn_timeout, None);
-        // Mark busy before sending so a trigger cannot slip in between.
-        self.begin_turn(&mut turn).await?;
-        self.send_turn_input(&input, &turn).await?;
-        loop {
-            match self.next_turn_event(&mut turn).await? {
-                Some(AgentEvent::Finished(response)) => return Ok(*response),
-                Some(_) => {}
-                None => {
-                    return Err(AntigravityError::protocol(
-                        "turn ended without a Finished event".to_string(),
-                    ));
-                }
-            }
-        }
+    pub async fn chat(&self, prompt: impl Into<Prompt>) -> Result<ChatResponse, AntigravityError> {
+        self.start_turn(prompt).response().await
     }
 
-    /// Sends a message and returns a stream of [`AgentEvent`]s for the
-    /// turn. The stream ends after [`AgentEvent::Finished`]. The message is
-    /// a string or a [`Prompt`], as for [`chat`](Self::chat).
+    /// Sends a message and returns its turn at once, to stream, cancel or
+    /// leave running. The message is a string or a [`Prompt`], and waits its
+    /// turn, as for [`chat`](Self::chat).
     ///
-    /// If a [trigger](AgentBuilder::add_trigger) started a harness-side turn
-    /// since the last call, that turn is halted and its events are discarded
-    /// before this message is sent (see [`triggers`]), within the turn
-    /// deadline, which starts with the call as for `chat`.
-    ///
-    /// # Cancellation
-    ///
-    /// Dropping the stream before [`AgentEvent::Finished`] abandons the
-    /// turn, as dropping a [`chat`](Self::chat) future does: the next `chat`
-    /// or `send_streaming` halts the harness's still-running turn and
-    /// discards its events before sending its own message. To end the turn
-    /// early and keep reading its partial output, use
-    /// [`cancel_handle`](Self::cancel_handle) and read the stream to its
-    /// end instead.
-    ///
-    /// # Errors
-    ///
-    /// [`AntigravityError::Config`] for an empty [`Prompt`],
-    /// [`AntigravityError::ConnectionClosed`], without sending the message,
-    /// once the session has ended (as for `chat`),
-    /// [`AntigravityError::WebSocket`] when the message cannot be sent, and
-    /// [`AntigravityError::Timeout`] when the turn timeout passes before the
-    /// harness takes it, or the harness does not take it within 30 seconds
-    /// and the turn has no timeout (it stopped reading). The turn's own
-    /// failures, as listed for [`chat`](Self::chat), arrive as the stream's
-    /// items.
-    pub async fn send_streaming(
-        &mut self,
-        prompt: impl Into<Prompt>,
-    ) -> Result<AgentEventStream<'_>, AntigravityError> {
-        let input = user_input(prompt)?;
-        self.fail_if_session_ended().await?;
-        // The deadline starts first, so it bounds everything below.
-        let mut turn = TurnState::new(self.turn_timeout, None);
-        // Mark busy before sending so a trigger cannot slip in between.
-        // The guard is the stream's turn state's: dropping the stream
-        // mid-turn marks the agent idle again.
-        self.begin_turn(&mut turn).await?;
-        self.send_turn_input(&input, &turn).await?;
-        let stream = async_stream::try_stream! {
-            while let Some(event) = self.next_turn_event(&mut turn).await? {
-                let finished = matches!(event, AgentEvent::Finished(_));
-                yield event;
-                if finished {
-                    break;
-                }
-            }
+    /// Whatever goes wrong, an empty prompt included, the turn reports, as
+    /// listed for `chat`. The [turn timeout](AgentBuilder::with_turn_timeout)
+    /// starts with this call, not with the first read.
+    pub fn start_turn(&self, prompt: impl Into<Prompt>) -> AgentTurn {
+        let id = self.ids.fetch_add(1, Ordering::Relaxed);
+        let (reader, messages) = unbounded_channel();
+        let turn = AgentTurn::new(id, TurnOrigin::User, self.commands.clone(), messages);
+        let input = match user_input(prompt) {
+            Ok(input) => Box::new(input),
+            Err(error) => return turn.refused(error),
         };
-        Ok(AgentEventStream::new(Box::pin(stream)))
+        let deadline = self
+            .turn_timeout
+            .and_then(|timeout| tokio::time::Instant::now().checked_add(timeout));
+        let start = Command::Start {
+            id,
+            input,
+            deadline,
+            reader,
+        };
+        if self.commands.send(start).is_err() {
+            return turn.refused(self.life.gone());
+        }
+        turn
+    }
+
+    /// The turns the agent starts itself, from now on: when a
+    /// [trigger](AgentBuilder::add_trigger) sends it a message, a timer it
+    /// set fires, or a background command it started ends.
+    ///
+    /// Those turns run whether or not anyone subscribes, with their tools,
+    /// hooks and policies; without a subscriber, what they report is
+    /// discarded, and a turn that began before the call is not yielded.
+    /// Every later one is, however long the stream is left unread.
+    ///
+    /// There is one subscriber at a time: another call takes over, and the
+    /// earlier stream ends.
+    ///
+    /// Each item is an [`AgentTurn`], so dropping one before its end cancels
+    /// it.
+    ///
+    /// ```rust,no_run
+    /// use futures_util::StreamExt;
+    ///
+    /// # async fn run(agent: genai_rs::antigravity::AntigravityAgent) -> Result<(), Box<dyn std::error::Error>> {
+    /// let mut turns = agent.background_turns();
+    /// while let Some(turn) = turns.next().await {
+    ///     let origin = turn.origin().clone();
+    ///     println!("{origin:?}: {}", turn.response().await?.text());
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn background_turns(&self) -> BackgroundTurns {
+        let (subscriber, turns) = unbounded_channel();
+        let _ = self.commands.send(Command::Subscribe(subscriber));
+        BackgroundTurns::new(turns)
     }
 
     /// Gracefully shuts down: closes the WebSocket (the harness serializes
     /// its trajectory), closes stdin (EOF triggers the harness's clean
     /// exit), then escalates to SIGTERM and SIGKILL if it lingers.
     ///
+    /// Turns still pending fail with [`AntigravityError::ConnectionClosed`],
+    /// but one that waits only for its
+    /// [post-turn hook](AgentBuilder::on_post_turn) returns its response.
+    /// A second call waits for the first, if it is still at it, and returns
+    /// `Ok`.
+    ///
     /// # Errors
     ///
     /// [`AntigravityError::HarnessExited`] when the harness exits with a
     /// failure status, which usually means it did not save the trajectory.
-    pub async fn shutdown(mut self) -> Result<(), AntigravityError> {
+    pub async fn shutdown(&self) -> Result<(), AntigravityError> {
+        let mut harness = self.harness.lock().await;
+        if harness.is_none() {
+            return Ok(());
+        }
         // Summarize protocol drift once, at the natural end of a session.
         // Individual `warn!`s scroll past mid-run; the aggregate is what
         // tells you the harness spoke a dialect this build only partly
@@ -377,357 +367,36 @@ impl AntigravityAgent {
                 drift
             );
         }
-        // Stop trigger timers first so nothing writes to the closing socket.
-        self.trigger_tasks.abort_all();
-        if self.lifecycle.session_end.is_some() {
-            self.end_session().await;
+        self.trigger_tasks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .abort_all();
+        let (done, stopped) = oneshot::channel();
+        // Either fails only when the driver has stopped already.
+        if self.commands.send(Command::Shutdown(done)).is_ok() {
+            let _ = stopped.await;
         }
-        self.session.close().await;
-        self.harness.shutdown().await
-    }
-
-    // -------------------------------------------------------------------
-    // Turn loop
-    // -------------------------------------------------------------------
-
-    /// Sends a turn's input, as [`send_in_turn`](Self::send_in_turn) sends
-    /// a reply. A harness that has stopped reading then fails the turn with
-    /// a timeout instead of holding it. The turn stays unfinished, so the
-    /// next one halts and drains whatever the harness makes of the message.
-    /// Nothing is sent once the deadline has passed (halting an earlier
-    /// turn can take it all): the turn could only time out.
-    async fn send_turn_input(
-        &self,
-        input: &InputEvent,
-        turn: &TurnState,
-    ) -> Result<(), AntigravityError> {
-        if turn
-            .deadline
-            .is_some_and(|deadline| deadline <= tokio::time::Instant::now())
-        {
-            return Err(turn.timed_out("the deadline passed before the message was sent"));
-        }
-        self.send_in_turn(input, turn, "the message").await
-    }
-
-    /// Returns the next agent event for the running turn, or `None` once
-    /// the turn has finished and all events were drained.
-    async fn next_turn_event(
-        &mut self,
-        turn: &mut TurnState,
-    ) -> Result<Option<AgentEvent>, AntigravityError> {
-        loop {
-            if let Some(event) = turn.queue.pop_front() {
-                return Ok(Some(event));
-            }
-            if turn.finished {
-                return Ok(None);
-            }
-            self.step_in_time(turn, None).await?;
+        self.life.end();
+        match harness.take() {
+            Some(harness) => harness.shutdown().await,
+            None => Ok(()),
         }
     }
+}
 
-    /// Handles `event`, or the next one the harness sends, within the turn's
-    /// deadline. Past it, halts and drains the turn and fails with its
-    /// `Timeout`.
-    async fn step_in_time(
-        &mut self,
-        turn: &mut TurnState,
-        event: Option<OutputEvent>,
-    ) -> Result<(), AntigravityError> {
-        // The deadline covers handling the event as well as waiting for it:
-        // custom tools and hooks run inside `process_event`, and a hung one
-        // would otherwise hold the turn past its budget.
-        let deadline = turn.deadline;
-        let step = async {
-            match event {
-                Some(event) => self.process_turn_event(event, turn).await,
-                None => self.receive_and_process(turn).await,
-            }
-        };
-        let Some(deadline) = deadline else {
-            return step.await;
-        };
-        if let Ok(result) = tokio::time::timeout_at(deadline, step).await {
-            return result;
-        }
-        // The harness is still driving this turn. Without a halt, its
-        // remaining events (including its terminal trajectory-idle) would be
-        // consumed by the *next* turn and desync every turn after it. A
-        // drain that ran out of budget leaves the turn unfinished, so the
-        // next turn halts and drains again.
-        let drained = self
-            .halt_and_drain("recovering from a turn timeout", None)
-            .await;
-        self.turn_unfinished = !drained;
-        let stderr = self.harness.stderr_tail().await;
-        Err(AntigravityError::Timeout {
-            operation: turn.stall_diagnosis(&stderr, self.harness.version()),
-            timeout: turn.timeout.unwrap_or_default(),
+/// Sends a trigger's message through the driver.
+fn trigger_delivery(commands: &UnboundedSender<Command>, life: &Arc<Life>) -> triggers::Deliver {
+    let (commands, life) = (commands.clone(), Arc::clone(life));
+    Arc::new(move |message| {
+        let (commands, life) = (commands.clone(), Arc::clone(&life));
+        Box::pin(async move {
+            let (written, sent) = oneshot::channel();
+            commands
+                .send(Command::Trigger { message, written })
+                .map_err(|_| life.gone())?;
+            sent.await.unwrap_or_else(|_| Err(life.gone()))
         })
-    }
-
-    /// Waits for the next harness event and handles it.
-    async fn receive_and_process(&mut self, turn: &mut TurnState) -> Result<(), AntigravityError> {
-        let Some(event) = self.session.next_event().await? else {
-            let stderr = self.harness.stderr_tail().await;
-            return Err(AntigravityError::ConnectionClosed {
-                message: "harness closed the WebSocket mid-turn".to_string(),
-                stderr,
-            });
-        };
-        self.process_turn_event(event, turn).await
-    }
-
-    /// Handles one event of a turn this client drives, and clears
-    /// `turn_unfinished` once the harness has ended the turn: completed, or
-    /// failed by its main trajectory's terminal state (idle with an error,
-    /// or cancelled, as on a pre-turn denial), the only way a trajectory
-    /// update fails. Any other error may leave the harness mid-turn, so the
-    /// next turn halts it.
-    async fn process_turn_event(
-        &mut self,
-        event: OutputEvent,
-        turn: &mut TurnState,
-    ) -> Result<(), AntigravityError> {
-        let trajectory_update =
-            matches!(event.payload, Some(OutputPayload::TrajectoryStateUpdate(_)));
-        let result = self.process_event(event, turn).await;
-        let harness_failed_it =
-            trajectory_update && matches!(result, Err(AntigravityError::Turn { .. }));
-        if turn.finished || harness_failed_it {
-            self.turn_unfinished = false;
-        }
-        if let Err(AntigravityError::Turn { kind, .. }) = &result
-            && kind.ends_session()
-        {
-            self.session_ended = Some(SessionEnd::Failed(*kind));
-        }
-        result
-    }
-
-    /// Fails a call that would start or wait for a turn once the session
-    /// has ended (`session_ended`), naming what ended it.
-    async fn fail_if_session_ended(&self) -> Result<(), AntigravityError> {
-        let ended = match self.session_ended {
-            None => return Ok(()),
-            Some(SessionEnd::Failed(kind)) => format!("an earlier turn ended the session ({kind})"),
-            Some(SessionEnd::Closed) => "the harness ended the session".to_string(),
-        };
-        Err(AntigravityError::ConnectionClosed {
-            message: format!("{ended}; spawn a new agent"),
-            stderr: self.harness.stderr_tail().await,
-        })
-    }
-
-    /// Marks the agent busy and, when a trigger delivered since the last
-    /// client-driven turn or the last turn never ended (it was abandoned
-    /// mid-flight, or failed on this side), halts and drains the harness's
-    /// turn. `turn` takes the guard that flips the agent back to idle on
-    /// drop, and the new turn is marked unfinished until its end is seen.
-    ///
-    /// The turn's deadline bounds the wait for `turn_sync` (a trigger's
-    /// delivery holds it across a send) and the drain. Past it, the call
-    /// fails with the turn's `Timeout` before marking the agent busy. A
-    /// drained turn that ended the session fails it with
-    /// `ConnectionClosed`, before the new turn's message is sent.
-    ///
-    /// Invariant (shared with [`triggers::spawn_trigger_task`]): flipping
-    /// the idle flag and consuming `trigger_fired` happen under
-    /// `turn_sync`, the same lock a trigger task holds across its [idle
-    /// re-check → set flag → send] window. This makes the fire decision
-    /// and the turn begin mutually exclusive — without it, a trigger that
-    /// already passed its idle check could set the flag and send *after*
-    /// the `swap` below returned `false`, delivering its message into the
-    /// turn we are about to start with nobody ever draining it.
-    async fn begin_turn(&mut self, turn: &mut TurnState) -> Result<(), AntigravityError> {
-        let trigger_fired = {
-            let sync = self.lock_turn_sync(turn).await?;
-            turn.hold(TurnGuard::begin(&self.idle));
-            let fired = self
-                .trigger_fired
-                .swap(false, std::sync::atomic::Ordering::SeqCst);
-            drop(sync);
-            fired
-        };
-        // Drain outside the critical section: the agent is already marked
-        // busy, so trigger tasks defer and nothing new can fire meanwhile.
-        // The unfinished flag stays set across the drain, so a turn
-        // abandoned while draining is drained again by the next one.
-        let stale = if self.turn_unfinished {
-            Some("discarding an abandoned or failed turn")
-        } else {
-            trigger_fired.then_some("discarding a trigger-initiated turn")
-        };
-        if let Some(why) = stale {
-            self.halt_and_drain(why, turn.deadline).await;
-            // The drained turn may have ended the session (a trigger's).
-            self.fail_if_session_ended().await?;
-        }
-        self.turn_unfinished = true;
-        Ok(())
-    }
-
-    /// Takes `turn_sync` within the turn's deadline, when it has one. A
-    /// trigger's delivery holds the lock across its send, which a harness
-    /// that stopped reading holds for up to 30 s.
-    async fn lock_turn_sync(
-        &self,
-        turn: &TurnState,
-    ) -> Result<tokio::sync::MutexGuard<'_, ()>, AntigravityError> {
-        let Some(deadline) = turn.deadline else {
-            return Ok(self.turn_sync.lock().await);
-        };
-        tokio::time::timeout_at(deadline, self.turn_sync.lock())
-            .await
-            .map_err(|_| turn.timed_out("the harness did not take a trigger's message"))
-    }
-
-    /// Best-effort recovery when the harness may be driving (or have
-    /// finished) a turn whose events nobody will consume — a turn that hit
-    /// its per-turn timeout, one its caller abandoned, or one started by an
-    /// automated trigger.
-    ///
-    /// Sends a halt, then (even when that fails) drains events into a
-    /// throwaway state — answering protocol-required requests
-    /// (confirmations, hooks) so the harness never deadlocks, discarding
-    /// everything surfaced — until the stream stays silent for
-    /// [`HALT_DRAIN_SILENCE`] or [`HALT_DRAIN_BUDGET`], which the halt's
-    /// send counts against, runs out. Stale-turn errors (including the
-    /// halt's own cancellation) are logged and swallowed, but one that ends
-    /// the session, or the harness closing the connection, sets
-    /// `session_ended`.
-    ///
-    /// `limit`, the deadline of the turn about to start, cuts the budget
-    /// short when it comes first.
-    ///
-    /// Returns whether the stream went silent after the halt: `false` when
-    /// the halt failed, the budget ran out or the transport failed first.
-    async fn halt_and_drain(&mut self, why: &str, limit: Option<tokio::time::Instant>) -> bool {
-        // tests/antigravity_scripted/cancel.rs counts halts by this line.
-        tracing::debug!("Halting and draining the harness turn ({why}).");
-        // The budget covers sending the halt: a harness that stopped
-        // reading must not hold the next turn for the send's own bound.
-        let budget = tokio::time::Instant::now() + HALT_DRAIN_BUDGET;
-        let deadline = limit.map_or(budget, |limit| limit.min(budget));
-        let halt = InputEvent::HaltRequest(true);
-        let halted = match self.session.send_before(&halt, deadline).await {
-            Ok(Ok(())) => true,
-            Ok(Err(e)) => {
-                // Read on: a harness that ended its run, so the write drew
-                // its reset, may have left why, and a close, in the socket.
-                tracing::warn!(
-                    "Failed to send halt request while {why}: {}",
-                    ErrorChain(&e)
-                );
-                false
-            }
-            Err(_) if deadline < budget => {
-                tracing::warn!(
-                    "The harness did not take the halt request before the turn's deadline \
-                     while {why}."
-                );
-                return false;
-            }
-            Err(_) => {
-                tracing::warn!(
-                    "The harness did not take the halt request within {HALT_DRAIN_BUDGET:?} \
-                     while {why}."
-                );
-                return false;
-            }
-        };
-        let mut state = TurnState::draining();
-        loop {
-            let silence = tokio::time::Instant::now() + HALT_DRAIN_SILENCE;
-            match tokio::time::timeout_at(silence.min(deadline), self.session.next_event()).await {
-                Err(_) => {
-                    // Silent for the grace window: drained (or nothing was
-                    // running and the halt was a no-op). A budget overrun
-                    // instead means the stale turn is still streaming.
-                    if tokio::time::Instant::now() >= deadline {
-                        tracing::warn!(
-                            "Drain budget exhausted while {why}; the next turn may still \
-                             observe stale events."
-                        );
-                        return false;
-                    }
-                    return halted;
-                }
-                Ok(Ok(Some(event))) => {
-                    // Bounded like the wait: answering a request can run a
-                    // hook, and a hung one must not hold the drain open.
-                    let processed =
-                        tokio::time::timeout_at(deadline, self.process_event(event, &mut state))
-                            .await;
-                    let Ok(processed) = processed else {
-                        tracing::warn!(
-                            "Drain budget exhausted while answering a harness request ({why}); \
-                             the next turn may still observe stale events."
-                        );
-                        return false;
-                    };
-                    match processed {
-                        Ok(()) => state.queue.clear(),
-                        Err(AntigravityError::Turn { kind, message }) => {
-                            // The stale turn's cancellation or its own
-                            // fatal error: expected terminals. Keep
-                            // draining until silence in case more turns
-                            // (a second trigger) are queued behind it.
-                            tracing::debug!("Drained stale-turn terminal ({why}): {message}");
-                            if kind.ends_session() {
-                                self.session_ended.get_or_insert(SessionEnd::Failed(kind));
-                            }
-                        }
-                        Err(e) => {
-                            tracing::warn!(
-                                "Error while draining stale turn ({why}): {}",
-                                ErrorChain(&e)
-                            );
-                            return false;
-                        }
-                    }
-                }
-                Ok(Ok(None)) => {
-                    tracing::warn!("Harness closed the connection while {why}.");
-                    self.session_ended.get_or_insert(SessionEnd::Closed);
-                    return false;
-                }
-                Ok(Err(e)) => {
-                    tracing::warn!(
-                        "Transport error while draining stale turn ({why}): {}",
-                        ErrorChain(&e)
-                    );
-                    return false;
-                }
-            }
-        }
-    }
-}
-
-/// RAII marker for "a turn is being driven": construction flips the
-/// agent's idle flag to busy, drop (turn completion, error, timeout, or a
-/// dropped mid-turn `chat` future or stream) flips it back to idle,
-/// releasing any deferred trigger deliveries. An abandoned turn may still
-/// be running on the harness: `turn_unfinished` tells the next
-/// [`begin_turn`](AntigravityAgent::begin_turn) to halt it.
-pub(super) struct TurnGuard {
-    idle: Arc<tokio::sync::watch::Sender<bool>>,
-}
-
-impl TurnGuard {
-    fn begin(idle: &Arc<tokio::sync::watch::Sender<bool>>) -> Self {
-        idle.send_replace(false);
-        Self {
-            idle: Arc::clone(idle),
-        }
-    }
-}
-
-impl Drop for TurnGuard {
-    fn drop(&mut self) {
-        self.idle.send_replace(true);
-    }
+    })
 }
 
 #[cfg(test)]

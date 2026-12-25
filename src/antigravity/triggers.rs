@@ -21,28 +21,22 @@
 //!
 //! - The interval trigger's first firing happens after the first `interval`
 //!   elapses (not immediately) — same as the reference SDK's `every()`.
-//! - A message is **delivered only while the agent is idle** (no turn is
-//!   being driven by `chat`/`send_streaming`). [`TriggerContext::send`]
-//!   waits for the current turn to end. The reference SDK's
-//!   `TriggerDelivery` names this mode `WAIT_IDLE` (its default
-//!   `send_immediately` mode does not suit this crate's sequential turn
-//!   loop, where nothing reads the WebSocket between turns of a busy
-//!   agent). Delivery is serialized with `chat`/`send_streaming`'s turn
-//!   begin through a shared lock, so a trigger can never slip its message
-//!   into a turn that begins concurrently with the idle check.
+//! - A message is **delivered only while the agent is at rest**.
+//!   [`TriggerContext::send`] queues it behind the turn in progress and the
+//!   messages already waiting, a caller's `chat` included, and returns once
+//!   it is sent. (The reference SDK's `TriggerDelivery` names this mode
+//!   `WAIT_IDLE`; a message sent to a busy harness joins the turn in
+//!   progress instead.)
 //! - **Overlap suppression**: interval firings missed while busy collapse
 //!   into a single delivery — the timer restarts only after the deferred
 //!   delivery lands, so a long turn produces one trigger message, not a
 //!   backlog. The file watcher does the same: changes made during a turn
 //!   arrive as one batch.
-//! - A delivered message starts a harness-side turn. Its output is
-//!   surfaced only if you consume it with
-//!   [`AntigravityAgent::next_trigger_turn`](super::AntigravityAgent::next_trigger_turn).
-//!   Otherwise the next `chat`/`send_streaming` call halts that turn if it
-//!   is still running and discards its events before sending the new input,
-//!   so trigger turns can never desync or leak into a user turn's response.
-//!   The trigger's effects on conversation history (and any tool calls the
-//!   harness completed before the halt) persist.
+//! - A delivered message starts a turn of the agent's own, which runs to its
+//!   end like any other, under the same turn timeout: its tools, hooks and
+//!   policies run whether or not anyone reads it, and a `chat` sent
+//!   meanwhile waits for it. Read those turns with
+//!   [`AntigravityAgent::background_turns`](super::AntigravityAgent::background_turns).
 //!
 //! # Lifecycle
 //!
@@ -51,8 +45,7 @@
 //! - [`AntigravityAgent::shutdown`](super::AntigravityAgent::shutdown)
 //!   aborts them before closing the WebSocket;
 //! - dropping the agent aborts them (the task handles abort on drop);
-//! - a failed send (session gone) or a closed idle channel (agent dropped)
-//!   ends the task on its own.
+//! - a failed send (the session is over) ends the task on its own.
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -77,7 +70,8 @@ type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct TriggerConfig {
-    /// Message injected into the conversation on each firing.
+    /// Message injected into the conversation on each firing. Must not be
+    /// empty (validated at `spawn()` time).
     pub message: String,
     /// Interval between firings. Must be non-zero (validated at
     /// `spawn()` time).
@@ -104,7 +98,6 @@ pub(crate) type Deliver =
 #[derive(Clone)]
 pub struct TriggerContext {
     idle: watch::Receiver<bool>,
-    turn_sync: Arc<tokio::sync::Mutex<()>>,
     deliver: Deliver,
 }
 
@@ -117,61 +110,34 @@ impl std::fmt::Debug for TriggerContext {
 }
 
 impl TriggerContext {
-    /// `idle` reports whether the agent is between turns (`true` = idle);
-    /// the sender side lives on the agent. `deliver` sends the message — in
-    /// production it wraps the session's shared sink handle (and sets the
-    /// agent's `trigger_fired` flag first), in tests a channel.
-    ///
-    /// `turn_sync` makes the delivery decision and the agent's turn begin
-    /// mutually exclusive: [`send`](Self::send) holds it across [idle
-    /// re-check → deliver], and `AntigravityAgent::begin_turn` holds the
-    /// same lock across [mark busy → consume `trigger_fired`]. Without it, a
-    /// delivery could race a starting turn — pass the idle check, lose the
-    /// race to the turn's flag swap, and land its message inside the user's
-    /// turn with nobody left to drain the trigger-initiated harness turn.
-    pub(crate) fn new(
-        idle: watch::Receiver<bool>,
-        turn_sync: Arc<tokio::sync::Mutex<()>>,
-        deliver: Deliver,
-    ) -> Self {
-        Self {
-            idle,
-            turn_sync,
-            deliver,
-        }
+    /// `idle` reports whether the agent has nothing to do (`true` = idle).
+    /// `deliver` sends the message and returns once it is out — in
+    /// production through the driver, in tests through a channel.
+    pub(crate) fn new(idle: watch::Receiver<bool>, deliver: Deliver) -> Self {
+        Self { idle, deliver }
     }
 
     /// Sends `message` to the agent as an automated trigger, which starts a
-    /// turn on it. Waits while a turn is in flight (see the
-    /// [module docs](self)).
+    /// turn on it. Waits while the agent is busy (see the
+    /// [module docs](self)); dropping the future before then takes the
+    /// message back.
     ///
     /// # Errors
     ///
+    /// [`AntigravityError::Config`], sending nothing, for an empty message,
+    /// on which the harness would end the session (a blank one it takes);
     /// [`AntigravityError::ConnectionClosed`] once the agent is shut down
-    /// or dropped, or the transport error when the send fails. A trigger
-    /// should stop on either.
+    /// or dropped or its session is over, and [`AntigravityError::Timeout`]
+    /// when the harness does not take the message within 30 seconds. A
+    /// trigger should stop on either of the last two.
     pub async fn send(&self, message: impl Into<String>) -> Result<(), AntigravityError> {
         let message = message.into();
-        let mut idle = self.idle.clone();
-        loop {
-            if idle.wait_for(|is_idle| *is_idle).await.is_err() {
-                return Err(AntigravityError::ConnectionClosed {
-                    message: "the agent was shut down or dropped".to_string(),
-                    stderr: String::new(),
-                });
-            }
-            // Re-check idleness under the turn lock: a turn may have begun
-            // between the wait above and the lock acquisition — if so,
-            // defer again instead of delivering into that turn.
-            let sync = self.turn_sync.lock().await;
-            if !*idle.borrow() {
-                drop(sync);
-                continue;
-            }
-            let delivered = (self.deliver)(message.clone()).await;
-            drop(sync);
-            return delivered;
+        if message.is_empty() {
+            return Err(AntigravityError::Config(
+                "a trigger's message must not be empty".to_string(),
+            ));
         }
+        (self.deliver)(message).await
     }
 
     /// Whether the agent is between turns right now.
@@ -210,27 +176,15 @@ impl Drop for TriggerTasks {
     }
 }
 
-/// Spawns the timer task for one interval trigger.
-///
-/// The task ends on its own when the idle channel closes (agent dropped)
-/// or a send fails (session closed); otherwise it runs until aborted.
-pub(crate) fn spawn_trigger_task<F, Fut>(
-    config: TriggerConfig,
-    idle: watch::Receiver<bool>,
-    turn_sync: Arc<tokio::sync::Mutex<()>>,
-    send: F,
-) -> JoinHandle<()>
-where
-    F: Fn(String) -> Fut + Send + Sync + 'static,
-    Fut: Future<Output = Result<(), AntigravityError>> + Send + 'static,
-{
-    let context = TriggerContext::new(idle, turn_sync, Arc::new(move |m| Box::pin(send(m))));
+/// Spawns the timer task for one interval trigger. It ends when a send
+/// fails (the session is over); otherwise it runs until aborted.
+pub(crate) fn spawn_trigger_task(config: TriggerConfig, context: TriggerContext) -> JoinHandle<()> {
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(config.interval).await;
-            // Deliver only while idle; a firing that comes due mid-turn is
-            // deferred until the turn ends. Missed intervals collapse into
-            // this single deferred delivery (overlap suppression).
+            // A firing that comes due mid-turn goes out when the turn ends.
+            // Missed intervals collapse into this one delivery (overlap
+            // suppression).
             if let Err(e) = context.send(config.message.clone()).await {
                 tracing::debug!(
                     "Interval trigger stopping: {}",

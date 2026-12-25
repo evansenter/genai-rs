@@ -379,8 +379,7 @@ pub(crate) const API_KEY_ENV_VARS: [&str; 2] = ["GEMINI_API_KEY", "GOOGLE_API_KE
 
 /// The harness command line: piped stdio, its own process group on Unix,
 /// `env` added to its environment and, with `scrub_key_env`, none of
-/// [`API_KEY_ENV_VARS`] in it (`spawn()` refuses an `env` that sets one
-/// while scrubbing).
+/// [`API_KEY_ENV_VARS`] in it but one `env` itself sets.
 fn harness_command(
     binary: &Path,
     env: &std::collections::BTreeMap<String, String>,
@@ -392,12 +391,12 @@ fn harness_command(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .envs(env);
-    // A harness pointed at a custom Gemini host falls back to these when
-    // its configured key is missing or empty, and would send that key to
-    // the custom host (verified on 0.1.23, 2026-11-04). The builder
-    // refuses a blank key; this makes the fallback impossible as well.
+    // Commands the harness runs, and stdio MCP servers, inherit these. It
+    // also falls back to them when its configured key is empty, and would
+    // send that key to a custom Gemini host (0.1.23, 2026-11-04); the
+    // builder refuses a blank key, and this rules the fallback out.
     if scrub_key_env {
-        for var in API_KEY_ENV_VARS {
+        for var in API_KEY_ENV_VARS.iter().filter(|v| !env.contains_key(**v)) {
             command.env_remove(var);
         }
     }
@@ -507,6 +506,11 @@ impl HarnessProcess {
     pub(crate) async fn stderr_tail(&self) -> String {
         tokio::time::sleep(Duration::from_millis(50)).await;
         lock_ring(&self.stderr_lines).tail()
+    }
+
+    /// The retained stderr, for the driver to read on its own.
+    pub(crate) fn stderr_ring(&self) -> Arc<Mutex<StderrRing>> {
+        Arc::clone(&self.stderr_lines)
     }
 
     /// The `google-antigravity` version the binary was installed from, when
