@@ -1,23 +1,49 @@
 //! Checks at spawn time that every policy rule names a tool the agent could
-//! have: a rule for a misspelled name would never match, and a deny that
-//! never matches protects nothing.
+//! have and the harness asks about: a rule for a misspelled name, or for a
+//! tool the harness runs unasked, would never match, and a deny that never
+//! matches protects nothing.
 
 use super::AgentBuilder;
+use crate::antigravity::hook_mapping::RESOURCE_TOOLS;
+use crate::antigravity::policies::PolicyEngine;
 use crate::antigravity::tools::ToolDispatcher;
-use crate::antigravity::{AntigravityError, BuiltinTool, McpServer, Policy};
+use crate::antigravity::{AntigravityError, BuiltinTool, Capabilities, McpServer, Policy};
 
-/// Tools the harness has beside [`BuiltinTool`]: those that come with a
-/// builtin, with skills or with MCP servers, and the workflow tool, which
-/// this client does not enable.
-const COMPANIONS: [&str; 7] = [
-    "call_mcp_tool",
-    "define_subagent",
-    "lookup_skill",
-    "manage_subagents",
-    "manage_task",
-    "run_workflow",
-    "send_message",
+/// Tools the harness never asks about under the name the model calls, and
+/// what to do instead of naming them in a rule. `schedule` is not here: a
+/// rule may allow it, which [`AgentBuilder::validate_schedule`] asks for.
+const NEVER_ASKED: [(&str, &str); 9] = [
+    (
+        "call_mcp_tool",
+        "It asks about the MCP tool being called, under that tool's own name: target \
+         mcp_<server>_<tool>, mcp_<server>_* or mcp_*",
+    ),
+    ("define_subagent", DEFINE_SUBAGENT),
+    ("list_skills", SKILLS),
+    ("lookup_skill", SKILLS),
+    ("lookup_skills", SKILLS),
+    ("manage_subagents", SUBAGENTS),
+    (
+        "manage_task",
+        "It runs the tool unasked, whatever the policies say. The tool comes with \
+         BuiltinTool::RunCommand and BuiltinTool::Schedule: leave both disabled to be without it, \
+         and drop the rule",
+    ),
+    (
+        "run_workflow",
+        "This client never enables the tool, so there is nothing to judge: drop the rule",
+    ),
+    ("send_message", SUBAGENTS),
 ];
+
+const DEFINE_SUBAGENT: &str = "It runs the tool unasked, whatever the policies say. The tool is \
+     offered only after with_define_subagent_tool(true): leave that out to be without it, and drop \
+     the rule";
+const SKILLS: &str = "It runs the tool unasked, whatever the policies say. The tool comes with \
+     skills: add none (add_inline_skill, add_skills_path) to be without it, or keep them from a \
+     subagent with SubagentSkills::none(), and drop the rule";
+const SUBAGENTS: &str = "It runs the tool unasked, whatever the policies say. The tool comes with \
+     BuiltinTool::InvokeSubagent: leave that disabled to be without it, and drop the rule";
 
 /// Builtins the model knows by another name, which is the one a model's
 /// request or a trace shows.
@@ -33,15 +59,17 @@ const MODEL_NAMES: [(&str, BuiltinTool); 5] = [
 const SUGGESTIONS: usize = 3;
 
 impl AgentBuilder {
-    /// Refuses a rule whose target is no tool of this agent's.
+    /// Refuses a rule whose target is no tool of this agent's, or one the
+    /// harness never asks about.
     pub(super) fn validate_policy_targets(
         &self,
         dispatcher: &ToolDispatcher,
     ) -> Result<(), AntigravityError> {
         let mut known: Vec<String> = BuiltinTool::all()
             .into_iter()
+            .chain([BuiltinTool::Schedule])
             .map(BuiltinTool::wire_name)
-            .chain(COMPANIONS)
+            .chain(RESOURCE_TOOLS)
             .map(str::to_owned)
             .collect();
         known.extend(
@@ -55,6 +83,43 @@ impl AgentBuilder {
             check(policy, &known, &servers)?;
         }
         Ok(())
+    }
+
+    /// Who has [`BuiltinTool::Schedule`], if anyone: the agent, or a
+    /// subagent.
+    pub(super) fn schedule_owner(&self) -> Option<String> {
+        let schedules =
+            |capabilities: &Capabilities| capabilities.is_enabled(BuiltinTool::Schedule);
+        if schedules(&self.capabilities) {
+            return Some("the agent".to_string());
+        }
+        let subagent = self
+            .subagents
+            .iter()
+            .find(|s| schedules(s.capabilities()))?;
+        Some(format!("subagent '{}'", subagent.name()))
+    }
+
+    /// Refuses [`BuiltinTool::Schedule`] beside a policy that would judge
+    /// it. The harness runs `schedule`, and the `manage_task` that comes with
+    /// it, without asking, so the policy would not hold. No rule can name
+    /// `manage_task`, so one check on `schedule` speaks for both.
+    pub(super) fn validate_schedule(&self) -> Result<(), AntigravityError> {
+        let Some(owner) = self.schedule_owner() else {
+            return Ok(());
+        };
+        let engine = PolicyEngine::new(self.policies.clone());
+        let Some(rule) = engine.would_judge(BuiltinTool::Schedule.wire_name()) else {
+            return Ok(());
+        };
+        Err(AntigravityError::Config(format!(
+            "{owner} has BuiltinTool::Schedule, and policy '{}' would judge its calls, but the \
+             harness does not ask about them: it runs schedule, and the manage_task that comes \
+             with it, whatever the policies say. Leave the builtin disabled, or let the agent set \
+             any timer it likes with .add_policy(policy::allow(BuiltinTool::Schedule)) as the only \
+             rule for that tool",
+            rule.label()
+        )))
     }
 }
 
@@ -76,7 +141,17 @@ fn check(policy: &Policy, known: &[String], servers: &[&str]) -> Result<(), Anti
                 || servers.iter().any(|server| is_tool_of(target, server))
         }
     };
-    if listed || policy.is_unlisted() {
+    if listed {
+        return Ok(());
+    }
+    // Not even an unlisted rule: the name is known, and never asked about.
+    if let Some((_, instead)) = NEVER_ASKED.iter().find(|(name, _)| *name == target) {
+        return Err(AntigravityError::Config(format!(
+            "policy target '{target}' would never match: the harness does not ask about that \
+             tool by this name. {instead}"
+        )));
+    }
+    if policy.is_unlisted() {
         return Ok(());
     }
     let every_server = servers.iter().map(|server| format!("mcp_{server}_*"));

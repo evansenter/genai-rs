@@ -20,7 +20,9 @@ impl AgentBuilder {
     /// [modify](PreToolDecision::modify) the call's arguments.
     ///
     /// It sees a subagent's calls since harness 0.1.24; earlier ones ran
-    /// them without asking.
+    /// them without asking. A few of the harness's own tools, `schedule`
+    /// among them, run without asking it or any policy: see
+    /// [the list](crate::antigravity::policy#tools-no-rule-reaches).
     ///
     /// Like every hook, it runs on a thread of its own and is bounded by the
     /// turn deadline. A hook still running at the deadline is abandoned,
@@ -139,9 +141,10 @@ impl AgentBuilder {
     /// ([`BuiltinTool::Schedule`](crate::antigravity::BuiltinTool::Schedule))
     /// or a background command that ended, though the turn's tool, stop and
     /// post-turn hooks run. Gate a trigger in the trigger, which decides
-    /// whether to send, and the rest with the tool that starts them;
-    /// `spawn()` logs a warning when this hook is set beside a trigger or
-    /// `schedule`.
+    /// whether to send, and a background command with a policy for
+    /// `run_command`. Nothing gates a timer: leave `schedule` disabled if
+    /// every turn must pass this hook. `spawn()` logs a warning when the
+    /// hook is set beside a trigger or `schedule`.
     #[must_use]
     pub fn on_pre_turn(
         mut self,

@@ -102,8 +102,9 @@ impl AgentBuilder {
             ));
         }
         // Safety parity with the reference SDK: refuse to run write-capable
-        // agents with no policy and no pre-tool hook.
-        if (self.capabilities.has_write_tools() || !self.mcp_servers.is_empty())
+        // agents with no policy and no pre-tool hook. `schedule` alone asks
+        // for neither, since it would obey neither.
+        if (self.capabilities.needs_a_gate() || !self.mcp_servers.is_empty())
             && self.policies.is_empty()
             && self.pre_tool.is_none()
         {
@@ -154,6 +155,7 @@ impl AgentBuilder {
             ));
         }
         self.validate_policy_targets(dispatcher)?;
+        self.validate_schedule()?;
         self.validate_options()?;
         if let Some(trigger) = self.triggers.iter().find(|t| t.interval.is_zero()) {
             return Err(AntigravityError::Config(format!(

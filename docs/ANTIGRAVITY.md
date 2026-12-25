@@ -311,7 +311,7 @@ use genai_rs::antigravity::{AntigravityAgent, BuiltinTool, Capabilities};
 // Read-only plus shell access:
 let caps = Capabilities::read_only().enable(BuiltinTool::RunCommand);
 
-// Everything (requires a policy — see below):
+// Everything but `schedule` (requires a policy — see below):
 let caps = Capabilities::all();
 
 // Custom tools only:
@@ -327,7 +327,7 @@ SDK now calls the three local finders deprecated, but the harness still
 serves them and a read-only agent without them can only open files by
 guessing paths; `read_url_content` is network egress, so it is
 write-capable here (like `search_web`); and `schedule` starts turns nobody
-asked for, so it is too:
+asked for, and no policy can refuse it:
 
 - **`schedule`** (`BuiltinTool::Schedule`) lets the agent set timers and cron
   jobs. Each one that fires is a turn of the agent's own, which
@@ -335,8 +335,16 @@ asked for, so it is too:
   Until then `response.has_pending_tasks()` is true. A timer lasts as long
   as the session: `shutdown()` ends it, and so does any
   [cancel](#cancelling).
+
+  **Enabling it is the only control.** The harness asks this client neither
+  about a `schedule` call nor about the turn a timer starts, so no policy,
+  `on_pre_tool` hook or `on_pre_turn` hook can limit how many timers the
+  agent sets. `Capabilities::all()` therefore leaves it out: enable it by
+  name. Beside a rule that would judge it (`deny_all()`, `policy::auto()`),
+  `spawn()` fails until `policy::allow(BuiltinTool::Schedule)` says that it
+  may run.
 - **`manage_task`** (list/kill background tasks) is enabled exactly when
-  `run_command` or `schedule` is.
+  `run_command` or `schedule` is. The harness does not ask about it either.
 
 Every toggle is written explicitly, disabled ones included. Harness 0.1.18
 treats an omitted toggle as off, but 0.1.10 had no toggle for `manage_task`
@@ -347,10 +355,11 @@ read-only one — so what "omitted" means is not something to rely on.
 
 Enabling any write-capable builtin (`run_command`, `edit_file`,
 `create_file`, `generate_image`, `search_web`, `read_url_content`,
-`invoke_subagent`, `ask_question`, `schedule` — everything outside the read-only set)
-or any MCP server **without a policy or pre-tool hook** is an error at
-`spawn()` time — the same guard the Python SDK enforces. Add
-`policy::allow_all()` for autonomous agents, or a deny-by-default rule set.
+`invoke_subagent`, `ask_question`) or any MCP server **without a policy or
+pre-tool hook** is an error at `spawn()` time — the same guard the Python SDK
+enforces. Add `policy::allow_all()` for autonomous agents, or a
+deny-by-default rule set. `schedule` alone does not ask for one, since it
+would not obey it.
 
 ### Agent behavior
 
@@ -426,6 +435,25 @@ Rules:
   `spawn()`**, which suggests the closest names: a misspelled rule would
   never match. So is a `*` anywhere but in the forms above.
   `policy::deny("tool_of_a_newer_harness").unlisted()` lets a name through.
+- **An MCP server's resources** are read with the harness's `list_resources`
+  and `read_resource`, offered beside any server. Those names are targets,
+  and `mcp_*` and `mcp_<server>_*` cover them too, by the server the call
+  names: `allow("mcp_git_*")` also allows reading `git`'s resources. A call
+  that names its server twice is denied.
+- **Some of the harness's tools are never asked about**, so no policy
+  (`deny_all()` included) and no pre-tool hook judges them. A rule that names
+  one is an error at `spawn()`; what enables the tool is the only control:
+
+  | Tools | Offered with |
+  |-------|--------------|
+  | `schedule`, `manage_task` | `BuiltinTool::Schedule` ([above](#built-in-tools-capabilities); an unconditional `allow` is taken) |
+  | `manage_task` | `BuiltinTool::RunCommand` |
+  | `manage_subagents`, `send_message` | `BuiltinTool::InvokeSubagent` |
+  | `define_subagent` | `with_define_subagent_tool(true)` |
+  | `list_skills`, `lookup_skill`, `lookup_skills` | skills |
+
+  `call_mcp_tool` is not a target either: the harness asks about the MCP tool
+  it calls, as `mcp_<server>_<tool>`.
 
 ```rust,no_run
 # use genai_rs::antigravity::{AntigravityAgent, policy};
@@ -470,10 +498,11 @@ ignores it.
 
 ### What a hook is handed
 
-Since harness 0.1.18 every tool call the agent makes — builtin,
-custom, MCP, `invoke_subagent` — is gated by the harness's **pre-tool hook
+Since harness 0.1.18 the agent's tool calls — builtin,
+custom, MCP, `invoke_subagent` — are gated by the harness's **pre-tool hook
 callback**; no observed flow pauses for a tool confirmation any more. (A
-subagent's calls are gated the same way since 0.1.24.) `ToolInvocation.args` on that path is
+subagent's calls are gated the same way since 0.1.24. The tools it
+[never asks about](#policies) are the exception.) `ToolInvocation.args` on that path is
 what the *model* passed, under the harness's own tool-schema names, which
 are **not** the `ToolAction::args()` spellings (those are the step's action
 record, `filePath`, `commandLine`, ...):
@@ -889,8 +918,11 @@ and events you have not read wait for you. An `AgentTurn` owns what it needs:
 move it to another task if you like.
 
 `chat`, `start_turn` and every other method take `&self`, so tasks can share
-one agent in an `Arc`. Messages are answered one at a time, in the order they
-were sent; a message sent while the agent is at work waits.
+one agent in an `Arc`. Messages are sent to the agent one at a time, in
+order: one sent while the agent is at work waits, and is answered after the
+turn before it. The exception is a turn that waits on its subagents. It lets
+the next message through, which may then be answered first, and cancelling
+that one ends both (see [Cancelling](#cancelling)).
 
 ### Event decisions, trajectory identity, and error severity
 
@@ -1162,7 +1194,7 @@ let builder = AntigravityAgent::builder()
   sandbox (`AntigravityAgent::sandbox_status()` says whether there is one,
   and `spawn()` warns when there is not). Where there is none, as on
   GitHub's Ubuntu 24.04 runners, a sandboxed command fails rather than
-  running unsandboxed (harness 0.1.23).
+  running unsandboxed.
 - **`with_session_continuation`**: `SessionContinuation::Resume` makes
   `spawn()` fail when the conversation id is not saved, or when there is no
   `with_save_dir`; `CreateOnly` when it is saved.
@@ -1271,7 +1303,8 @@ sender this crate does not recognize.
 - **`on_pre_turn` does not see them.** The harness runs these turns without
   asking it, though their tool, stop and post-turn hooks run, so a pre-turn
   gate (a turn budget, say) misses them. `spawn()` logs a warning when the
-  hook is set beside a trigger or `schedule`.
+  hook is set beside a trigger or `schedule`. Nothing limits the timers
+  themselves (see [Built-in tools](#built-in-tools-capabilities)).
   `test_scripted_a_trigger_turn_skips_the_pre_turn_hook` fails the day the
   harness starts consulting it.
 - There is one subscriber at a time: a second call takes over, and the first

@@ -31,7 +31,9 @@ pub(super) use opening::Opening;
 /// A task of the agent's own reads the harness and runs the tools, hooks and
 /// policies, whether or not anything waits on a turn. So the methods take
 /// `&self`, and one agent can be shared between tasks in an [`Arc`].
-/// Messages are answered one at a time, in the order they were sent.
+/// Messages are sent to the agent one at a time, in order, and answered in
+/// that order but for one case: while a turn waits on its subagents the next
+/// message goes through, and may be answered first.
 ///
 /// Call [`shutdown`](Self::shutdown) for a graceful exit (the harness then
 /// persists trajectories); dropping the agent kills the harness process
@@ -154,8 +156,9 @@ impl AntigravityAgent {
     /// Whether the harness can run `run_command` inside the OS sandbox, as
     /// it reported at start-up. With
     /// [`RunCommandOptions::with_sandbox`](super::RunCommandOptions::with_sandbox)
-    /// on and `available` false, commands run unsandboxed (`spawn()` also
-    /// logs a `warn!`). `None` when the harness reported nothing.
+    /// on and `available` false, commands fail rather than run unsandboxed
+    /// (`spawn()` also logs a `warn!`). `None` when the harness reported
+    /// nothing.
     #[must_use]
     pub fn sandbox_status(&self) -> Option<&protocol::SandboxStatus> {
         self.sandbox_status.as_ref()
@@ -221,7 +224,9 @@ impl AntigravityAgent {
     ///
     /// The message is a string, or a [`Prompt`] of text, [`Media`] and
     /// [`SlashCommand`](super::SlashCommand)s. It waits its turn behind the
-    /// messages sent before it, and behind a turn the agent started itself.
+    /// messages sent before it, and behind a turn the agent started itself,
+    /// but not behind a turn that waits on its subagents: it may be answered
+    /// before that one, and cancelling it then ends that one too.
     ///
     /// `chat` resolves once the agent has answered. Timers and background
     /// commands the agent has set may still be pending

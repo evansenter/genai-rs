@@ -38,6 +38,7 @@ fn timer(seconds: u32, prompt: &str) -> ModelTurn {
 fn scheduling_agent(fake: &FakeGemini) -> AgentBuilder {
     scripted_agent(fake)
         .with_capabilities(Capabilities::read_only().enable(BuiltinTool::Schedule))
+        .add_policy(policy::deny_all())
         .add_policy(policy::allow(BuiltinTool::Schedule))
 }
 
@@ -98,6 +99,107 @@ async fn test_scripted_a_timer_wakes_the_agent_in_a_turn_of_its_own() {
     assert!(!fired.has_pending_tasks(), "a one-shot timer fires once");
     // As documented: the harness asks only about the caller's own turns.
     assert_eq!(asked.lock().unwrap().as_slice(), ["remind-7501"]);
+    agent.shutdown().await.expect("shutdown");
+}
+
+/// The harness asks nobody about `schedule` or `manage_task`, so enabling
+/// the builtin is the only control. When this fails, the harness has begun to
+/// ask: let policies and hooks judge both (`BuiltinTool::Schedule`,
+/// `builder/policy_targets.rs`) and say so in the guide.
+#[tokio::test]
+#[ignore = "Requires localharness binary"]
+async fn test_scripted_no_gate_is_asked_about_a_timer() {
+    let list = ModelTurn::call(
+        "manage_task",
+        json!({"Action": "list", "toolSummary": "Tasks", "toolAction": "Listing"}),
+    );
+    let script = vec![
+        timer(600, "never-7541"),
+        list,
+        ModelTurn::call("scripted_lookup", json!({"key": "asked"})),
+        ModelTurn::text("done-7542"),
+    ];
+    let fake = FakeGemini::start(script).await;
+    let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+    let (hook, auto) = (Arc::clone(&asked), Arc::clone(&asked));
+    let agent = scheduling_agent(&fake)
+        .add_tool(ScriptedLookupCallable)
+        .add_policy(policy::auto().with_handler(move |call, _| {
+            auto.lock().unwrap().push(format!("auto {}", call.name));
+            false
+        }))
+        .add_policy(policy::allow("scripted_lookup"))
+        .on_pre_tool(move |call| {
+            hook.lock().unwrap().push(call.name.clone());
+            PreToolDecision::deny("no-7543")
+        })
+        .spawn()
+        .await
+        .expect("spawn");
+    let response = agent.chat("remind me").await.expect("turn");
+    assert!(response.has_pending_tasks(), "the timer was set");
+    let told = function_response_text(&fake, 2);
+    assert!(told.contains("background task"), "{told}");
+    assert!(
+        told.contains("RUNNING") || told.contains("running"),
+        "{told}"
+    );
+    assert!(!told.contains("no-7543"), "{told}");
+    // The hook works: it was asked about the one call that is gated.
+    assert_eq!(asked.lock().unwrap().as_slice(), ["scripted_lookup"]);
+    agent.shutdown().await.expect("shutdown");
+}
+
+/// Nor is anyone asked when a subagent sets one.
+#[tokio::test]
+#[ignore = "Requires localharness binary"]
+async fn test_scripted_no_gate_is_asked_about_a_subagents_timer() {
+    let fake = FakeGemini::routed(|request, _| {
+        let request = request.json();
+        let first = request["contents"][0].to_string();
+        let last = last_content(&request);
+        // Later requests end with a tool's answer, or the news that the
+        // subagent is done.
+        let begins = |prompt: &str| last.contains(prompt);
+        match (
+            first.contains("delegate-7551"),
+            begins("delegate-7551") || begins("part-7552"),
+        ) {
+            (true, true) => ModelTurn::call(
+                "invoke_subagent",
+                json!({
+                    "Subagents": [{"TypeName": "clock", "Prompt": "part-7552", "Role": "Clock"}],
+                    "toolSummary": "Delegate", "toolAction": "Delegating"
+                }),
+            ),
+            (true, false) => ModelTurn::text("answer-7553"),
+            (false, true) => timer(1, "tick-7554"),
+            (false, false) => ModelTurn::text("sub-done-7555"),
+        }
+    })
+    .await;
+    let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+    let hook = Arc::clone(&asked);
+    let agent = scripted_agent(&fake)
+        .with_capabilities(Capabilities::none().enable(BuiltinTool::InvokeSubagent))
+        .add_subagent(
+            genai_rs::antigravity::Subagent::new("clock")
+                .with_description("Waits.")
+                .with_capabilities(Capabilities::none().enable(BuiltinTool::Schedule)),
+        )
+        .on_pre_tool(move |call| {
+            hook.lock().unwrap().push(call.name.clone());
+            PreToolDecision::Allow
+        })
+        .spawn()
+        .await
+        .expect("spawn");
+    agent.chat("delegate-7551").await.expect("turn");
+    let told: String = (0..fake.requests().len())
+        .map(|n| function_response_text(&fake, n))
+        .collect();
+    assert!(told.contains("Finished waiting"), "the timer ran: {told}");
+    assert_eq!(asked.lock().unwrap().as_slice(), ["invoke_subagent"]);
     agent.shutdown().await.expect("shutdown");
 }
 

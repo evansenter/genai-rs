@@ -197,7 +197,9 @@ The Python SDK options the bridge models are proved in
 hooks, lifecycle (the harness dying mid-turn), MCP, policies, triggers,
 cancellation). `background.rs` and `schedule.rs` cover the turns the agent
 starts itself: which turn each reply belongs to, and that a session nobody
-reads stays up. `parity.rs` holds the guard on the parity table in
+reads stays up. `gated_tools.rs` calls every tool the harness declares and
+holds the ones it asks about to the names `spawn()` takes in a policy.
+`parity.rs` holds the guard on the parity table in
 `docs/ANTIGRAVITY_BRIDGE_DESIGN.md`: `.github/scripts/dump_sdk_options.py`
 reads the installed wheel's sources with `ast` (never importing them), and
 the test fails when the wheel exposes an option the table lacks or the

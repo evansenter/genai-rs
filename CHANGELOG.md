@@ -53,8 +53,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the arguments of Antigravity hooks carry the `trajectory_id` of the call.
 - **An Antigravity agent can set timers and cron jobs**: enable
   `BuiltinTool::Schedule`. Each one that fires is a turn of
-  `background_turns()`. It is write-capable, so it needs a policy or a
-  pre-tool hook (#535).
+  `background_turns()`. The harness asks no policy or hook about it, so
+  enabling it is the only control: `Capabilities::all()` and
+  `BuiltinTool::all()` do not include it, and `spawn()` fails beside a policy
+  that would judge it, `deny_all()` included, until you add
+  `policy::allow(BuiltinTool::Schedule)` (#535).
 - `AntigravityAgent::total_usage()` and `usage_by_trajectory()` give a
   session's tokens at any time, also after a turn failed.
 - `ToolInvocation::command_line()` and `path()` read the argument an
@@ -81,8 +84,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   are values** (#535). The agent reads the harness, and runs its tools, hooks
   and policies, whether or not your code waits on a turn. Migration:
   - `chat`, `shutdown` and the rest take `&self`: drop the `mut`, and share
-    an agent in an `Arc`. Messages from several tasks are answered in order.
-    `shutdown` can be called twice.
+    an agent in an `Arc`. Messages from several tasks are answered in order,
+    except that a turn waiting on its subagents lets the next message through,
+    which may be answered first. `shutdown` can be called twice.
   - `agent.send_streaming(x).await?` is `agent.start_turn(x)`. It returns an
     `AgentTurn`: a stream of events, with `response().await`, `cancel()`,
     `cancel_handle()`, `origin()` and `detach()`.
@@ -123,6 +127,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   naming the closest names, and so does a `*` the harness does not support.
   Such a rule never matched. Migration: correct the name, or add
   `.unlisted()` to a rule for a tool this client does not know.
+- **Breaking: a policy for a tool the Antigravity harness never asks about
+  fails `spawn()`**: `call_mcp_tool`, `manage_task`, `manage_subagents`,
+  `send_message`, `define_subagent` and the skill lookups. Such a rule was
+  never applied, and the tool ran. Migration: drop the rule, and do what the
+  error says instead: name the MCP tool (`mcp_<server>_<tool>`), or leave out
+  what enables the tool.
+- **`mcp_*` and `mcp_<server>_*` policies cover reading a server's
+  resources** (`list_resources`, `read_resource`), and
+  `ToolInvocation::server` names that server. `deny("mcp_git_*")` used to let
+  those reads by. Migration: to allow a server's tools but not its resources,
+  add `policy::deny("read_resource")` and `policy::deny("list_resources")`.
 - **Breaking: Antigravity settings that did nothing fail `spawn()`**: a
   subagent without `BuiltinTool::InvokeSubagent`, a subagent that may invoke
   others without `with_max_subagent_depth(2)`, `on_questions` without
