@@ -44,9 +44,10 @@ The run exits with an error unless
 1. a separate checker finds every logged event legal,
 2. every task was accepted by an agent other than its author,
 3. at least two workers were at work at the same time,
-4. the dropped worker's lease ran out and another worker finished its task,
-5. the lead was woken by the board, and
-6. its report names the right service, deploy and first failure.
+4. a worker was dropped mid-task,
+5. the dropped worker's lease ran out and another worker finished its task,
+6. the lead was woken by the board, and
+7. its report names the right service, deploy and first failure.
 
 **The dropped worker is an injected fault**, once per run, printed as
 `INJECTED FAULT`. The supervisor drops the agent, which kills its process, and

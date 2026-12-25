@@ -114,6 +114,7 @@
 //! [ok] all 53 logged events obey the board's rules
 //! [ok] every task was accepted by someone other than its author
 //! [ok] at least two workers were at work at once
+//! [ok] a worker was dropped mid-task
 //! [ok] another worker finished the dropped worker's task
 //! [ok] the lead was woken by the board
 //! [ok] the report matches the answer key
@@ -289,6 +290,7 @@ fn verify(
         "at least two workers were at work at once",
         replay.peak_claims >= 2,
     );
+    check("a worker was dropped mid-task", dropped.is_some());
     check(
         "another worker finished the dropped worker's task",
         recovered,
