@@ -1,0 +1,121 @@
+2026-11-17T13:53:33.028Z INFO  reserved request=r-5787 sku=3123 took_ms=19
+2026-11-17T13:53:36.981Z INFO  reserved request=r-249e sku=1836 took_ms=20
+2026-11-17T13:53:41.399Z INFO  reserved request=r-6810 sku=7837 took_ms=26
+2026-11-17T13:53:46.843Z INFO  reserved request=r-2635 sku=4794 took_ms=13
+2026-11-17T13:53:52.330Z INFO  reserved request=r-356b sku=6384 took_ms=12
+2026-11-17T13:54:03.786Z INFO  reserved request=r-cfde sku=4553 took_ms=14
+2026-11-17T13:54:19.839Z INFO  reserved request=r-6374 sku=5459 took_ms=25
+2026-11-17T13:54:35.902Z INFO  reserved request=r-944a sku=7775 took_ms=12
+2026-11-17T13:54:44.320Z INFO  reserved request=r-1101 sku=2411 took_ms=21
+2026-11-17T13:54:58.352Z INFO  reserved request=r-f21b sku=3035 took_ms=20
+2026-11-17T13:55:00.026Z INFO  stock audit started batches=16
+2026-11-17T13:55:00.220Z INFO  audit batch 1/16 skus=1000-1499 took_ms=194
+2026-11-17T13:55:00.415Z INFO  audit batch 2/16 skus=1500-1999 took_ms=187
+2026-11-17T13:55:00.637Z INFO  audit batch 3/16 skus=2000-2499 took_ms=213
+2026-11-17T13:55:00.867Z INFO  audit batch 4/16 skus=2500-2999 took_ms=226
+2026-11-17T13:55:01.090Z INFO  audit batch 5/16 skus=3000-3499 took_ms=219
+2026-11-17T13:55:01.283Z INFO  audit batch 6/16 skus=3500-3999 took_ms=188
+2026-11-17T13:55:01.545Z INFO  audit batch 7/16 skus=4000-4499 took_ms=254
+2026-11-17T13:55:01.750Z INFO  audit batch 8/16 skus=4500-4999 took_ms=200
+2026-11-17T13:55:02.024Z INFO  audit batch 9/16 skus=5000-5499 took_ms=265
+2026-11-17T13:55:02.248Z INFO  audit batch 10/16 skus=5500-5999 took_ms=216
+2026-11-17T13:55:02.444Z INFO  audit batch 11/16 skus=6000-6499 took_ms=184
+2026-11-17T13:55:02.661Z INFO  audit batch 12/16 skus=6500-6999 took_ms=206
+2026-11-17T13:55:02.857Z INFO  audit batch 13/16 skus=7000-7499 took_ms=191
+2026-11-17T13:55:03.117Z INFO  audit batch 14/16 skus=7500-7999 took_ms=253
+2026-11-17T13:55:03.355Z INFO  audit batch 15/16 skus=8000-8499 took_ms=232
+2026-11-17T13:55:03.577Z INFO  audit batch 16/16 skus=8500-8999 took_ms=214
+2026-11-17T13:55:03.586Z INFO  stock audit finished mismatches=0 took_ms=3560
+2026-11-17T13:55:38.354Z INFO  reserved request=r-635b sku=5965 took_ms=21
+2026-11-17T13:55:57.442Z INFO  reserved request=r-fc3b sku=7881 took_ms=19
+2026-11-17T13:56:09.823Z INFO  reserved request=r-5d82 sku=8348 took_ms=28
+2026-11-17T13:56:25.733Z INFO  reserved request=r-f28a sku=2333 took_ms=18
+2026-11-17T13:56:44.136Z INFO  reserved request=r-279a sku=1159 took_ms=9
+2026-11-17T13:56:46.471Z INFO  reserved request=r-2ce3 sku=8960 took_ms=10
+2026-11-17T13:57:24.318Z INFO  shutting down for deploy
+2026-11-17T13:57:26.902Z INFO  listening on :7003
+2026-11-17T13:57:46.661Z INFO  reserved request=r-e97e sku=4325 took_ms=24
+2026-11-17T13:58:19.286Z INFO  reserved request=r-f531 sku=3203 took_ms=11
+2026-11-17T13:58:44.765Z INFO  reserved request=r-12f4 sku=5530 took_ms=10
+2026-11-17T13:58:53.744Z INFO  reserved request=r-1ce5 sku=2652 took_ms=14
+2026-11-17T13:59:02.884Z INFO  reserved request=r-ddbd sku=3051 took_ms=21
+2026-11-17T13:59:22.610Z INFO  reserved request=r-b887 sku=6378 took_ms=16
+2026-11-17T13:59:25.070Z INFO  reserved request=r-ca95 sku=4315 took_ms=9
+2026-11-17T13:59:27.628Z INFO  reserved request=r-25a0 sku=8131 took_ms=24
+2026-11-17T13:59:32.624Z INFO  reserved request=r-5363 sku=8878 took_ms=10
+2026-11-17T13:59:36.796Z INFO  reserved request=r-71b2 sku=4888 took_ms=26
+2026-11-17T13:59:44.533Z INFO  reserved request=r-1aaa sku=1184 took_ms=30
+2026-11-17T13:59:46.841Z INFO  reserved request=r-73b7 sku=6903 took_ms=23
+2026-11-17T13:59:48.340Z INFO  reserved request=r-b098 sku=7011 took_ms=21
+2026-11-17T13:59:52.307Z INFO  reserved request=r-a585 sku=1697 took_ms=30
+2026-11-17T14:00:00.013Z INFO  stock audit started batches=16
+2026-11-17T14:00:04.773Z INFO  audit batch 1/16 skus=1000-1499 took_ms=4760
+2026-11-17T14:00:09.645Z INFO  audit batch 2/16 skus=1500-1999 took_ms=4866
+2026-11-17T14:00:09.671Z INFO  reserved request=r-b050 sku=1848 took_ms=4614
+2026-11-17T14:00:12.123Z INFO  reserved request=r-b8c7 sku=6033 took_ms=11
+2026-11-17T14:00:14.455Z INFO  audit batch 3/16 skus=2000-2499 took_ms=4803
+2026-11-17T14:00:19.291Z INFO  audit batch 4/16 skus=2500-2999 took_ms=4827
+2026-11-17T14:00:24.183Z INFO  audit batch 5/16 skus=3000-3499 took_ms=4885
+2026-11-17T14:00:24.207Z INFO  reserved request=r-b661 sku=3252 took_ms=4681
+2026-11-17T14:00:28.984Z INFO  audit batch 6/16 skus=3500-3999 took_ms=4791
+2026-11-17T14:00:28.996Z INFO  reserved request=r-23d5 sku=3669 took_ms=1737
+2026-11-17T14:00:33.832Z INFO  audit batch 7/16 skus=4000-4499 took_ms=4839
+2026-11-17T14:00:38.717Z INFO  audit batch 8/16 skus=4500-4999 took_ms=4874
+2026-11-17T14:00:38.736Z INFO  reserved request=r-c133 sku=4845 took_ms=4456
+2026-11-17T14:00:41.817Z INFO  reserved request=r-5fc9 sku=1242 took_ms=20
+2026-11-17T14:00:43.639Z INFO  audit batch 9/16 skus=5000-5499 took_ms=4917
+2026-11-17T14:00:48.466Z INFO  audit batch 10/16 skus=5500-5999 took_ms=4821
+2026-11-17T14:00:48.477Z INFO  reserved request=r-2319 sku=5572 took_ms=4509
+2026-11-17T14:00:53.251Z INFO  audit batch 11/16 skus=6000-6499 took_ms=4776
+2026-11-17T14:00:58.016Z INFO  audit batch 12/16 skus=6500-6999 took_ms=4757
+2026-11-17T14:00:58.028Z INFO  reserved request=r-c40d sku=6618 took_ms=2525
+2026-11-17T14:01:02.905Z INFO  audit batch 13/16 skus=7000-7499 took_ms=4880
+2026-11-17T14:01:02.914Z INFO  reserved request=r-3405 sku=7176 took_ms=4289
+2026-11-17T14:01:07.813Z INFO  audit batch 14/16 skus=7500-7999 took_ms=4899
+2026-11-17T14:01:11.213Z INFO  reserved request=r-fd28 sku=4365 took_ms=10
+2026-11-17T14:01:12.687Z INFO  audit batch 15/16 skus=8000-8499 took_ms=4868
+2026-11-17T14:01:17.545Z INFO  audit batch 16/16 skus=8500-8999 took_ms=4849
+2026-11-17T14:01:17.552Z INFO  stock audit finished mismatches=0 took_ms=77539
+2026-11-17T14:01:19.930Z INFO  reserved request=r-d172 sku=7998 took_ms=24
+2026-11-17T14:01:23.406Z INFO  reserved request=r-92ce sku=2555 took_ms=27
+2026-11-17T14:01:53.256Z INFO  reserved request=r-4414 sku=1405 took_ms=26
+2026-11-17T14:02:33.252Z INFO  reserved request=r-3097 sku=4868 took_ms=25
+2026-11-17T14:02:44.154Z INFO  reserved request=r-8bb1 sku=1980 took_ms=20
+2026-11-17T14:02:58.414Z INFO  reserved request=r-d25e sku=4501 took_ms=13
+2026-11-17T14:03:01.544Z INFO  reserved request=r-43bf sku=7141 took_ms=21
+2026-11-17T14:03:09.344Z INFO  reserved request=r-a304 sku=2031 took_ms=28
+2026-11-17T14:03:15.447Z INFO  reserved request=r-b552 sku=4537 took_ms=18
+2026-11-17T14:03:43.440Z INFO  reserved request=r-100b sku=4207 took_ms=30
+2026-11-17T14:03:47.574Z INFO  reserved request=r-be9c sku=8712 took_ms=26
+2026-11-17T14:03:49.414Z INFO  reserved request=r-b53f sku=8884 took_ms=19
+2026-11-17T14:04:29.415Z INFO  reserved request=r-4113 sku=3137 took_ms=21
+2026-11-17T14:04:42.194Z INFO  reserved request=r-89ad sku=2923 took_ms=25
+2026-11-17T14:04:46.059Z INFO  reserved request=r-b5ac sku=1664 took_ms=14
+2026-11-17T14:05:00.052Z INFO  stock audit started batches=16
+2026-11-17T14:05:04.963Z INFO  audit batch 1/16 skus=1000-1499 took_ms=4911
+2026-11-17T14:05:09.833Z INFO  audit batch 2/16 skus=1500-1999 took_ms=4863
+2026-11-17T14:05:09.853Z INFO  reserved request=r-7577 sku=1503 took_ms=4258
+2026-11-17T14:05:12.980Z INFO  reserved request=r-8711 sku=6135 took_ms=23
+2026-11-17T14:05:14.707Z INFO  audit batch 3/16 skus=2000-2499 took_ms=4869
+2026-11-17T14:05:19.635Z INFO  audit batch 4/16 skus=2500-2999 took_ms=4919
+2026-11-17T14:05:24.444Z INFO  audit batch 5/16 skus=3000-3499 took_ms=4798
+2026-11-17T14:05:24.466Z INFO  reserved request=r-1e71 sku=3472 took_ms=4218
+2026-11-17T14:05:29.315Z INFO  audit batch 6/16 skus=3500-3999 took_ms=4864
+2026-11-17T14:05:29.331Z INFO  reserved request=r-831b sku=3875 took_ms=1862
+2026-11-17T14:05:34.147Z INFO  audit batch 7/16 skus=4000-4499 took_ms=4828
+2026-11-17T14:05:38.923Z INFO  audit batch 8/16 skus=4500-4999 took_ms=4770
+2026-11-17T14:05:38.934Z INFO  reserved request=r-5fd3 sku=4929 took_ms=4521
+2026-11-17T14:05:41.641Z INFO  reserved request=r-f29a sku=1287 took_ms=26
+2026-11-17T14:05:43.808Z INFO  audit batch 9/16 skus=5000-5499 took_ms=4881
+2026-11-17T14:05:48.605Z INFO  audit batch 10/16 skus=5500-5999 took_ms=4792
+2026-11-17T14:05:53.510Z INFO  audit batch 11/16 skus=6000-6499 took_ms=4898
+2026-11-17T14:05:58.341Z INFO  audit batch 12/16 skus=6500-6999 took_ms=4826
+2026-11-17T14:05:58.358Z INFO  reserved request=r-8934 sku=6690 took_ms=2401
+2026-11-17T14:06:03.250Z INFO  audit batch 13/16 skus=7000-7499 took_ms=4900
+2026-11-17T14:06:03.279Z INFO  reserved request=r-d444 sku=7020 took_ms=4785
+2026-11-17T14:06:08.157Z INFO  audit batch 14/16 skus=7500-7999 took_ms=4897
+2026-11-17T14:06:12.984Z INFO  audit batch 15/16 skus=8000-8499 took_ms=4821
+2026-11-17T14:06:13.009Z INFO  reserved request=r-66cd sku=8139 took_ms=4703
+2026-11-17T14:06:17.891Z INFO  audit batch 16/16 skus=8500-8999 took_ms=4900
+2026-11-17T14:06:17.903Z INFO  stock audit finished mismatches=0 took_ms=77851
+2026-11-17T14:06:25.358Z INFO  reserved request=r-c8b8 sku=1198 took_ms=30

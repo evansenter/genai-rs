@@ -1,0 +1,69 @@
+2026-11-17T13:53:34.332Z INFO  authorized request=r-5787 amount=163.74 took_ms=1296
+2026-11-17T13:53:37.770Z INFO  authorized request=r-249e amount=81.24 took_ms=781
+2026-11-17T13:53:42.611Z INFO  authorized request=r-6810 amount=36.78 took_ms=1206
+2026-11-17T13:53:48.116Z INFO  authorized request=r-2635 amount=138.70 took_ms=1269
+2026-11-17T13:53:53.467Z INFO  authorized request=r-356b amount=164.43 took_ms=1131
+2026-11-17T13:54:04.701Z INFO  authorized request=r-cfde amount=54.62 took_ms=910
+2026-11-17T13:54:24.812Z ERROR authorization failed request=r-6374 amount=93.98: no answer from acquirer before the caller's deadline took_ms=4965
+2026-11-17T13:54:37.108Z INFO  authorized request=r-944a amount=146.83 took_ms=1199
+2026-11-17T13:54:45.406Z INFO  authorized request=r-1101 amount=58.08 took_ms=1080
+2026-11-17T13:54:59.632Z INFO  authorized request=r-f21b amount=27.61 took_ms=1273
+2026-11-17T13:55:39.519Z INFO  authorized request=r-635b amount=174.65 took_ms=1158
+2026-11-17T13:55:58.266Z INFO  authorized request=r-fc3b amount=75.38 took_ms=819
+2026-11-17T13:56:11.125Z INFO  authorized request=r-5d82 amount=49.09 took_ms=1294
+2026-11-17T13:56:26.625Z INFO  authorized request=r-f28a amount=168.66 took_ms=886
+2026-11-17T13:56:45.199Z INFO  authorized request=r-279a amount=128.91 took_ms=1057
+2026-11-17T13:56:47.328Z INFO  authorized request=r-2ce3 amount=83.89 took_ms=850
+2026-11-17T13:57:47.817Z INFO  authorized request=r-e97e amount=93.74 took_ms=1152
+2026-11-17T13:58:20.539Z INFO  authorized request=r-f531 amount=32.72 took_ms=1246
+2026-11-17T13:58:46.076Z INFO  authorized request=r-12f4 amount=120.13 took_ms=1303
+2026-11-17T13:58:54.677Z INFO  declined request=r-1ce5 amount=68.35 reason=insufficient_funds took_ms=926
+2026-11-17T13:59:04.174Z INFO  authorized request=r-ddbd amount=14.95 took_ms=1285
+2026-11-17T13:59:09.127Z INFO  shutting down for deploy
+2026-11-17T13:59:11.544Z INFO  listening on :7002
+2026-11-17T13:59:23.503Z INFO  authorized request=r-b887 amount=150.61 took_ms=887
+2026-11-17T13:59:26.091Z INFO  authorized request=r-ca95 amount=54.78 took_ms=1013
+2026-11-17T13:59:28.557Z INFO  authorized request=r-25a0 amount=133.80 took_ms=925
+2026-11-17T13:59:33.509Z INFO  authorized request=r-5363 amount=128.32 took_ms=879
+2026-11-17T13:59:37.659Z INFO  authorized request=r-71b2 amount=36.48 took_ms=858
+2026-11-17T13:59:45.802Z INFO  authorized request=r-1aaa amount=138.09 took_ms=1262
+2026-11-17T13:59:48.013Z INFO  authorized request=r-73b7 amount=115.86 took_ms=1166
+2026-11-17T13:59:49.562Z INFO  authorized request=r-b098 amount=149.65 took_ms=1215
+2026-11-17T13:59:53.121Z INFO  authorized request=r-a585 amount=84.34 took_ms=807
+2026-11-17T14:00:10.055Z ERROR authorization failed request=r-b050 amount=183.14: no answer from acquirer before the caller's deadline took_ms=376
+2026-11-17T14:00:13.020Z INFO  authorized request=r-b8c7 amount=181.35 took_ms=891
+2026-11-17T14:00:24.522Z ERROR authorization failed request=r-b661 amount=159.84: no answer from acquirer before the caller's deadline took_ms=308
+2026-11-17T14:00:30.307Z INFO  authorized request=r-23d5 amount=57.30 took_ms=1305
+2026-11-17T14:00:39.277Z ERROR authorization failed request=r-c133 amount=80.33: no answer from acquirer before the caller's deadline took_ms=533
+2026-11-17T14:00:42.815Z INFO  authorized request=r-5fc9 amount=37.13 took_ms=989
+2026-11-17T14:00:48.963Z ERROR authorization failed request=r-2319 amount=38.59: no answer from acquirer before the caller's deadline took_ms=478
+2026-11-17T14:00:59.036Z INFO  authorized request=r-c40d amount=128.66 took_ms=999
+2026-11-17T14:01:03.621Z ERROR authorization failed request=r-3405 amount=145.37: no answer from acquirer before the caller's deadline took_ms=699
+2026-11-17T14:01:12.041Z INFO  authorized request=r-fd28 amount=73.14 took_ms=821
+2026-11-17T14:01:21.241Z INFO  authorized request=r-d172 amount=99.16 took_ms=1304
+2026-11-17T14:01:24.702Z INFO  authorized request=r-92ce amount=112.41 took_ms=1288
+2026-11-17T14:01:54.069Z INFO  authorized request=r-4414 amount=35.40 took_ms=806
+2026-11-17T14:02:34.393Z INFO  authorized request=r-3097 amount=64.95 took_ms=1134
+2026-11-17T14:02:45.187Z INFO  authorized request=r-8bb1 amount=138.22 took_ms=1025
+2026-11-17T14:02:51.260Z INFO  shutting down for deploy
+2026-11-17T14:02:53.871Z INFO  listening on :7002
+2026-11-17T14:02:59.400Z INFO  authorized request=r-d25e amount=156.44 took_ms=979
+2026-11-17T14:03:02.363Z INFO  authorized request=r-43bf amount=15.58 took_ms=814
+2026-11-17T14:03:10.263Z INFO  authorized request=r-a304 amount=127.01 took_ms=914
+2026-11-17T14:03:16.758Z INFO  authorized request=r-b552 amount=155.09 took_ms=1303
+2026-11-17T14:03:44.309Z INFO  authorized request=r-100b amount=32.96 took_ms=863
+2026-11-17T14:03:48.666Z INFO  authorized request=r-be9c amount=44.68 took_ms=1087
+2026-11-17T14:03:50.363Z INFO  authorized request=r-b53f amount=108.54 took_ms=942
+2026-11-17T14:04:30.374Z INFO  authorized request=r-4113 amount=136.16 took_ms=951
+2026-11-17T14:04:43.248Z INFO  authorized request=r-89ad amount=181.45 took_ms=1049
+2026-11-17T14:04:47.071Z INFO  authorized request=r-b5ac amount=146.63 took_ms=1007
+2026-11-17T14:05:10.593Z ERROR authorization failed request=r-7577 amount=73.90: no answer from acquirer before the caller's deadline took_ms=733
+2026-11-17T14:05:14.029Z INFO  authorized request=r-8711 amount=81.56 took_ms=1042
+2026-11-17T14:05:25.246Z ERROR authorization failed request=r-1e71 amount=56.96: no answer from acquirer before the caller's deadline took_ms=773
+2026-11-17T14:05:30.520Z INFO  authorized request=r-831b amount=111.95 took_ms=1183
+2026-11-17T14:05:39.410Z ERROR authorization failed request=r-5fd3 amount=133.06: no answer from acquirer before the caller's deadline took_ms=471
+2026-11-17T14:05:42.475Z INFO  authorized request=r-f29a amount=49.53 took_ms=827
+2026-11-17T14:05:59.367Z INFO  authorized request=r-8934 amount=73.13 took_ms=1002
+2026-11-17T14:06:03.492Z ERROR authorization failed request=r-d444 amount=141.63: no answer from acquirer before the caller's deadline took_ms=206
+2026-11-17T14:06:13.305Z ERROR authorization failed request=r-66cd amount=127.93: no answer from acquirer before the caller's deadline took_ms=287
+2026-11-17T14:06:26.281Z INFO  authorized request=r-c8b8 amount=30.40 took_ms=916

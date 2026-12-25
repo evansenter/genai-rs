@@ -1,0 +1,195 @@
+2026-11-17T13:53:33.004Z INFO  checkout started request=r-5787 sku=3123 qty=3
+2026-11-17T13:53:33.033Z INFO  stock reserved, authorizing payment request=r-5787
+2026-11-17T13:53:34.335Z INFO  order placed request=r-5787 order=88122
+2026-11-17T13:53:36.958Z INFO  checkout started request=r-249e sku=1836 qty=1
+2026-11-17T13:53:36.986Z INFO  stock reserved, authorizing payment request=r-249e
+2026-11-17T13:53:37.773Z INFO  order placed request=r-249e order=88125
+2026-11-17T13:53:41.369Z INFO  checkout started request=r-6810 sku=7837 qty=2
+2026-11-17T13:53:41.402Z INFO  stock reserved, authorizing payment request=r-6810
+2026-11-17T13:53:42.614Z INFO  order placed request=r-6810 order=88127
+2026-11-17T13:53:46.826Z INFO  checkout started request=r-2635 sku=4794 qty=1
+2026-11-17T13:53:46.845Z INFO  stock reserved, authorizing payment request=r-2635
+2026-11-17T13:53:48.119Z INFO  order placed request=r-2635 order=88130
+2026-11-17T13:53:52.315Z INFO  checkout started request=r-356b sku=6384 qty=1
+2026-11-17T13:53:52.332Z INFO  stock reserved, authorizing payment request=r-356b
+2026-11-17T13:53:53.470Z INFO  order placed request=r-356b order=88133
+2026-11-17T13:54:03.768Z INFO  checkout started request=r-cfde sku=4553 qty=1
+2026-11-17T13:54:03.789Z INFO  stock reserved, authorizing payment request=r-cfde
+2026-11-17T13:54:04.704Z INFO  order placed request=r-cfde order=88136
+2026-11-17T13:54:19.812Z INFO  checkout started request=r-6374 sku=5459 qty=1
+2026-11-17T13:54:19.844Z INFO  stock reserved, authorizing payment request=r-6374
+2026-11-17T13:54:24.814Z ERROR checkout failed request=r-6374: payments: deadline exceeded
+2026-11-17T13:54:35.887Z INFO  checkout started request=r-944a sku=7775 qty=3
+2026-11-17T13:54:35.905Z INFO  stock reserved, authorizing payment request=r-944a
+2026-11-17T13:54:37.111Z INFO  order placed request=r-944a order=88139
+2026-11-17T13:54:44.295Z INFO  checkout started request=r-1101 sku=2411 qty=3
+2026-11-17T13:54:44.323Z INFO  stock reserved, authorizing payment request=r-1101
+2026-11-17T13:54:45.409Z INFO  order placed request=r-1101 order=88140
+2026-11-17T13:54:58.328Z INFO  checkout started request=r-f21b sku=3035 qty=1
+2026-11-17T13:54:58.356Z INFO  stock reserved, authorizing payment request=r-f21b
+2026-11-17T13:54:59.635Z INFO  order placed request=r-f21b order=88142
+2026-11-17T13:55:38.330Z INFO  checkout started request=r-635b sku=5965 qty=1
+2026-11-17T13:55:38.357Z INFO  stock reserved, authorizing payment request=r-635b
+2026-11-17T13:55:39.522Z INFO  order placed request=r-635b order=88144
+2026-11-17T13:55:57.421Z INFO  checkout started request=r-fc3b sku=7881 qty=2
+2026-11-17T13:55:57.444Z INFO  stock reserved, authorizing payment request=r-fc3b
+2026-11-17T13:55:58.269Z INFO  order placed request=r-fc3b order=88147
+2026-11-17T13:56:09.792Z INFO  checkout started request=r-5d82 sku=8348 qty=1
+2026-11-17T13:56:09.828Z INFO  stock reserved, authorizing payment request=r-5d82
+2026-11-17T13:56:11.128Z INFO  order placed request=r-5d82 order=88149
+2026-11-17T13:56:25.712Z INFO  checkout started request=r-f28a sku=2333 qty=1
+2026-11-17T13:56:25.737Z INFO  stock reserved, authorizing payment request=r-f28a
+2026-11-17T13:56:26.628Z INFO  order placed request=r-f28a order=88151
+2026-11-17T13:56:44.123Z INFO  checkout started request=r-279a sku=1159 qty=2
+2026-11-17T13:56:44.139Z INFO  stock reserved, authorizing payment request=r-279a
+2026-11-17T13:56:45.202Z INFO  order placed request=r-279a order=88152
+2026-11-17T13:56:46.459Z INFO  checkout started request=r-2ce3 sku=8960 qty=1
+2026-11-17T13:56:46.476Z INFO  stock reserved, authorizing payment request=r-2ce3
+2026-11-17T13:56:47.331Z INFO  order placed request=r-2ce3 order=88154
+2026-11-17T13:57:46.633Z INFO  checkout started request=r-e97e sku=4325 qty=3
+2026-11-17T13:57:46.664Z INFO  stock reserved, authorizing payment request=r-e97e
+2026-11-17T13:57:47.820Z INFO  order placed request=r-e97e order=88156
+2026-11-17T13:58:19.271Z INFO  checkout started request=r-f531 sku=3203 qty=1
+2026-11-17T13:58:19.291Z INFO  stock reserved, authorizing payment request=r-f531
+2026-11-17T13:58:20.542Z INFO  order placed request=r-f531 order=88158
+2026-11-17T13:58:44.751Z INFO  checkout started request=r-12f4 sku=5530 qty=1
+2026-11-17T13:58:44.769Z INFO  stock reserved, authorizing payment request=r-12f4
+2026-11-17T13:58:46.079Z INFO  order placed request=r-12f4 order=88160
+2026-11-17T13:58:53.727Z INFO  checkout started request=r-1ce5 sku=2652 qty=1
+2026-11-17T13:58:53.748Z INFO  stock reserved, authorizing payment request=r-1ce5
+2026-11-17T13:58:54.680Z INFO  checkout rejected request=r-1ce5: card declined
+2026-11-17T13:59:02.859Z INFO  checkout started request=r-ddbd sku=3051 qty=1
+2026-11-17T13:59:02.886Z INFO  stock reserved, authorizing payment request=r-ddbd
+2026-11-17T13:59:04.177Z INFO  order placed request=r-ddbd order=88161
+2026-11-17T13:59:22.590Z INFO  checkout started request=r-b887 sku=6378 qty=2
+2026-11-17T13:59:22.613Z INFO  stock reserved, authorizing payment request=r-b887
+2026-11-17T13:59:23.506Z INFO  order placed request=r-b887 order=88164
+2026-11-17T13:59:25.057Z INFO  checkout started request=r-ca95 sku=4315 qty=1
+2026-11-17T13:59:25.074Z INFO  stock reserved, authorizing payment request=r-ca95
+2026-11-17T13:59:26.094Z INFO  order placed request=r-ca95 order=88165
+2026-11-17T13:59:27.599Z INFO  checkout started request=r-25a0 sku=8131 qty=1
+2026-11-17T13:59:27.630Z INFO  stock reserved, authorizing payment request=r-25a0
+2026-11-17T13:59:28.560Z INFO  order placed request=r-25a0 order=88166
+2026-11-17T13:59:32.611Z INFO  checkout started request=r-5363 sku=8878 qty=3
+2026-11-17T13:59:32.628Z INFO  stock reserved, authorizing payment request=r-5363
+2026-11-17T13:59:33.512Z INFO  order placed request=r-5363 order=88168
+2026-11-17T13:59:36.767Z INFO  checkout started request=r-71b2 sku=4888 qty=1
+2026-11-17T13:59:36.798Z INFO  stock reserved, authorizing payment request=r-71b2
+2026-11-17T13:59:37.662Z INFO  order placed request=r-71b2 order=88171
+2026-11-17T13:59:44.501Z INFO  checkout started request=r-1aaa sku=1184 qty=1
+2026-11-17T13:59:44.538Z INFO  stock reserved, authorizing payment request=r-1aaa
+2026-11-17T13:59:45.805Z INFO  order placed request=r-1aaa order=88174
+2026-11-17T13:59:46.815Z INFO  checkout started request=r-73b7 sku=6903 qty=1
+2026-11-17T13:59:46.843Z INFO  stock reserved, authorizing payment request=r-73b7
+2026-11-17T13:59:48.016Z INFO  order placed request=r-73b7 order=88177
+2026-11-17T13:59:48.317Z INFO  checkout started request=r-b098 sku=7011 qty=3
+2026-11-17T13:59:48.344Z INFO  stock reserved, authorizing payment request=r-b098
+2026-11-17T13:59:49.565Z INFO  order placed request=r-b098 order=88180
+2026-11-17T13:59:52.273Z INFO  checkout started request=r-a585 sku=1697 qty=1
+2026-11-17T13:59:52.310Z INFO  stock reserved, authorizing payment request=r-a585
+2026-11-17T13:59:53.124Z INFO  order placed request=r-a585 order=88181
+2026-11-17T14:00:05.055Z INFO  checkout started request=r-b050 sku=1848 qty=1
+2026-11-17T14:00:09.675Z INFO  stock reserved, authorizing payment request=r-b050
+2026-11-17T14:00:10.057Z ERROR checkout failed request=r-b050: payments: deadline exceeded
+2026-11-17T14:00:12.110Z INFO  checkout started request=r-b8c7 sku=6033 qty=2
+2026-11-17T14:00:12.126Z INFO  stock reserved, authorizing payment request=r-b8c7
+2026-11-17T14:00:13.023Z INFO  order placed request=r-b8c7 order=88184
+2026-11-17T14:00:19.522Z INFO  checkout started request=r-b661 sku=3252 qty=1
+2026-11-17T14:00:24.211Z INFO  stock reserved, authorizing payment request=r-b661
+2026-11-17T14:00:24.524Z ERROR checkout failed request=r-b661: payments: deadline exceeded
+2026-11-17T14:00:27.255Z INFO  checkout started request=r-23d5 sku=3669 qty=1
+2026-11-17T14:00:28.999Z INFO  stock reserved, authorizing payment request=r-23d5
+2026-11-17T14:00:30.310Z INFO  order placed request=r-23d5 order=88185
+2026-11-17T14:00:34.277Z INFO  checkout started request=r-c133 sku=4845 qty=3
+2026-11-17T14:00:38.740Z INFO  stock reserved, authorizing payment request=r-c133
+2026-11-17T14:00:39.279Z ERROR checkout failed request=r-c133: payments: deadline exceeded
+2026-11-17T14:00:41.795Z INFO  checkout started request=r-5fc9 sku=1242 qty=2
+2026-11-17T14:00:41.822Z INFO  stock reserved, authorizing payment request=r-5fc9
+2026-11-17T14:00:42.818Z INFO  order placed request=r-5fc9 order=88186
+2026-11-17T14:00:43.963Z INFO  checkout started request=r-2319 sku=5572 qty=1
+2026-11-17T14:00:48.482Z INFO  stock reserved, authorizing payment request=r-2319
+2026-11-17T14:00:48.965Z ERROR checkout failed request=r-2319: payments: deadline exceeded
+2026-11-17T14:00:55.500Z INFO  checkout started request=r-c40d sku=6618 qty=2
+2026-11-17T14:00:58.033Z INFO  stock reserved, authorizing payment request=r-c40d
+2026-11-17T14:00:58.621Z INFO  checkout started request=r-3405 sku=7176 qty=1
+2026-11-17T14:00:59.039Z INFO  order placed request=r-c40d order=88189
+2026-11-17T14:01:02.919Z INFO  stock reserved, authorizing payment request=r-3405
+2026-11-17T14:01:03.623Z ERROR checkout failed request=r-3405: payments: deadline exceeded
+2026-11-17T14:01:11.200Z INFO  checkout started request=r-fd28 sku=4365 qty=1
+2026-11-17T14:01:11.216Z INFO  stock reserved, authorizing payment request=r-fd28
+2026-11-17T14:01:12.044Z INFO  order placed request=r-fd28 order=88191
+2026-11-17T14:01:19.904Z INFO  checkout started request=r-d172 sku=7998 qty=1
+2026-11-17T14:01:19.934Z INFO  stock reserved, authorizing payment request=r-d172
+2026-11-17T14:01:21.244Z INFO  order placed request=r-d172 order=88193
+2026-11-17T14:01:23.375Z INFO  checkout started request=r-92ce sku=2555 qty=2
+2026-11-17T14:01:23.410Z INFO  stock reserved, authorizing payment request=r-92ce
+2026-11-17T14:01:24.705Z INFO  order placed request=r-92ce order=88196
+2026-11-17T14:01:53.227Z INFO  checkout started request=r-4414 sku=1405 qty=2
+2026-11-17T14:01:53.259Z INFO  stock reserved, authorizing payment request=r-4414
+2026-11-17T14:01:54.072Z INFO  order placed request=r-4414 order=88199
+2026-11-17T14:02:33.224Z INFO  checkout started request=r-3097 sku=4868 qty=1
+2026-11-17T14:02:33.257Z INFO  stock reserved, authorizing payment request=r-3097
+2026-11-17T14:02:34.396Z INFO  order placed request=r-3097 order=88201
+2026-11-17T14:02:44.132Z INFO  checkout started request=r-8bb1 sku=1980 qty=1
+2026-11-17T14:02:44.159Z INFO  stock reserved, authorizing payment request=r-8bb1
+2026-11-17T14:02:45.190Z INFO  order placed request=r-8bb1 order=88203
+2026-11-17T14:02:58.399Z INFO  checkout started request=r-d25e sku=4501 qty=1
+2026-11-17T14:02:58.418Z INFO  stock reserved, authorizing payment request=r-d25e
+2026-11-17T14:02:59.403Z INFO  order placed request=r-d25e order=88206
+2026-11-17T14:03:01.520Z INFO  checkout started request=r-43bf sku=7141 qty=2
+2026-11-17T14:03:01.547Z INFO  stock reserved, authorizing payment request=r-43bf
+2026-11-17T14:03:02.366Z INFO  order placed request=r-43bf order=88208
+2026-11-17T14:03:09.312Z INFO  checkout started request=r-a304 sku=2031 qty=3
+2026-11-17T14:03:09.346Z INFO  stock reserved, authorizing payment request=r-a304
+2026-11-17T14:03:10.266Z INFO  order placed request=r-a304 order=88210
+2026-11-17T14:03:15.427Z INFO  checkout started request=r-b552 sku=4537 qty=1
+2026-11-17T14:03:15.452Z INFO  stock reserved, authorizing payment request=r-b552
+2026-11-17T14:03:16.761Z INFO  order placed request=r-b552 order=88212
+2026-11-17T14:03:43.405Z INFO  checkout started request=r-100b sku=4207 qty=3
+2026-11-17T14:03:43.443Z INFO  stock reserved, authorizing payment request=r-100b
+2026-11-17T14:03:44.312Z INFO  order placed request=r-100b order=88215
+2026-11-17T14:03:47.546Z INFO  checkout started request=r-be9c sku=8712 qty=2
+2026-11-17T14:03:47.576Z INFO  stock reserved, authorizing payment request=r-be9c
+2026-11-17T14:03:48.669Z INFO  order placed request=r-be9c order=88216
+2026-11-17T14:03:49.392Z INFO  checkout started request=r-b53f sku=8884 qty=1
+2026-11-17T14:03:49.418Z INFO  stock reserved, authorizing payment request=r-b53f
+2026-11-17T14:03:50.366Z INFO  order placed request=r-b53f order=88219
+2026-11-17T14:04:29.393Z INFO  checkout started request=r-4113 sku=3137 qty=3
+2026-11-17T14:04:29.420Z INFO  stock reserved, authorizing payment request=r-4113
+2026-11-17T14:04:30.377Z INFO  order placed request=r-4113 order=88220
+2026-11-17T14:04:42.164Z INFO  checkout started request=r-89ad sku=2923 qty=1
+2026-11-17T14:04:42.197Z INFO  stock reserved, authorizing payment request=r-89ad
+2026-11-17T14:04:43.251Z INFO  order placed request=r-89ad order=88223
+2026-11-17T14:04:46.041Z INFO  checkout started request=r-b5ac sku=1664 qty=2
+2026-11-17T14:04:46.061Z INFO  stock reserved, authorizing payment request=r-b5ac
+2026-11-17T14:04:47.074Z INFO  order placed request=r-b5ac order=88226
+2026-11-17T14:05:05.593Z INFO  checkout started request=r-7577 sku=1503 qty=3
+2026-11-17T14:05:09.856Z INFO  stock reserved, authorizing payment request=r-7577
+2026-11-17T14:05:10.595Z ERROR checkout failed request=r-7577: payments: deadline exceeded
+2026-11-17T14:05:12.954Z INFO  checkout started request=r-8711 sku=6135 qty=1
+2026-11-17T14:05:12.983Z INFO  stock reserved, authorizing payment request=r-8711
+2026-11-17T14:05:14.032Z INFO  order placed request=r-8711 order=88229
+2026-11-17T14:05:20.246Z INFO  checkout started request=r-1e71 sku=3472 qty=1
+2026-11-17T14:05:24.469Z INFO  stock reserved, authorizing payment request=r-1e71
+2026-11-17T14:05:25.248Z ERROR checkout failed request=r-1e71: payments: deadline exceeded
+2026-11-17T14:05:27.465Z INFO  checkout started request=r-831b sku=3875 qty=1
+2026-11-17T14:05:29.334Z INFO  stock reserved, authorizing payment request=r-831b
+2026-11-17T14:05:30.523Z INFO  order placed request=r-831b order=88230
+2026-11-17T14:05:34.410Z INFO  checkout started request=r-5fd3 sku=4929 qty=1
+2026-11-17T14:05:38.936Z INFO  stock reserved, authorizing payment request=r-5fd3
+2026-11-17T14:05:39.412Z ERROR checkout failed request=r-5fd3: payments: deadline exceeded
+2026-11-17T14:05:41.612Z INFO  checkout started request=r-f29a sku=1287 qty=1
+2026-11-17T14:05:41.644Z INFO  stock reserved, authorizing payment request=r-f29a
+2026-11-17T14:05:42.478Z INFO  order placed request=r-f29a order=88233
+2026-11-17T14:05:55.954Z INFO  checkout started request=r-8934 sku=6690 qty=2
+2026-11-17T14:05:58.363Z INFO  stock reserved, authorizing payment request=r-8934
+2026-11-17T14:05:58.492Z INFO  checkout started request=r-d444 sku=7020 qty=2
+2026-11-17T14:05:59.370Z INFO  order placed request=r-8934 order=88236
+2026-11-17T14:06:03.282Z INFO  stock reserved, authorizing payment request=r-d444
+2026-11-17T14:06:03.494Z ERROR checkout failed request=r-d444: payments: deadline exceeded
+2026-11-17T14:06:08.305Z INFO  checkout started request=r-66cd sku=8139 qty=3
+2026-11-17T14:06:13.013Z INFO  stock reserved, authorizing payment request=r-66cd
+2026-11-17T14:06:13.307Z ERROR checkout failed request=r-66cd: payments: deadline exceeded
+2026-11-17T14:06:25.324Z INFO  checkout started request=r-c8b8 sku=1198 qty=1
+2026-11-17T14:06:25.363Z INFO  stock reserved, authorizing payment request=r-c8b8
+2026-11-17T14:06:26.284Z INFO  order placed request=r-c8b8 order=88238
