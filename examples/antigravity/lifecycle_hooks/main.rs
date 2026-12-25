@@ -110,7 +110,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let fired: Arc<Mutex<Vec<&'static str>>> = Arc::default();
     let continuations = Arc::new(Mutex::new(0u32));
 
-    let mut agent = AntigravityAgent::builder()
+    let agent = AntigravityAgent::builder()
         .with_turn_timeout(Duration::from_secs(180))
         .with_api_key(api_key)
         .with_model(genai_rs::DEFAULT_MODEL)

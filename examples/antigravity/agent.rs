@@ -68,7 +68,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Spawn the harness: read-only built-ins plus our custom Rust tool.
     // Policies are evaluated Rust-side before every tool dispatch.
-    let mut agent = AntigravityAgent::builder()
+    let agent = AntigravityAgent::builder()
         .with_api_key(api_key)
         .with_model(genai_rs::DEFAULT_MODEL)
         .with_system_instructions(
@@ -147,17 +147,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
 
-    // Streaming: watch deltas and tool activity as the turn runs. The
-    // stream mutably borrows the agent, so scope it before shutdown.
+    // Streaming: watch deltas and tool activity as the turn runs.
     println!("\n--- Streaming turn ---");
     {
-        let mut stream = agent
-            .send_streaming("And what about Paris? One sentence.")
-            .await?;
-        while let Some(event) = stream.next().await {
+        let mut turn = agent.start_turn("And what about Paris? One sentence.");
+        while let Some(event) = turn.next().await {
             match event? {
-                AgentEvent::TextDelta(delta) => print!("{delta}"),
-                AgentEvent::ThinkingDelta(_) => print!("."),
+                AgentEvent::TextDelta { text, .. } => print!("{text}"),
+                AgentEvent::ThinkingDelta { .. } => print!("."),
                 AgentEvent::ToolCallDispatched { name, .. } => {
                     println!("\n[custom tool dispatched: {name}]");
                 }
@@ -165,7 +162,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     action, decision, ..
                 } => println!("\n[harness action ({decision:?}): {action:?}]"),
                 AgentEvent::Finished(_) => break,
-                AgentEvent::Error { message, severity } => {
+                AgentEvent::Error {
+                    message, severity, ..
+                } => {
                     eprintln!("\n[error ({severity:?}): {message}]");
                 }
                 _ => {}

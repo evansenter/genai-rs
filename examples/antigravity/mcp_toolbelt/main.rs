@@ -96,7 +96,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("=== MCP Toolbelt ===\n");
     println!("Serving tools from: {}\n", server_script.display());
 
-    let mut agent = AntigravityAgent::builder()
+    let agent = AntigravityAgent::builder()
         // Tighter than the 300s DEFAULT_TURN_TIMEOUT an unset budget now
         // resolves to: this example should fail fast, not sit for five
         // minutes. `without_turn_timeout()` is what opts out entirely.
@@ -131,10 +131,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut calls = Vec::new();
     let mut answer = String::new();
     {
-        let mut stream = agent
-            .send_streaming("What is the code for the flange, and how many are in stock?")
-            .await?;
-        while let Some(event) = stream.next().await {
+        let mut turn =
+            agent.start_turn("What is the code for the flange, and how many are in stock?");
+        while let Some(event) = turn.next().await {
             match event? {
                 AgentEvent::ToolAction {
                     action, decision, ..

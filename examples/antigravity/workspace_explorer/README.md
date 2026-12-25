@@ -67,7 +67,7 @@ LOUD_WIRE=1 cargo run --example workspace_explorer --features antigravity
 - Use policies **and** hooks: names for shape, content for judgement.
 - Each hook call runs on a thread of its own, bounded by the turn
   deadline — a slow hook spends the turn's budget.
-- `ToolAction` carries `trajectory_id`; with subagents running, that is what
+- `ToolAction` carries its `trajectory`; with subagents running, that is what
   distinguishes the parent's actions from a subagent's.
 - The harness's prompt lists the workspace roots, so the model knows the
   root path. Custom instructions (`SystemInstructions::custom`) replace that

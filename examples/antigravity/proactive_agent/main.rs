@@ -5,21 +5,16 @@
 //! fixed interval with no user turn behind it, which is the shape you want
 //! for a watcher — poll a queue, re-check a build, summarize what changed.
 //!
-//! The sharp edge, and the reason this example exists: **a trigger's turn
-//! runs unobserved.** The next `chat`/`send_streaming` halts it and
-//! discards its events, so a trigger can never surface as (or desync) your
-//! turn's response. Its effects on conversation history do persist — which
-//! is what makes triggers useful *and* what makes them easy to misread.
+//! A trigger's turn runs whether or not anything reads it, with its tools,
+//! hooks and policies. `background_turns` is a stream of the turns the agent
+//! starts itself, each with its origin, its events and its response. A
+//! `chat` sent meanwhile waits for the turn at work and gets its own answer.
 //!
 //! What this example demonstrates that the others don't:
 //!
 //! - **`add_trigger` / `TriggerConfig`** with a real interval.
-//! - **Counting deliveries** with a wire inspector, which sees every
-//!   `automatedTrigger` sent whether or not anything drives its turn.
-//!   (`next_trigger_turn` drives a trigger's turn and returns its response;
-//!   see `file_watcher`.)
-//! - **The discard boundary**: a `chat` after a trigger returns an answer
-//!   to *your* message, never the trigger's.
+//! - **`background_turns` beside `chat`**: one task reads the agent's own
+//!   turns while another talks to it.
 //! - **Idle-only delivery**: a firing due mid-turn is deferred, and missed
 //!   intervals collapse rather than queueing a backlog.
 //! - **Why the example opens with a turn**: on harness 0.1.10 and 0.1.18
@@ -52,14 +47,12 @@
 //! Opening turn: "Ready."
 //!
 //! Trigger registered: every 2s, "Check the sensor log..."
-//! Waiting for the first firing (fires after one interval, not immediately)...
-//! ✓ Trigger delivered after 0.1s
+//! [trigger] There is no real sensor log to check.
 //!
-//! --- A user turn now interrupts the trigger's turn ---
-//! Agent: The sensor log is a stand-in; nothing was actually read.
-//! ✓ The answer addresses the user's message, not the trigger's.
+//! You: Ignore the sensor log. In one sentence: what are you for?
+//! Agent: I watch for anomalies and tell you about them.
 //!
-//! Triggers delivered during this run: 2
+//! The agent ran 2 turns of its own meanwhile.
 //! ```
 
 #![allow(
@@ -68,10 +61,9 @@
     reason = "an example may stop on a missing key or a poisoned lock; the library may not"
 )]
 
-use genai_rs::antigravity::{AntigravityAgent, Capabilities, TriggerConfig};
-use genai_rs::wire::{WireEvent, WireInspector};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use futures_util::StreamExt;
+use genai_rs::antigravity::{AntigravityAgent, Capabilities, TriggerConfig, TurnOrigin};
+use std::time::Duration;
 
 /// The trigger's message. Distinct from anything the user says, so the
 /// two turns can be told apart in the transcript.
@@ -81,32 +73,7 @@ const TRIGGER_MESSAGE: &str = "Check the sensor log for anomalies and note anyth
 /// real watcher would use minutes, not seconds.
 const TRIGGER_INTERVAL: Duration = Duration::from_secs(2);
 
-/// Records every `automatedTrigger` the crate sends to the harness.
-///
-/// A trigger's turn produces no event on the agent's own stream unless
-/// `next_trigger_turn` drives it, so a wire inspector is how this example
-/// confirms one fired while it does not. This is also the shape you'd use
-/// to export trigger deliveries to metrics.
-#[derive(Debug, Default)]
-struct TriggerWatcher {
-    deliveries: Mutex<Vec<String>>,
-}
-
-impl WireInspector for TriggerWatcher {
-    fn on_event(&self, event: &WireEvent) {
-        if let WireEvent::WsSend { payload, .. } = event
-            && let Some(message) = payload.get("automatedTrigger").and_then(|v| v.as_str())
-        {
-            self.deliveries.lock().unwrap().push(message.to_string());
-        }
-    }
-}
-
-impl TriggerWatcher {
-    fn count(&self) -> usize {
-        self.deliveries.lock().unwrap().len()
-    }
-}
+const QUESTION: &str = "Ignore the sensor log. In one sentence: what are you for?";
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -123,9 +90,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     println!("=== Proactive Agent ===\n");
 
-    let watcher = Arc::new(TriggerWatcher::default());
-
-    let mut agent = AntigravityAgent::builder()
+    let agent = AntigravityAgent::builder()
         // Tighter than the 300s DEFAULT_TURN_TIMEOUT an unset budget now
         // resolves to: this example should fail fast, not sit for five
         // minutes. `without_turn_timeout()` is what opts out entirely.
@@ -138,7 +103,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .with_capabilities(Capabilities::none())
         .add_trigger(TriggerConfig::new(TRIGGER_MESSAGE, TRIGGER_INTERVAL))
-        .add_wire_inspector(Arc::clone(&watcher) as Arc<dyn WireInspector>)
         .spawn()
         .await?;
 
@@ -165,50 +129,46 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         TRIGGER_INTERVAL.as_secs(),
         TRIGGER_MESSAGE
     );
-    println!("Waiting for the first firing (fires after one interval, not immediately)...");
 
-    // Poll rather than sleeping a fixed amount: delivery is "after the
-    // interval, once idle", which is a lower bound and not a promise.
-    let started = Instant::now();
-    let deadline = started + Duration::from_secs(30);
-    while watcher.count() == 0 && Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    if watcher.count() == 0 {
+    // Reads every turn the agent starts itself, for as long as the session
+    // lasts, and says when each one ended.
+    let mut turns = agent.background_turns();
+    let (ended, mut endings) = tokio::sync::mpsc::unbounded_channel();
+    let reader = tokio::spawn(async move {
+        let mut finished = 0;
+        while let Some(turn) = turns.next().await {
+            let from_trigger = *turn.origin() == TurnOrigin::Trigger;
+            // The last one may be cut off by the shutdown below.
+            let Ok(response) = turn.response().await else {
+                break;
+            };
+            println!("[trigger] {}", response.text().trim());
+            finished += 1;
+            let _ = ended.send(from_trigger && !response.text().trim().is_empty());
+        }
+        finished
+    });
+
+    let first = tokio::time::timeout(Duration::from_secs(60), endings.recv()).await;
+    if !matches!(first, Ok(Some(true))) {
         agent.shutdown().await?;
-        return Err("no trigger delivered within 30s — check the interval and \
-                    that the agent stayed idle"
-            .into());
+        return Err("no trigger's turn came back with an answer within 60s".into());
     }
-    println!(
-        "✓ Trigger delivered after {:.1}s",
-        started.elapsed().as_secs_f64()
-    );
 
-    // ---------------------------------------------------------------
-    // The discard boundary. The trigger's turn may still be running; this
-    // `chat` halts it and throws its events away before sending. The
-    // answer below is to *this* message — a trigger's output can never
-    // arrive here.
-    // ---------------------------------------------------------------
-    println!("\n--- A user turn now interrupts the trigger's turn ---");
-    let response = agent
-        .chat("Ignore the sensor log. In one sentence: what are you for?")
-        .await?;
-    let answer = response.text().trim().to_string();
+    // The trigger keeps firing. The question waits for a turn at work, and
+    // its answer is its own.
+    println!("\nYou: {QUESTION}");
+    let response = agent.chat(QUESTION).await?;
+    let answer = response.text().trim();
     println!("Agent: {answer}");
 
-    if answer.is_empty() {
-        agent.shutdown().await?;
-        return Err("the user turn returned no text — a trigger turn may have desynced it".into());
-    }
-    println!("✓ The answer addresses the user's message, not the trigger's.");
-
-    println!("\nTriggers delivered during this run: {}", watcher.count());
-
-    // shutdown() stops the trigger tasks; so does dropping the agent. No
-    // timer outlives the session either way.
+    // shutdown() stops the trigger and ends the stream of turns; so does
+    // dropping the agent.
     agent.shutdown().await?;
-
+    let finished = reader.await?;
+    if answer.is_empty() {
+        return Err("the user's turn returned no text".into());
+    }
+    println!("\nThe agent ran {finished} turns of its own meanwhile.");
     Ok(())
 }

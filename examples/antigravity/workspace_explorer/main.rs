@@ -16,7 +16,7 @@
 //!   (rather than being merely enabled).
 //! - **Typed [`ToolAction`] observation** — matching the streamed action
 //!   variants to build an audit trail, including `decision` (was it
-//!   allowed or denied?) and `trajectory_id` (whose action was it?).
+//!   allowed or denied?) and `trajectory` (whose action was it?).
 //! - **A live `on_pre_tool` gate** — a hook that denies by *content*, not
 //!   just by tool name, which is the thing a static policy cannot express.
 //! - **`on_post_tool`** — recording what each custom call actually
@@ -134,7 +134,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let hook_audit = Arc::clone(&audit);
     let post_audit = Arc::clone(&audit);
 
-    let mut agent = AntigravityAgent::builder()
+    let agent = AntigravityAgent::builder()
         // Tighter than the 300s DEFAULT_TURN_TIMEOUT an unset budget now
         // resolves to. Set one deliberately either way: with no budget at
         // all — `without_turn_timeout()` — a turn that never ends (a
@@ -228,11 +228,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     println!("--- Exploring ---");
     {
-        let mut stream = agent
-            .send_streaming("Explore this workspace and record what you find.")
-            .await?;
+        let mut turn = agent.start_turn("Explore this workspace and record what you find.");
 
-        while let Some(event) = stream.next().await {
+        while let Some(event) = turn.next().await {
             match event? {
                 // The typed action surface: every harness-executed builtin
                 // arrives here with its decision and originating trajectory.
@@ -262,7 +260,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .push(Audit::HarnessAction { name, allowed });
                 }
                 AgentEvent::Finished(_) => break,
-                AgentEvent::Error { message, severity } => {
+                AgentEvent::Error {
+                    message, severity, ..
+                } => {
                     eprintln!("[error ({severity:?})] {message}");
                 }
                 _ => {}

@@ -16,7 +16,7 @@
 //! - A custom `#[tool]` function shared with a subagent
 //! - Subagent registration (`add_subagent` + `BuiltinTool::InvokeSubagent`)
 //! - Structured output via `with_response_schema` (the `finish` tool schema)
-//! - Live step streaming (`send_streaming` + `AgentEvent`)
+//! - Live step streaming (`start_turn` + `AgentEvent`)
 //!
 //! ## Things to know
 //!
@@ -201,7 +201,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         )
         .add_tool("classify_severity");
 
-    let mut agent = AntigravityAgent::builder()
+    let agent = AntigravityAgent::builder()
         .with_api_key(api_key)
         .with_model(genai_rs::DEFAULT_MODEL)
         .with_system_instructions(AUDITOR_INSTRUCTIONS)
@@ -289,8 +289,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
     // delegation, custom-tool dispatches, and the final structured report.
     let mut final_response = None;
     {
-        let mut stream = agent.send_streaming(AUDIT_TASK).await?;
-        while let Some(event) = stream.next().await {
+        let mut turn = agent.start_turn(AUDIT_TASK);
+        while let Some(event) = turn.next().await {
             match event? {
                 AgentEvent::ToolAction {
                     action, decision, ..
@@ -298,16 +298,18 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 AgentEvent::ToolCallDispatched { name, .. } => {
                     println!("[custom tool dispatched] {name}");
                 }
-                AgentEvent::ThinkingDelta(_) => {
+                AgentEvent::ThinkingDelta { .. } => {
                     // Progress dots keep the stream visibly alive.
                     print!(".");
                     stdout().flush()?;
                 }
-                AgentEvent::TextDelta(_) => {}
+                AgentEvent::TextDelta { .. } => {}
                 // Severe errors are serious but do NOT end the turn (a
                 // turn-ending failure surfaces as AntigravityError instead);
                 // transient ones are harness-internal noise safe to ignore.
-                AgentEvent::Error { message, severity } => match severity {
+                AgentEvent::Error {
+                    message, severity, ..
+                } => match severity {
                     ErrorSeverity::Severe => eprintln!("[harness error] {message}"),
                     _ => eprintln!("[harness noise] {message}"),
                 },

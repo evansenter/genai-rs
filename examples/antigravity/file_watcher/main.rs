@@ -3,8 +3,8 @@
 //! `triggers::on_file_change` watches a directory and, when files change,
 //! sends the agent a message your callback builds from the changes. The
 //! turn that message starts is the agent's own, with no `chat` behind it;
-//! `next_trigger_turn` waits for it, drives it and returns its response,
-//! so a program can act on what the agent made of the change.
+//! `background_turns` yields it, so a program can act on what the agent
+//! made of the change.
 //!
 //! Here the watched directory is an inbox. The example drops a request
 //! file into it, the watch reports it, and the agent reads the file and
@@ -18,8 +18,8 @@
 //!   file written right after `spawn()` is reported.
 //! - Changes during a turn are batched and delivered after it. Returning
 //!   `None` from the callback skips a batch (here: deletions only).
-//! - Without `next_trigger_turn`, a trigger's turn runs unobserved and the
-//!   next `chat` discards its events (see `proactive_agent`).
+//! - The turn runs whether or not anything reads it. Subscribe with
+//!   `background_turns` before the change to be sure to see it.
 //! - `add_custom_trigger` takes any `FnOnce(TriggerContext) -> Future`;
 //!   `on_file_change` is one such trigger, `TriggerContext::send` the way to
 //!   write your own.
@@ -51,6 +51,7 @@
     reason = "an example may stop on a missing key or a poisoned lock; the library may not"
 )]
 
+use futures_util::StreamExt;
 use genai_rs::antigravity::triggers::{self, FileChangeKind};
 use genai_rs::antigravity::{AntigravityAgent, Capabilities};
 use std::sync::{Arc, Mutex};
@@ -84,7 +85,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Every change the watch reported, checked at the end.
     let reported: Arc<Mutex<Vec<String>>> = Arc::default();
 
-    let mut agent = AntigravityAgent::builder()
+    let agent = AntigravityAgent::builder()
         .with_turn_timeout(Duration::from_secs(120))
         .with_api_key(api_key)
         .with_model(genai_rs::DEFAULT_MODEL)
@@ -124,12 +125,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .spawn()
         .await?;
 
+    let mut turns = agent.background_turns();
     std::fs::write(inbox.join("request-1042.txt"), REQUEST)?;
     println!("Wrote inbox/request-1042.txt");
 
-    let turn = agent.next_trigger_turn(Duration::from_secs(30)).await;
+    let turn = tokio::time::timeout(Duration::from_secs(30), turns.next())
+        .await
+        .map_err(|_| "no turn started within 30s of the file change")?
+        .ok_or("the session ended before the file change started a turn")?;
+    let response = turn.response().await?;
     agent.shutdown().await?;
-    let response = turn?.ok_or("no turn started within 30s of the file change")?;
 
     let answer = response.text().trim().to_string();
     println!("\nAgent: {answer}");

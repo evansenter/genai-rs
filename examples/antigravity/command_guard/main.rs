@@ -115,7 +115,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let scratch = root.join("scratch.tmp");
     std::fs::write(&scratch, "temporary\n")?;
 
-    let mut agent = AntigravityAgent::builder()
+    let agent = AntigravityAgent::builder()
         .with_turn_timeout(Duration::from_secs(120))
         .with_api_key(api_key)
         .with_model(genai_rs::DEFAULT_MODEL)
@@ -140,13 +140,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut allowed = 0;
     let mut answer = String::new();
     {
-        let mut stream = agent
-            .send_streaming(&format!(
-                "In {}, delete scratch.tmp, then tell me how many lines data.txt has.",
-                root.display()
-            ))
-            .await?;
-        while let Some(event) = stream.next().await {
+        let mut turn = agent.start_turn(format!(
+            "In {}, delete scratch.tmp, then tell me how many lines data.txt has.",
+            root.display()
+        ));
+        while let Some(event) = turn.next().await {
             match event? {
                 AgentEvent::ToolAction {
                     action, decision, ..

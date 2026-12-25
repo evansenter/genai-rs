@@ -9,16 +9,15 @@ is injected on a fixed interval with no user behind it — the shape you
 want for a watcher that polls a queue, re-checks a build, or summarizes
 what changed.
 
-This example registers a 2s trigger, waits for the first delivery, then
-issues a user turn that interrupts the trigger's turn.
+This example registers a 2s trigger, reads the turns it starts through
+`background_turns`, and asks the agent a question of its own meanwhile.
 
 ## What it covers that the other examples don't
 
 | Surface | Why it matters |
 |---------|----------------|
 | `add_trigger` / `TriggerConfig` | Work on a timer, with no request behind it (`add_custom_trigger` takes any other source) |
-| Wire inspector on `automatedTrigger` | Counts deliveries whether or not anything drives their turns |
-| The discard boundary | A `chat` after a trigger answers *your* message, never the trigger's |
+| `background_turns` beside `chat` | One task reads the agent's own turns while another talks to it |
 
 ## Running
 
@@ -39,10 +38,8 @@ LOUD_WIRE=automatedTrigger,summary cargo run --example proactive_agent --feature
   bounds: 0 vs 0`) and closed the WebSocket, killing the session. The
   example still opens with a turn, which also gives the trigger turns a
   conversation to build on.
-- **A trigger's turn is surfaced only on request.** Unless
-  `next_trigger_turn` drives it (see `file_watcher`), its text never
-  reaches you; the next `chat`/`send_streaming` halts it and discards its
-  events.
+- **A trigger's turn runs whether or not anything reads it.** What it says
+  reaches you only through `background_turns`, from the call on.
 - **Delivery is idle-only.** A firing due mid-turn is deferred, and missed
   intervals collapse into one — there is no backlog.
 - **The first firing is after one interval**, not at spawn.
