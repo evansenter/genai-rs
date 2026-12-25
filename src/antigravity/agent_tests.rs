@@ -50,12 +50,14 @@ pub(super) fn fake_harness(dir: &std::path::Path, port: u16) -> std::path::PathB
 /// The stand-in harness's WebSocket: answers the conversation's
 /// initialization and sends `then`, then never reads again, as a wedged
 /// harness does. It says so on `sent`, and holds the connection until
-/// `release` resolves.
+/// `release` resolves, sending `forever`, if any, every
+/// [`STREAM_INTERVAL`] meanwhile.
 async fn answer_init_then_stop_reading(
     listener: tokio::net::TcpListener,
     then: Vec<Message>,
+    forever: Option<Message>,
     sent: tokio::sync::oneshot::Sender<()>,
-    release: tokio::sync::oneshot::Receiver<()>,
+    mut release: tokio::sync::oneshot::Receiver<()>,
 ) {
     let (socket, _) = listener.accept().await.unwrap();
     let mut ws = tokio_tungstenite::accept_async(socket).await.unwrap();
@@ -68,8 +70,23 @@ async fn answer_init_then_stop_reading(
         ws.send(message).await.unwrap();
     }
     let _ = sent.send(());
+    if let Some(message) = forever {
+        while tokio::time::timeout(STREAM_INTERVAL, &mut release)
+            .await
+            .is_err()
+        {
+            if ws.send(message.clone()).await.is_err() {
+                return;
+            }
+        }
+        return;
+    }
     let _ = release.await;
 }
+
+/// How often a peer that never stops streaming sends an event: well inside
+/// [`HALT_DRAIN_SILENCE`], so a drain never sees it go quiet.
+const STREAM_INTERVAL: Duration = Duration::from_millis(100);
 
 /// A harness message, as the stand-in's peer sends it.
 fn text(event: &serde_json::Value) -> Message {
@@ -102,13 +119,23 @@ impl Stalled {
     /// does, by when it has been waiting in the socket on the real clock
     /// (the stderr wait below), so a paused clock cannot outrun it.
     async fn spawn_then(builder: AgentBuilder, then: Vec<Message>) -> Self {
+        Self::spawn_with(builder, then, None).await
+    }
+
+    /// As [`spawn_then`](Self::spawn_then), with the peer then sending
+    /// `forever` every [`STREAM_INTERVAL`] until it is let go.
+    async fn spawn_with(
+        builder: AgentBuilder,
+        then: Vec<Message>,
+        forever: Option<Message>,
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let listener = tokio::net::TcpListener::bind("localhost:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let (release, released) = tokio::sync::oneshot::channel();
         let (sent, all_sent) = tokio::sync::oneshot::channel();
         let peer = tokio::spawn(answer_init_then_stop_reading(
-            listener, then, sent, released,
+            listener, then, forever, sent, released,
         ));
         let agent = builder
             .with_harness_path(fake_harness(dir.path(), port))
@@ -694,4 +721,87 @@ fn test_halting_an_earlier_turn_counts_against_the_turn_deadline() {
         .find(|m| m.contains("did not take the halt request"))
         .unwrap_or_else(|| panic!("no halt warning: {logged:?}"));
     assert!(halt.contains("the turn's deadline"), "{halt}");
+}
+
+#[tokio::test]
+async fn test_a_stale_turn_that_never_goes_quiet_is_cut_at_the_deadline() {
+    // #572: each read of the drain waits for a silence, capped by the
+    // deadline. Without the cap, a stale turn that keeps sending holds the
+    // next turn for good.
+    let short = Duration::from_secs(2);
+    let builder = AntigravityAgent::builder().with_turn_timeout(short);
+    let mut stalled = Stalled::spawn_with(builder, Vec::new(), Some(text(&running_update()))).await;
+    let agent = &mut stalled.agent;
+
+    // The drain's own budget.
+    let started = tokio::time::Instant::now();
+    let drained = tokio::time::timeout(GUARD, agent.halt_and_drain("testing", None))
+        .await
+        .expect("the drain gives up rather than hanging");
+    let elapsed = started.elapsed();
+    assert!(!drained, "the peer never went quiet");
+    assert!(
+        elapsed >= HALT_DRAIN_BUDGET && elapsed < HALT_DRAIN_BUDGET + Duration::from_secs(1),
+        "{elapsed:?}"
+    );
+
+    // The next turn's deadline, which comes first.
+    agent.turn_unfinished = true;
+    let started = tokio::time::Instant::now();
+    let result = TurnCall::Chat.make(agent).await;
+    let elapsed = started.elapsed();
+    assert!(timed_out_at(&result, short), "{result:?}");
+    assert!(
+        elapsed >= short && elapsed < short + Duration::from_secs(1),
+        "{elapsed:?}"
+    );
+    stalled.finish().await;
+}
+
+#[tokio::test]
+async fn test_next_trigger_turn_discards_an_abandoned_turn_first() {
+    // #537: what was left of the abandoned turn came back as a trigger's.
+    let sends = Arc::new(Sends::default());
+    let builder = AntigravityAgent::builder().add_wire_inspector(sends.clone());
+    let finished = serde_json::json!({"trajectoryStateUpdate": {
+        "trajectoryId": "stalled", "state": "STATE_FULLY_IDLE"
+    }});
+    let then = vec![text(&running_update()), text(&finished)];
+    let mut stalled = Stalled::spawn_then(builder, then).await;
+    let agent = &mut stalled.agent;
+    sends.take();
+
+    agent.turn_unfinished = true;
+    let turn = tokio::time::timeout(GUARD, agent.next_trigger_turn(TRIGGER_WAIT))
+        .await
+        .expect("next_trigger_turn gives up rather than hanging")
+        .expect("no error");
+    assert!(turn.is_none(), "the abandoned turn's remainder: {turn:?}");
+    assert_eq!(sends.take(), ["haltRequest"]);
+    assert!(!agent.turn_unfinished);
+    assert!(*agent.idle.borrow(), "triggers may be delivered again");
+
+    // Nothing is left to halt.
+    TurnCall::NextTriggerTurn.make(agent).await.unwrap();
+    assert_eq!(sends.take(), Vec::<String>::new());
+    stalled.finish().await;
+}
+
+#[tokio::test]
+async fn test_a_trigger_turns_first_event_is_handled_within_the_deadline() {
+    // #537: only the events after the first were, so a hook the first one
+    // ran could hold the call for good.
+    let turn_timeout = Duration::from_secs(10);
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let released = std::sync::Mutex::new(released);
+    let builder = AntigravityAgent::builder()
+        .with_turn_timeout(turn_timeout)
+        .on_post_tool(move |_| {
+            let _ = released.lock().unwrap().recv();
+        });
+    let mut stalled = Stalled::spawn_then(builder, vec![text(&post_tool_request())]).await;
+    let result = TurnCall::NextTriggerTurn.make(&mut stalled.agent).await;
+    assert!(timed_out_at(&result, turn_timeout), "{result:?}");
+    drop(release);
+    stalled.finish().await;
 }

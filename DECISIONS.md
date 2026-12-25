@@ -1609,8 +1609,10 @@ next `chat` or `send_streaming`, the harness keeps working on an abandoned
 turn (a slow model call, or builtins the turn goes on to run), and the call
 after a turn that failed on this side takes half a second longer.
 `cancel_handle()` remains the way to stop a turn at once and keep its
-partial output. `next_trigger_turn` does not halt an abandoned turn first:
-it consumes what is left of it. The scripted cancel tests count halts: a
+partial output. `next_trigger_turn` halts and drains an abandoned turn too,
+before it waits (#537): consuming what was left of it returned it as a
+trigger's, and a hung tool in it blocked every trigger until the next
+`chat`. The scripted cancel tests count halts: a
 halt after a turn that ended in any of those three ways fails them.
 
 ---
@@ -4414,3 +4416,13 @@ unchanged. Per D-011:
 | Was in | Now in |
 |--------|--------|
 | `StepError`, `FunctionResultPayload`, `src/steps/mod.rs` | `src/steps/payload.rs` |
+
+## D-082 — The trigger turn code has its own file (2026-12-25)
+
+**Decision.** Halting an abandoned turn in `next_trigger_turn` (#537) put
+`src/antigravity/agent.rs` over D-014's 800 lines, so the trigger turn code
+moved out. Its public path is unchanged. Per D-011:
+
+| Was in | Now in |
+|--------|--------|
+| `next_trigger_turn`, `trigger_delivery`, `src/antigravity/agent.rs` | `src/antigravity/agent/trigger_turn.rs` |

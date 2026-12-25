@@ -160,8 +160,9 @@ impl Session {
                 }
                 Err(e) if attempt + 1 < CONNECT_ATTEMPTS => {
                     tracing::debug!(
-                        "harness WebSocket connect attempt {} failed: {e}",
-                        attempt + 1
+                        "harness WebSocket connect attempt {} failed: {}",
+                        attempt + 1,
+                        crate::errors::ErrorChain(&e)
                     );
                     tokio::time::sleep(CONNECT_BASE_DELAY * 2u32.pow(attempt)).await;
                     attempt += 1;

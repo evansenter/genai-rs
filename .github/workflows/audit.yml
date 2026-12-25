@@ -51,6 +51,22 @@ jobs:
           look for the per-advisory issues instead; this issue tracks the
           monitoring, not the finding."
 
+      # On a push, audit-check fails on an advisory instead of filing it, and
+      # nothing waits on a push to main (#542). An issue of its own, so a
+      # green scheduled run does not close it.
+      - name: Escalate a failing push to main
+        if: failure() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          SELF_WORKFLOW_NAME: ${{ github.workflow }}
+          ESCALATION_TRIGGER: push
+        run: |
+          .github/scripts/report_scheduled_failure.sh "$SELF_WORKFLOW_NAME" "$RUN_URL" \
+            "A push that touched \`Cargo.toml\` or \`Cargo.lock\` failed the audit. On a
+          push \`audit-check\` fails on an advisory rather than opening an issue
+          for it, so this is probably one: the run log names it."
+
       # `schedule` only: audit-check takes a different branch on other events,
       # and a run may close the issue only if it exercises the path that opened
       # it.
@@ -59,4 +75,12 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SELF_WORKFLOW_NAME: ${{ github.workflow }}
+        run: .github/scripts/resolve_scheduled_failure.sh "$SELF_WORKFLOW_NAME"
+
+      - name: Clear the push failure issue once a push recovers
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SELF_WORKFLOW_NAME: ${{ github.workflow }}
+          ESCALATION_TRIGGER: push
         run: .github/scripts/resolve_scheduled_failure.sh "$SELF_WORKFLOW_NAME"

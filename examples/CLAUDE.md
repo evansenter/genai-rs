@@ -14,7 +14,10 @@ run it before committing a change to it. A subset is smoke-run in CI
   substitute `unwrap_or` defaults for missing data. If the example's point
   depends on something happening (a tool was called, a signed thought was
   replayed), check it and return an error if it didn't — never print a
-  warning and exit 0.
+  warning and exit 0. Two errors are printed instead: a cleanup that fails
+  after the run's own result, which must not replace that result
+  (`file_search`), and a transient error in a poll or retry loop, which
+  carries on (`deep_research`).
 - **Print results, not commentary.** No closing banners ("Example Complete"),
   no printed wire walkthroughs ("What you'll see with LOUD_WIRE=1"), no
   printed advice lists ("Production considerations"). Constraints a reader

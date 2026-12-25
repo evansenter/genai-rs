@@ -267,6 +267,53 @@ async fn assert_next_turns_survive(blocker: Blocker, abandon: Abandon) {
     agent.shutdown().await.expect("shutdown");
 }
 
+/// `next_trigger_turn` after an abandoned turn halts it and waits for a
+/// trigger's (#537): it returned what was left of the abandoned one, or, as
+/// here, waited on its hung tool while triggers stayed blocked.
+#[tokio::test]
+#[ignore = "Requires localharness binary"]
+async fn test_scripted_next_trigger_turn_after_an_abandoned_chat_returns_the_triggers() {
+    let halts = Halts::default();
+    let _recording = halts.install();
+    let started = Started::default();
+    let hanging_call = ModelTurn::call("hanging_tool", json!({}));
+    let fake = FakeGemini::routed(move |request, _| reply_to(&request.json(), &hanging_call)).await;
+    let (fire, fired) = tokio::sync::oneshot::channel::<()>();
+    let mut agent = scripted_agent(&fake)
+        .add_tool_service(Arc::new(HangingService(started.clone())))
+        .add_custom_trigger(|ctx| async move {
+            let _ = fired.await;
+            ctx.send(SECOND).await
+        })
+        .spawn()
+        .await
+        .expect("spawn");
+    {
+        let mut chat = std::pin::pin!(agent.chat(FIRST));
+        poll_until_started(chat.as_mut(), &started).await;
+    }
+    assert_eq!(halts.take(), Vec::<String>::new());
+
+    // No trigger has fired: the abandoned turn is discarded, not returned.
+    let turn = agent
+        .next_trigger_turn(Duration::from_millis(100))
+        .await
+        .expect("no error");
+    assert!(turn.is_none(), "{turn:?}");
+    assert_eq!(halts.take().len(), 1);
+
+    // The trigger's own turn comes back, with no second halt.
+    fire.send(()).unwrap();
+    let response = agent
+        .next_trigger_turn(NEXT_TURN_LIMIT)
+        .await
+        .expect("trigger turn")
+        .expect("the trigger started a turn");
+    assert_eq!(response.text(), SECOND_REPLY);
+    assert_eq!(halts.take(), Vec::<String>::new());
+    agent.shutdown().await.expect("shutdown");
+}
+
 /// A turn the harness itself ended with an error is over. A pre-turn hook's
 /// denial cancels the trajectory; the next chat gets its reply without a
 /// halt.
