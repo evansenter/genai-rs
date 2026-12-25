@@ -299,11 +299,23 @@ impl<'a> InteractionBuilder<'a> {
     /// the loop runs an added function when it is a `#[tool]` function or
     /// one of the tool service's.
     ///
+    /// On a turn that also has
+    /// [`with_previous_interaction()`](Self::with_previous_interaction), the
+    /// API refuses a change of `tools`. If you set no tools, the loop reads
+    /// the previous interaction first, one extra GET, and sends its `tools`
+    /// unchanged, built-in ones included, instead of declaring the functions
+    /// it finds. All of those can still run, but the model knows of one that
+    /// was never declared only if a system input adds it. If you set tools,
+    /// send exactly the previous turn's, any tool service functions included:
+    /// the loop declares the ones that are missing.
+    ///
     /// # Errors
     ///
     /// `build()` returns [`GenaiError::InvalidInput`](crate::GenaiError::InvalidInput)
-    /// when this turn has no user input: none at all, or a history that ends
-    /// in another step, such as a function result.
+    /// when the `SystemInput` is empty, when this turn has no user input (none
+    /// at all, or a history that ends in another step, such as a function
+    /// result), or when the history already has a system input directly before
+    /// that user input.
     ///
     /// # Example
     ///

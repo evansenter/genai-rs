@@ -663,3 +663,73 @@ fn test_conversation_builder_system() {
         ["user_input", "model_output", "system_input", "user_input"]
     );
 }
+
+/// The API answers `400 system_input content cannot be empty.`
+#[test]
+fn test_with_system_input_refuses_an_empty_one() {
+    let client = create_test_client();
+    let build = |system: crate::SystemInput| {
+        client
+            .interaction()
+            .with_model(crate::DEFAULT_MODEL)
+            .with_system_input(system)
+            .with_text("Hi")
+            .build()
+    };
+    let err = build(crate::SystemInput::new()).unwrap_err();
+    assert!(
+        matches!(&err, crate::GenaiError::InvalidInput(m) if m.contains("empty SystemInput")),
+        "{err:?}"
+    );
+    // Any one part is enough.
+    let function = crate::FunctionDeclaration::builder("f").build();
+    for system in [
+        crate::SystemInput::from("Reply in French."),
+        crate::SystemInput::new().add_function(function),
+        crate::SystemInput::new().remove_function("f"),
+    ] {
+        build(system).unwrap();
+    }
+}
+
+/// The API answers `400 Exactly one system_input step permitted per turn.`
+#[test]
+fn test_with_system_input_refuses_a_second_one_on_the_turn() {
+    let client = create_test_client();
+    let start = || {
+        client
+            .interaction()
+            .with_model(crate::DEFAULT_MODEL)
+            .with_system_input("Reply in French.")
+    };
+    for builder in [
+        start().conversation().system("Be brief.").user("Hi").done(),
+        start()
+            .with_history(vec![Step::system_input("Be brief.")])
+            .with_text("Hi"),
+    ] {
+        let err = builder.build().unwrap_err();
+        assert!(
+            matches!(&err, crate::GenaiError::InvalidInput(m) if m.contains("already has a system input")),
+            "{err:?}"
+        );
+    }
+    // One on an earlier turn is fine.
+    let earlier = start()
+        .conversation()
+        .system("Be brief.")
+        .user("Hi")
+        .model("Hello!")
+        .user("And you?")
+        .done();
+    assert_eq!(
+        input_types(earlier),
+        [
+            "system_input",
+            "user_input",
+            "model_output",
+            "system_input",
+            "user_input"
+        ]
+    );
+}

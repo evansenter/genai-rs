@@ -26,7 +26,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that adds and removes functions, from this turn on. Later turns keep it
   without sending it again. In a history, use `Step::system_input()` or
   `conversation().system()`; it reads back as `Step::SystemInput`. Newer
-  models only: see `docs/CONVERSATIONS.md`.
+  models only: see `docs/CONVERSATIONS.md`. An auto-function turn that has
+  both a system input and a previous interaction, and sets no tools, first
+  reads that interaction and repeats its `tools`, since the API refuses a
+  change of them there: see `docs/FUNCTION_CALLING.md`.
 - **Function arguments as they are written**:
   `with_stream_function_call_arguments(true)` streams a long argument in
   pieces instead of one delta at the end. A call that does not stream returns

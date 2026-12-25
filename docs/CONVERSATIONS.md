@@ -135,7 +135,9 @@ What the API accepts ([live record](INTERACTIONS_API_GAP.md#system-input-live-20
   function that is already active cannot be added, and one that is not cannot
   be removed.
 - **Chained turns:** send the same `tools` as the turn before. Changing them
-  in a request that has a system input is refused.
+  in a request that has a system input is refused. The auto-function loops
+  [see to it](FUNCTION_CALLING.md#adding-a-function-mid-conversation) when you
+  set no tools.
 
 It takes precedence over a conflicting `with_system_instruction()`.
 

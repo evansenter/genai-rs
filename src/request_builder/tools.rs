@@ -144,7 +144,8 @@ impl<'a> InteractionBuilder<'a> {
     /// always declared to the model, alongside any tools set explicitly. When
     /// no tools are set, `#[tool]` functions from the global registry are
     /// declared too; a service function shadows a registry one of the same
-    /// name.
+    /// name. A chained turn with a system input declares the previous turn's
+    /// tools instead: see [`with_system_input()`](Self::with_system_input).
     ///
     /// # Example
     ///

@@ -29,7 +29,8 @@ use super::Step;
 ///   function results.
 /// - Only functions can be added or removed, not built-in tools. Adding one
 ///   that is already declared, or removing one that is not, is a 400.
-/// - On a chained turn, `tools` must be the same as on the turn before.
+/// - On a chained turn, `tools` must be the same as on the turn before, order
+///   included. The auto-function loops see to it when you set none.
 ///
 /// # Example
 ///
@@ -56,10 +57,17 @@ pub struct SystemInput {
 
 impl SystemInput {
     /// Creates an empty system input. The API refuses one that is still
-    /// empty when sent.
+    /// empty when sent, and
+    /// [`with_system_input()`](crate::InteractionBuilder::with_system_input)
+    /// fails at `build()`.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Whether it holds nothing to send.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.content.is_empty() && self.added_tools.is_empty() && self.removed_tools.is_empty()
     }
 
     /// Sets the instructions to one block of text, replacing any set

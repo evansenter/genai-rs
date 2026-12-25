@@ -274,6 +274,11 @@ impl<'a> InteractionBuilder<'a> {
             ));
         }
 
+        // Found here, before the loop may read the previous interaction.
+        if self.max_function_call_loops == 0 {
+            return Err(auto_functions::no_loops_allowed());
+        }
+
         Ok(())
     }
 
@@ -451,7 +456,8 @@ impl<'a> InteractionBuilder<'a> {
     /// - A continuation token is set without input and without a previous
     ///   interaction id
     /// - `with_content()` was given no content blocks (and no `with_text()`)
-    /// - `with_system_input()` was set and this turn has no user input
+    /// - `with_system_input()` was set to an empty `SystemInput`, or this turn
+    ///   has no user input, or its history already has a system input there
     /// - Neither model nor agent was specified
     /// - Both model and agent were specified (mutually exclusive)
     pub fn build(self) -> Result<InteractionRequest, GenaiError> {
@@ -593,6 +599,14 @@ fn place_system_input(
     input: Option<InteractionInput>,
     system: SystemInput,
 ) -> Result<InteractionInput, GenaiError> {
+    // The API refuses both of these too, a round trip later.
+    if system.is_empty() {
+        return Err(GenaiError::InvalidInput(
+            "with_system_input() was given an empty SystemInput. Give it instructions, or a \
+             function to add or remove, or leave the call out."
+                .to_string(),
+        ));
+    }
     let system = Step::system_input(system);
     let steps = match input {
         Some(InteractionInput::Text(text)) => vec![system, Step::user_text(text)],
@@ -600,7 +614,16 @@ fn place_system_input(
         Some(InteractionInput::Steps(mut steps))
             if matches!(steps.last(), Some(Step::UserInput { .. })) =>
         {
-            steps.insert(steps.len() - 1, system);
+            let at = steps.len() - 1;
+            if at > 0 && matches!(steps[at - 1], Step::SystemInput { .. }) {
+                return Err(GenaiError::InvalidInput(
+                    "with_system_input() was set, and the history already has a system input \
+                     directly before this turn's user input. The API takes one per turn: put \
+                     everything in one SystemInput."
+                        .to_string(),
+                ));
+            }
+            steps.insert(at, system);
             steps
         }
         Some(InteractionInput::Steps(_)) | None => {

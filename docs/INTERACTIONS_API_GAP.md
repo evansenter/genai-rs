@@ -906,6 +906,19 @@ is under Step in `docs/ENUM_WIRE_FORMATS.md`.
   tools when using system_input with previous_interaction_id. ...`). A
   chained turn without a system input may declare an added function in
   `tools`.
+- **What counts as different `tools`**: the same functions in another order,
+  one left out, a changed description, an empty or absent list after a
+  declared one, a declared one after none, and the functions without the
+  `google_search` declared beside them were each refused. "Previous" is the
+  turn chained on, not the conversation: after a turn sent without `tools`,
+  only none is accepted. `GET /interactions/{id}` serves the turn's `tools`
+  as sent (functions, deferred ones, `tool_search`, `google_search`,
+  `url_context`, `code_execution`, `mcp_server` with its `headers`), and
+  sending that list back was accepted every time. The auto-function loops do
+  this when a chained turn has a system input and sets no tools.
+- **A removed function stays removed** even when the next turn, without a
+  system input, declares it in `tools` for the first time (2 of 2): the model
+  did not call it.
 
 ## Streamed function arguments (live 2026-12-25)
 

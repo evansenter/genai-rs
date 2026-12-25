@@ -109,6 +109,8 @@ every `create*()`), before any request is sent:
 | No input at all, outside a continuation | Nothing to send; without input the API answers a misleading `404 Model ... not found` |
 | A continuation token with no input and no `with_previous_interaction()` | A continuation without input continues a stored interaction by its id (a `store: false` one resends its input) |
 | `with_system_input()` on a turn with no user input, or whose history ends in another step | The API takes it only directly before a user input |
+| `with_system_input()` given an empty `SystemInput` | Nothing to say; the API would refuse it too |
+| `with_system_input()` when the history already has a system input directly before this turn's user input | The API takes one per turn |
 | `with_store_disabled()` + `with_previous_interaction()` | Chaining needs the previous interaction stored |
 | `with_store_disabled()` + `with_background(true)` | Background results are fetched by id, so they must be stored |
 | `with_store_disabled()` + `create_with_auto_functions()` | The loop chains rounds by `previous_interaction_id` |

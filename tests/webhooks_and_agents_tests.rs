@@ -838,7 +838,10 @@ async fn test_antigravity_token_budget_stops_the_run() {
         RemoteEnvironment, Step,
     };
 
-    let run = async |budget: Option<i64>| -> InteractionResponse {
+    // A failure is returned, not raised: the two runs share one `join!`, and
+    // a panic in one would drop the other before it cancels and deletes what
+    // it created.
+    let run = async |budget: Option<i64>| -> Result<InteractionResponse, String> {
         let config = match budget {
             Some(tokens) => AntigravityConfig::new().with_max_total_tokens(tokens),
             None => AntigravityConfig::new(),
@@ -864,8 +867,10 @@ async fn test_antigravity_token_budget_stops_the_run() {
             .with_agent_config(config)
             .create()
             .await
-            .expect("the agent run should start");
-        let id = started.id.clone().expect("stored interaction id");
+            .map_err(|e| format!("the agent run should start: {e:?}"))?;
+        let Some(id) = started.id.clone() else {
+            return Err(format!("a stored interaction has an id: {started:?}"));
+        };
         let polled = futures_util::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(
             common::poll_until_done(&client, &id, std::time::Duration::from_secs(300)),
         ))
@@ -891,10 +896,13 @@ async fn test_antigravity_token_budget_stops_the_run() {
             }
             None => println!("the run named no environment to delete"),
         }
-        polled.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        polled.map_err(|_| format!("polling {id} panicked, as printed above"))
     };
 
+    // Both have cleaned up by the time either's failure is raised.
     let (budgeted, unbudgeted) = tokio::join!(run(Some(2_000)), run(None));
+    let budgeted = budgeted.expect("the budgeted run");
+    let unbudgeted = unbudgeted.expect("the unbudgeted run");
     let answered = |response: &InteractionResponse| {
         response
             .steps

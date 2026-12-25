@@ -21,9 +21,11 @@ use common::{
     assert_response_semantic, extended_test_timeout, get_client, get_weather_function,
     interaction_builder, stateful_builder, with_timeout,
 };
+use futures_util::StreamExt;
 use genai_rs::{
-    CallableFunction, FunctionCallingMode, FunctionDeclaration, InteractionResponse,
-    InteractionStatus, Step, SystemInput,
+    AutoFunctionResult, AutoFunctionResultAccumulator, CallableFunction, FunctionCallingMode,
+    FunctionDeclaration, GenaiError, InteractionResponse, InteractionStatus, Step, SystemInput,
+    ToolService,
 };
 use genai_rs_macros::tool;
 use serde_json::json;
@@ -764,6 +766,135 @@ async fn test_auto_functions_run_a_function_a_system_input_adds() {
         assert!(result.all_executions_succeeded(), "{:?}", result.executions);
         assert!(result.response.has_text());
         delete_interactions(&client, &[&result.response]).await;
+    })
+    .await;
+}
+
+struct Depot;
+
+impl ToolService for Depot {
+    fn tools(&self) -> Vec<std::sync::Arc<dyn CallableFunction>> {
+        vec![std::sync::Arc::new(CountWaitingParcelsCallable)]
+    }
+}
+
+/// One auto-function turn with a system input, streamed or not.
+async fn system_input_turn(
+    client: &genai_rs::Client,
+    (service, streaming): (bool, bool),
+    previous: Option<&str>,
+    system: SystemInput,
+    text: &str,
+) -> Result<AutoFunctionResult, GenaiError> {
+    let mut builder = stateful_builder(client)
+        .with_system_input(system)
+        .with_text(text);
+    if let Some(id) = previous {
+        builder = builder.with_previous_interaction(id);
+    }
+    if service {
+        builder = builder.with_tool_service(std::sync::Arc::new(Depot));
+    }
+    if !streaming {
+        return builder.create_with_auto_functions().await;
+    }
+    let mut stream = builder.create_stream_with_auto_functions();
+    let mut accumulator = AutoFunctionResultAccumulator::new();
+    let mut result = None;
+    while let Some(event) = stream.next().await {
+        result = accumulator.push(event?.chunk).or(result);
+    }
+    Ok(result.expect("a stream that ends without an error has a result"))
+}
+
+/// The turns after one that added a function: each has a system input of its
+/// own and sets no tools, so the loop must send the `tools` of the turn
+/// before, which do not list the added function. It still runs until one
+/// removes it. For a `#[tool]` function and a tool service's, streamed and
+/// not.
+#[tokio::test]
+#[ignore = "Requires API key"]
+async fn test_auto_functions_chain_turns_that_each_have_a_system_input() {
+    let Some(client) = get_client() else {
+        println!("Skipping: GEMINI_API_KEY not set");
+        return;
+    };
+
+    let ask = |depot: &str| {
+        format!(
+            "How many parcels are waiting at the {depot} depot right now? Use a tool if you \
+             have one for it, else say that you have none."
+        )
+    };
+    let chain = async |how: (bool, bool)| {
+        let turns = [
+            (
+                SystemInput::new().add_function(CountWaitingParcelsCallable.declaration()),
+                ask("Leeds"),
+            ),
+            (
+                SystemInput::from("From now on, reply in French."),
+                ask("York"),
+            ),
+            (
+                SystemInput::new().remove_function("count_waiting_parcels"),
+                ask("Hull"),
+            ),
+        ];
+        let mut results: Vec<Result<AutoFunctionResult, GenaiError>> = Vec::new();
+        let mut previous: Option<String> = None;
+        for (system, text) in turns {
+            let client = &client;
+            let result = retry_request!([previous, system, text] => {
+                system_input_turn(client, how, previous.as_deref(), system, &text).await
+            });
+            let id = result
+                .as_ref()
+                .ok()
+                .and_then(|turn| turn.response.id.clone());
+            results.push(result);
+            // Nothing to chain the next turn on.
+            if id.is_none() {
+                break;
+            }
+            previous = id;
+        }
+        (how, results)
+    };
+
+    with_timeout(extended_test_timeout(), async {
+        let chains = futures_util::future::join_all(
+            [(false, false), (false, true), (true, false), (true, true)].map(chain),
+        )
+        .await;
+        // Before the checks, so a failed one leaves nothing behind.
+        let responses: Vec<_> = chains
+            .iter()
+            .flat_map(|(_, turns)| turns)
+            .filter_map(|turn| turn.as_ref().ok().map(|turn| &turn.response))
+            .collect();
+        delete_interactions(&client, &responses).await;
+
+        for ((service, streaming), turns) in chains {
+            let case = format!("service: {service}, streaming: {streaming}");
+            let ran: Vec<Vec<String>> = turns
+                .into_iter()
+                .enumerate()
+                .map(|(n, turn)| {
+                    let turn = turn.unwrap_or_else(|e| panic!("{case}, turn {}: {e:?}", n + 1));
+                    assert!(
+                        turn.all_executions_succeeded(),
+                        "{case}: {:?}",
+                        turn.executions
+                    );
+                    assert!(turn.response.has_text(), "{case}, turn {}", n + 1);
+                    turn.executions.into_iter().map(|run| run.name).collect()
+                })
+                .collect();
+            let called = |n: usize| ran[n].iter().any(|name| name == "count_waiting_parcels");
+            assert!(called(0) && called(1), "{case}: {ran:?}");
+            assert!(ran[2].is_empty(), "{case}, once removed: {ran:?}");
+        }
     })
     .await;
 }
