@@ -13,8 +13,10 @@ use proptest::prelude::*;
 use proptest::test_runner::TestCaseError;
 
 use super::content::{
-    Annotation, CodeExecutionLanguage, Content, GoogleMapsResultItem, GoogleSearchResultItem,
-    Place, Resolution, ReviewSnippet, UrlContextResultItem, VideoProcessing,
+    Annotation, AudioProcessing, CodeExecutionLanguage, Content, DocumentProcessing,
+    GoogleMapsResultItem, GoogleSearchResultItem, PageLayer, PageOptions, Place, Resolution,
+    ReviewSnippet, SpreadsheetLayer, SpreadsheetOptions, UrlContextResultItem, VideoLayer,
+    VideoProcessing,
 };
 use super::environments::EnvironmentStatus;
 use super::environments::{

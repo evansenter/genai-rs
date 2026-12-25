@@ -626,6 +626,7 @@ mod interaction_content {
             mime_type: Some("audio/mpeg".to_string()),
             sample_rate: Some(24000),
             channels: Some(1),
+            processing: None,
             extra: Default::default(),
         };
         let json = serde_json::to_value(&content).unwrap();
@@ -684,6 +685,8 @@ mod interaction_content {
             data: None,
             uri: Some("gs://bucket/doc.pdf".to_string()),
             mime_type: Some("application/pdf".to_string()),
+            resolution: None,
+            processing: None,
             extra: Default::default(),
         };
         let json = serde_json::to_value(&content).unwrap();

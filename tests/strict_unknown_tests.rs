@@ -46,6 +46,19 @@
 use genai_rs::{Content, Step};
 use serde_json::json;
 
+/// Media whose `processing` names a layer the crate does not know.
+fn contents_with_an_unknown_layer() -> [serde_json::Value; 3] {
+    let layers = json!(["future_layer"]);
+    [
+        json!({"type": "video", "uri": "u",
+               "processing": {"type": "static", "content_layers": layers}}),
+        json!({"type": "document", "uri": "u",
+               "processing": {"type": "static", "page_options": {"content_layers": layers}}}),
+        json!({"type": "document", "uri": "u",
+               "processing": {"type": "static", "spreadsheet_options": {"content_layers": layers}}}),
+    ]
+}
+
 // =============================================================================
 // Module: graceful_handling - Tests for DEFAULT behavior (strict mode DISABLED)
 // =============================================================================
@@ -69,6 +82,15 @@ mod graceful_handling {
             matches!(&content, Content::Unknown { content_type, .. } if content_type == "future_feature"),
             "Should be Unknown variant with correct content_type"
         );
+    }
+
+    #[test]
+    fn an_unknown_layer_is_kept() {
+        for content in super::contents_with_an_unknown_layer() {
+            let read: Content = serde_json::from_value(content.clone()).unwrap();
+            assert!(!read.is_unknown(), "{read:?}");
+            assert_eq!(serde_json::to_value(&read).unwrap(), content);
+        }
     }
 
     #[test]
@@ -285,6 +307,19 @@ mod graceful_handling {
 #[cfg(genai_strict_unknown)]
 mod strict_mode {
     use super::*;
+
+    /// The `processing` object used to be kept whole as `Unknown`, which hid
+    /// the layer from strict mode.
+    #[test]
+    fn an_unknown_layer_fails_naming_it() {
+        for content in super::contents_with_an_unknown_layer() {
+            let error = serde_json::from_value::<Content>(content.clone())
+                .expect_err("strict mode rejects an unknown layer")
+                .to_string();
+            assert!(error.contains("future_layer"), "{content}: {error}");
+            assert!(error.contains("genai_strict_unknown"), "{error}");
+        }
+    }
 
     #[test]
     fn unknown_type_causes_deserialization_error() {
@@ -836,6 +871,7 @@ mod common {
             mime_type: Some("audio/wav".to_string()),
             sample_rate: Some(24000),
             channels: Some(1),
+            processing: None,
             extra: Default::default(),
         };
         let json = serde_json::to_value(&audio).unwrap();

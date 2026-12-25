@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+use super::VideoLayer;
 use crate::wire_fields::{ModeledMap, WireFields};
 use std::fmt;
 
@@ -103,6 +104,8 @@ pub enum VideoProcessing {
         end_offset: Option<String>,
         /// Video frame-rate sampling density.
         fps: Option<f64>,
+        /// What of the video to read; unset, all of it.
+        content_layers: Option<Vec<VideoLayer>>,
         /// Unmodeled keys of the object, kept for round trip (#491).
         extra: serde_json::Map<String, serde_json::Value>,
     },
@@ -135,6 +138,7 @@ impl VideoProcessing {
             start_offset: None,
             end_offset: None,
             fps: None,
+            content_layers: None,
         }
     }
 
@@ -177,6 +181,7 @@ pub struct VideoProcessingBuilder {
     start_offset: Option<String>,
     end_offset: Option<String>,
     fps: Option<f64>,
+    content_layers: Option<Vec<VideoLayer>>,
 }
 
 impl VideoProcessingBuilder {
@@ -201,6 +206,14 @@ impl VideoProcessingBuilder {
         self
     }
 
+    /// Reads only these parts of the video, such as its sound without its
+    /// picture. Dropping the frames cuts the input tokens most.
+    #[must_use]
+    pub fn with_content_layers(mut self, layers: impl IntoIterator<Item = VideoLayer>) -> Self {
+        self.content_layers = Some(layers.into_iter().collect());
+        self
+    }
+
     /// Builds the [`VideoProcessing::StaticSegment`].
     #[must_use]
     pub fn build(self) -> VideoProcessing {
@@ -208,6 +221,7 @@ impl VideoProcessingBuilder {
             start_offset: self.start_offset,
             end_offset: self.end_offset,
             fps: self.fps,
+            content_layers: self.content_layers,
             extra: serde_json::Map::new(),
         }
     }
@@ -226,12 +240,14 @@ impl Serialize for VideoProcessing {
                 start_offset,
                 end_offset,
                 fps,
+                content_layers,
                 extra,
             } => {
                 let mut map = ModeledMap::tagged(serializer, "static")?;
                 map.opt("start_offset", start_offset.as_ref())?;
                 map.opt("end_offset", end_offset.as_ref())?;
                 map.opt("fps", fps.as_ref())?;
+                map.opt("content_layers", content_layers.as_ref())?;
                 map.end(extra)
             }
             Self::Unknown { data, .. } => data.serialize(serializer),
@@ -248,6 +264,7 @@ fn read_segment(
         start_offset: f.optional("start_offset")?,
         end_offset: f.optional("end_offset")?,
         fps: f.optional("fps")?,
+        content_layers: f.optional("content_layers")?,
         extra: f.extra(),
     })
 }
@@ -257,66 +274,78 @@ impl<'de> Deserialize<'de> for VideoProcessing {
     where
         D: serde::Deserializer<'de>,
     {
-        let value = serde_json::Value::deserialize(deserializer)?;
-
-        // Bare mode string: "static" | "agentic" | "auto".
-        if let Some(mode) = value.as_str() {
-            return Ok(match mode {
-                "static" => Self::Static,
-                "agentic" => Self::Agentic,
-                "auto" => Self::Auto,
-                other => {
-                    tracing::warn!(
-                        "Encountered unknown VideoProcessing mode '{}'. \
-                         This may indicate a new API feature. \
-                         The mode will be preserved in the Unknown variant.",
-                        other
-                    );
-                    Self::Unknown {
-                        processing_type: other.to_string(),
-                        data: value,
-                    }
-                }
-            });
-        }
-
-        // Object form: {"type": "static", start_offset, end_offset, fps}. A
-        // mistyped modeled field falls through to Unknown, which keeps it.
-        if let Some(obj) = value.as_object() {
-            let tag = obj.get("type").and_then(serde_json::Value::as_str);
-            let processing_type = crate::wire_enum::unknown_tag(&value);
-            let cause = if tag == Some("static") {
-                match read_segment(obj) {
-                    Ok(segment) => return Ok(segment),
-                    Err(error) => {
-                        format!("a static segment has a field this crate cannot read: {error}")
-                    }
-                }
-            } else {
-                format!("unknown VideoProcessing object type '{processing_type}'")
-            };
-            tracing::warn!(
-                "Keeping a processing object whole in VideoProcessing::Unknown: {}. \
-                 This may indicate a new API feature.",
-                cause
-            );
-            return Ok(Self::Unknown {
+        read_processing(
+            deserializer,
+            "VideoProcessing",
+            |mode| match mode {
+                "static" => Some(Self::Static),
+                "agentic" => Some(Self::Agentic),
+                "auto" => Some(Self::Auto),
+                _ => None,
+            },
+            read_segment,
+            |processing_type, data| Self::Unknown {
                 processing_type,
-                data: value,
-            });
-        }
-
-        let processing_type = crate::wire_enum::non_string_descriptor(&value);
-        tracing::warn!(
-            "VideoProcessing received an unsupported value: {}. \
-             Preserving in Unknown variant.",
-            value
-        );
-        Ok(Self::Unknown {
-            processing_type,
-            data: value,
-        })
+                data,
+            },
+        )
     }
+}
+
+/// Reads a `processing` union: a bare mode string (`mode`), or a
+/// `{"type": "static", ...}` object (`object`). Anything else, an object with
+/// a field the crate cannot read included, is kept whole through `unknown`,
+/// but for a field that strict mode rejects (an unknown layer), which fails
+/// as it does in a `StepDelta`.
+pub(super) fn read_processing<'de, D: serde::Deserializer<'de>, T>(
+    deserializer: D,
+    name: &str,
+    mode: impl FnOnce(&str) -> Option<T>,
+    object: impl FnOnce(&serde_json::Map<String, serde_json::Value>) -> Result<T, serde_json::Error>,
+    unknown: impl FnOnce(String, serde_json::Value) -> T,
+) -> Result<T, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+
+    if let Some(text) = value.as_str() {
+        if let Some(known) = mode(text) {
+            return Ok(known);
+        }
+        tracing::warn!(
+            "Encountered unknown {name} mode '{text}'. \
+             This may indicate a new API feature. \
+             The mode will be preserved in the Unknown variant."
+        );
+        return Ok(unknown(text.to_string(), value));
+    }
+
+    if let Some(fields) = value.as_object() {
+        let processing_type = crate::wire_enum::unknown_tag(&value);
+        let cause = if fields.get("type").and_then(serde_json::Value::as_str) == Some("static") {
+            match object(fields) {
+                Ok(known) => return Ok(known),
+                Err(error) => {
+                    #[cfg(genai_strict_unknown)]
+                    if crate::wire_fields::Fallback::is_strict_cause(&error.to_string()) {
+                        return Err(serde::de::Error::custom(format!(
+                            "{name} has a field this crate cannot read: {error}"
+                        )));
+                    }
+                    format!("a static object has a field this crate cannot read: {error}")
+                }
+            }
+        } else {
+            format!("unknown {name} object type '{processing_type}'")
+        };
+        tracing::warn!(
+            "Keeping a processing object whole in {name}::Unknown: {cause}. \
+             This may indicate a new API feature."
+        );
+        return Ok(unknown(processing_type, value));
+    }
+
+    let processing_type = crate::wire_enum::non_string_descriptor(&value);
+    tracing::warn!("{name} received an unsupported value: {value}. Preserving in Unknown variant.");
+    Ok(unknown(processing_type, value))
 }
 
 impl fmt::Display for VideoProcessing {

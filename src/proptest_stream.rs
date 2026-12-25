@@ -297,6 +297,7 @@ fn arb_streamed_block() -> impl Strategy<Value = (Content, Vec<StepDelta>)> {
                         mime_type,
                         sample_rate,
                         channels,
+                        processing: None,
                         extra,
                     };
                     (block, deltas)
@@ -346,6 +347,8 @@ fn arb_streamed_block() -> impl Strategy<Value = (Content, Vec<StepDelta>)> {
                 data,
                 uri,
                 mime_type,
+                resolution: None,
+                processing: None,
                 extra,
             };
             (block, deltas)

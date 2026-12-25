@@ -96,6 +96,7 @@ fn test_audio_content_sample_rate_and_channels() {
         mime_type: Some("audio/L16;codec=pcm;rate=24000".to_string()),
         sample_rate: Some(24000),
         channels: Some(1),
+        processing: None,
         extra: Default::default(),
     };
 
@@ -169,6 +170,7 @@ fn test_serialize_known_variant_with_none_fields() {
         mime_type: None,
         sample_rate: None,
         channels: None,
+        processing: None,
         extra: Default::default(),
     };
     let json = serde_json::to_string(&audio).unwrap();

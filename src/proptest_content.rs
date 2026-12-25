@@ -28,17 +28,109 @@ pub(super) fn arb_video_processing() -> impl Strategy<Value = VideoProcessing> {
             proptest::option::of(arb_offset()),
             proptest::option::of(arb_offset()),
             proptest::option::of(arb_fps()),
+            proptest::option::of(proptest::collection::vec(arb_video_layer(), 0..3)),
         )
-            .prop_map(
-                |(start_offset, end_offset, fps)| VideoProcessing::StaticSegment {
+            .prop_map(|(start_offset, end_offset, fps, content_layers)| {
+                VideoProcessing::StaticSegment {
                     start_offset,
                     end_offset,
                     fps,
+                    content_layers,
                     extra: Default::default(),
                 }
-            ),
+            }),
         // Unknown variant with arbitrary mode string
         arb_unknown_type().prop_map(|s| VideoProcessing::Unknown {
+            processing_type: s.clone(),
+            data: serde_json::Value::String(s),
+        }),
+    ]
+}
+
+fn arb_video_layer() -> impl Strategy<Value = VideoLayer> {
+    prop_oneof![
+        Just(VideoLayer::Frames),
+        Just(VideoLayer::Audio),
+        Just(VideoLayer::Transcript),
+    ]
+}
+
+pub(super) fn arb_audio_processing() -> impl Strategy<Value = AudioProcessing> {
+    prop_oneof![
+        Just(AudioProcessing::Static),
+        (
+            proptest::option::of(arb_offset()),
+            proptest::option::of(arb_offset()),
+        )
+            .prop_map(|(start_offset, end_offset)| {
+                AudioProcessing::StaticSegment {
+                    start_offset,
+                    end_offset,
+                    extra: Default::default(),
+                }
+            }),
+        arb_unknown_type().prop_map(|s| AudioProcessing::Unknown {
+            processing_type: s.clone(),
+            data: serde_json::Value::String(s),
+        }),
+    ]
+}
+
+fn arb_page_options() -> impl Strategy<Value = PageOptions> {
+    (
+        proptest::option::of(any::<i32>()),
+        proptest::option::of(any::<i32>()),
+        proptest::option::of(proptest::collection::vec(
+            prop_oneof![Just(PageLayer::PageImage), Just(PageLayer::PageText)],
+            0..3,
+        )),
+    )
+        .prop_map(|(start_page, end_page, content_layers)| PageOptions {
+            start_page,
+            end_page,
+            content_layers,
+            extra: Default::default(),
+        })
+}
+
+fn arb_spreadsheet_options() -> impl Strategy<Value = SpreadsheetOptions> {
+    (
+        proptest::option::of(any::<i32>()),
+        proptest::option::of(arb_text()),
+        proptest::option::of(proptest::collection::vec(
+            prop_oneof![
+                Just(SpreadsheetLayer::Visual),
+                Just(SpreadsheetLayer::Data),
+                Just(SpreadsheetLayer::Formulas),
+            ],
+            0..3,
+        )),
+    )
+        .prop_map(
+            |(sheet_index, visible_cells, content_layers)| SpreadsheetOptions {
+                sheet_index,
+                visible_cells,
+                content_layers,
+                extra: Default::default(),
+            },
+        )
+}
+
+pub(super) fn arb_document_processing() -> impl Strategy<Value = DocumentProcessing> {
+    prop_oneof![
+        Just(DocumentProcessing::Static),
+        (
+            proptest::option::of(arb_page_options()),
+            proptest::option::of(arb_spreadsheet_options()),
+        )
+            .prop_map(|(page_options, spreadsheet_options)| {
+                DocumentProcessing::StaticOptions {
+                    page_options: page_options.map(Box::new),
+                    spreadsheet_options: spreadsheet_options.map(Box::new),
+                    extra: Default::default(),
+                }
+            }),
+        arb_unknown_type().prop_map(|s| DocumentProcessing::Unknown {
             processing_type: s.clone(),
             data: serde_json::Value::String(s),
         }),
@@ -302,14 +394,16 @@ pub(super) fn arb_known_content() -> impl Strategy<Value = Content> {
             proptest::option::of(arb_text()),
             proptest::option::of(any::<u32>()),
             proptest::option::of(1u32..8),
+            proptest::option::of(arb_audio_processing()),
         )
             .prop_map(
-                |(data, uri, mime_type, sample_rate, channels)| Content::Audio {
+                |(data, uri, mime_type, sample_rate, channels, processing)| Content::Audio {
                     data,
                     uri,
                     mime_type,
                     sample_rate,
                     channels,
+                    processing,
                     extra: Default::default(),
                 }
             ),
@@ -336,14 +430,20 @@ pub(super) fn arb_known_content() -> impl Strategy<Value = Content> {
         (
             proptest::option::of(arb_text()),
             proptest::option::of(arb_text()),
-            proptest::option::of(arb_text())
+            proptest::option::of(arb_text()),
+            proptest::option::of(arb_resolution()),
+            proptest::option::of(arb_document_processing()),
         )
-            .prop_map(|(data, uri, mime_type)| Content::Document {
-                data,
-                uri,
-                mime_type,
-                extra: Default::default()
-            }),
+            .prop_map(
+                |(data, uri, mime_type, resolution, processing)| Content::Document {
+                    data,
+                    uri,
+                    mime_type,
+                    resolution,
+                    processing,
+                    extra: Default::default()
+                }
+            ),
     ]
 }
 
