@@ -9,6 +9,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 use super::driver::{Command, TurnId, TurnMessage};
 use super::{AgentEvent, AntigravityError, ChatResponse};
+use crate::errors::ErrorChain;
 
 /// What started a turn.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -185,7 +186,28 @@ impl AgentTurn {
 
     /// Lets the turn run to its end unread. Its tools and hooks still run,
     /// and its turn timeout still bounds it.
+    ///
+    /// Nothing reports how it ends: an error it fails with, or one that kept
+    /// its message from being sent at all (an empty prompt), is logged with
+    /// `warn!`, not returned.
     pub fn detach(mut self) {
+        let mut failed = self.refused.take();
+        // What it reports from here on, the driver finds unread.
+        self.messages.close();
+        while let Ok(message) = self.messages.try_recv() {
+            if let TurnMessage::End(Err(error)) = message {
+                failed = Some(error);
+            }
+        }
+        if let Some(error) = failed
+            && !self.over
+        {
+            tracing::warn!(
+                "Agent turn {}, which was detached, failed: {}",
+                self.cancel.turn,
+                ErrorChain(&error)
+            );
+        }
         self.over = true;
     }
 
@@ -253,14 +275,18 @@ pub(super) fn agent_gone() -> AntigravityError {
 /// does nothing, whatever the agent is doing by then.
 ///
 /// Stopping a turn aborts the custom tools running for it, refuses the calls
-/// it still makes, and halts the harness. The turn then ends with a response
+/// it and its subagents still make, however late, and halts the harness. A
+/// message already on its way cannot be taken back: it is halted as the
+/// harness takes it up. The turn then ends with a response
 /// of what it had produced
 /// ([`was_cancelled`](ChatResponse::was_cancelled)), not with an error.
 ///
 /// The harness has one halt for the whole session, so stopping a turn also
 /// stops everything else under way there: the timers and background commands
-/// the agent has set, daemons included, and another turn still waiting on
-/// its subagents, whose response says it was cancelled too.
+/// the agent has set, daemons included, and any other turn it has the
+/// message of and has not answered: one waiting on its subagents, or one
+/// just sent. That turn's tools are aborted, and its response says it was
+/// cancelled too. Its message is not sent again.
 ///
 /// An async tool stops at its next `.await`. A tool whose body blocks its
 /// thread, and a hook, cannot be stopped: each is abandoned, runs to its

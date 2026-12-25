@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use crate::antigravity::driver::{is_hook, request_in};
+use crate::antigravity::driver::ending::{is_hook, request_in};
 use crate::antigravity::process::HarnessProcess;
 use crate::antigravity::protocol::{
     self, LifecycleHook, OutputPayload, StepUpdate, TrajectoryState,

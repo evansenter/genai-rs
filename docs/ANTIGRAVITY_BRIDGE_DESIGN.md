@@ -220,10 +220,11 @@ src/antigravity/
                    during spawn
   agent_turn.rs    AgentTurn, CancelHandle, BackgroundTurns, TurnOrigin
   driver/          The task that owns the connection: mod.rs (the loop, its
-                   writes and tool and hook tasks, the session end), echo.rs
-                   (reads an input's echo step), segments.rs and
-                   segments/receive.rs (which turn each message belongs to;
-                   no I/O)
+                   writes and tool and hook tasks), ending.rs (the session's
+                   end), echo.rs (reads an input's echo step), segments.rs
+                   and its segments/receive.rs (which turn each message
+                   belongs to) and segments/stop.rs (stopping one before its
+                   end); no I/O in the last three
   builder/         AgentBuilder: mod.rs (setters, spawn), hooks.rs (hook
                    setters), options.rs (model, subagent and harness option
                    setters), workspaces.rs (workspace setters), validate.rs
@@ -539,6 +540,13 @@ while the turn waits on the model ends the turn without `STATE_CANCELLED`,
 so `chat` resolves normally, as on 0.1.10 and 0.1.18, and the next turn
 runs. The live `test_antigravity_cancel_handle_halts_an_in_flight_turn`
 accepts a `Turn` error as well, so it is not the evidence for this.
+
+A halt and a message sent just before it (0.1.24, 2026-12-25, scripted model,
+`test_scripted_a_message_a_halt_catches_ends_as_cancelled`): with the main
+trajectory in `STATE_WAITING_FOR_SUBAGENTS`, a `userInput` followed at once by
+a `haltRequest` is echoed after `STATE_RUNNING`, and `STATE_FULLY_IDLE` follows
+with no model call for it. A halt stops the subagents too, and the harness is
+idle within milliseconds.
 
 Subagent tools and model errors (0.1.23, 2026-11-07, scripted model):
 

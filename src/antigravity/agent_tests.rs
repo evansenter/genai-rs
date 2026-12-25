@@ -3,13 +3,13 @@
 // The stand-in harness is a shell script.
 #![cfg(unix)]
 
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicBool, AtomicUsize};
 
 use futures_util::StreamExt;
 use serde_json::{Value, json};
 use tokio::sync::{Barrier, Notify};
 
-use super::super::driver::SESSION_END_TIMEOUT;
+use super::super::driver::ending::SESSION_END_TIMEOUT;
 use super::super::stand_in::{GUARD, MAIN, STAND_IN_STDERR, StandIn, hold_the_sink, logged, logs};
 use super::*;
 use crate::antigravity::{AgentEvent, DEFAULT_TURN_TIMEOUT, Prompt, TurnFailure};
@@ -367,8 +367,15 @@ async fn test_a_harness_that_stops_reading_fails_each_turn_at_its_deadline() {
 
         let started = tokio::time::Instant::now();
         let second = settled(agent.chat("again")).await;
-        timed_out(&second, turn_timeout);
-        assert!(at(started.elapsed(), turn_timeout), "{started:?}");
+        if turn_timeout == short {
+            timed_out(&second, turn_timeout);
+            assert!(at(started.elapsed(), turn_timeout), "{started:?}");
+            assert!(agent.is_alive(), "it may still be taken");
+        } else {
+            // Nothing can follow a message stuck half-way for that long.
+            assert_closed(&second, "stopped reading: it did not take the message");
+            assert!(!agent.is_alive());
+        }
         tokio::time::resume();
     }
 }
@@ -830,3 +837,6 @@ async fn test_a_failing_tool_is_answered_with_an_error_not_a_result() {
     assert!(answer.get("errorMessage").is_none(), "{answer}");
     assert_eq!(answer["responseJson"], r#"{"error":"found-4411"}"#);
 }
+
+#[path = "agent_stop_tests.rs"]
+mod stop_tests;

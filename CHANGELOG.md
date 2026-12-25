@@ -89,7 +89,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `agent.cancel()` and `agent.cancel_handle()` are `turn.cancel()` and
     `turn.cancel_handle()`, and `cancel()` is no longer async and returns
     nothing. A cancel belongs to its turn: it no longer reaches a later one.
-    `ChatResponse::was_cancelled()` reports it.
+    `ChatResponse::was_cancelled()` reports it, also for another turn the
+    harness's session-wide halt stopped before it was answered.
   - Dropping a `chat` future or a turn cancels it at once, rather than at the
     next `chat`. Call `turn.detach()` to let it run on.
   - `agent.next_trigger_turn(wait)` is `agent.background_turns()`, a stream
@@ -110,6 +111,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   caller.** A tool's is a tool error the model reads; a pre-tool hook's, a
   pre-turn hook's or a policy's denies; any other hook's is logged. Migration:
   drop a `catch_unwind` around `chat`, and return an error from the tool.
+- A panic in a wire inspector on an Antigravity agent is logged, and the
+  session goes on. An inspector there must not block: it runs on the task
+  that reads the harness.
+- A message an Antigravity harness leaves half-read past the send's bound
+  ends the session, with `is_alive()` false, rather than failing its turn
+  alone: a later message could have been given its reply.
 - An Antigravity tool call runs on a thread of its own, so one that blocks
   no longer holds the turn deadline or a runtime worker.
 - **Breaking: `AgentBuilder::add_tool` takes the tool, not its declaration**,

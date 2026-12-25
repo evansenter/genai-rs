@@ -90,8 +90,8 @@ impl ChatResponse {
     /// when it answered. Each starts a turn of its own when it fires or
     /// ends (see
     /// [`background_turns`](super::AntigravityAgent::background_turns)).
-    /// A command run as a daemon is not counted: the harness does not
-    /// report it as pending.
+    /// A command run as a daemon is not counted, since the harness does not
+    /// report it as pending, unless it ended just as the agent answered.
     #[must_use]
     pub const fn has_pending_tasks(&self) -> bool {
         self.pending_tasks
@@ -101,8 +101,8 @@ impl ChatResponse {
     /// the response holds what the turn had produced by then.
     ///
     /// True for the turn that was cancelled, and for any other turn still
-    /// unfinished when the halt arrived: the harness's halt stops the whole
-    /// session (see [`CancelHandle`](super::CancelHandle)).
+    /// unfinished when the halt went out, one whose message had just been sent
+    /// included: the harness's halt stops the whole session (see [`CancelHandle`](super::CancelHandle)).
     #[must_use]
     pub const fn was_cancelled(&self) -> bool {
         self.cancelled

@@ -2,6 +2,7 @@
 //! shutting down. The task that does the work is in `driver/`.
 
 use super::agent_turn::{AgentTurn, BackgroundTurns, agent_gone};
+use super::driver::ending::Life;
 use super::driver::{Command, Connection, Driver, Shared};
 use super::process::HarnessProcess;
 use super::prompt::{Prompt, user_input};
@@ -9,7 +10,7 @@ use super::protocol::{self, StepUpdate};
 use super::usage::UsageLedger;
 use super::{AgentBuilder, AntigravityError, ChatResponse, TurnOrigin, triggers};
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
@@ -46,7 +47,7 @@ pub struct AntigravityAgent {
     /// The next turn's id, shared with the driver, which names the turns
     /// the agent starts itself.
     ids: Arc<AtomicU64>,
-    alive: Arc<AtomicBool>,
+    life: Arc<Life>,
     turn_timeout: Option<Duration>,
     conversation_id: Option<String>,
     initial_history: Vec<StepUpdate>,
@@ -92,7 +93,7 @@ impl AntigravityAgent {
         let harness_version = opening.harness.version().map(str::to_owned);
         let (commands, receiver) = unbounded_channel();
         let ids = Arc::new(AtomicU64::new(1));
-        let alive = Arc::new(AtomicBool::new(true));
+        let life = Arc::new(Life::default());
         let (idle, watch_idle) = watch::channel(true);
         let driver = Driver::new(
             Connection {
@@ -107,7 +108,7 @@ impl AntigravityAgent {
             Shared {
                 commands: commands.clone(),
                 ids: Arc::clone(&ids),
-                alive: Arc::clone(&alive),
+                life: Arc::clone(&life),
                 idle,
                 usage: opening.usage.clone(),
             },
@@ -126,7 +127,7 @@ impl AntigravityAgent {
             harness_version,
             commands,
             ids,
-            alive,
+            life,
             turn_timeout,
             conversation_id: opening.conversation_id,
             initial_history: opening.initial_history,
@@ -210,11 +211,11 @@ impl AntigravityAgent {
     /// Whether the session can still run a turn. False once it is over: the
     /// agent was shut down, a turn's failure ended the session
     /// ([`TurnFailure::ends_session`](super::TurnFailure::ends_session)), or
-    /// the harness went away. Every later turn then fails with
+    /// the harness went away or stopped reading. Every later turn then fails with
     /// [`AntigravityError::ConnectionClosed`]; spawn a new agent.
     #[must_use]
     pub fn is_alive(&self) -> bool {
-        self.alive.load(Ordering::Acquire)
+        self.life.is_alive()
     }
 
     /// Sends a message and waits for the agent's answer.
@@ -247,7 +248,7 @@ impl AntigravityAgent {
     /// [turn timeout](AgentBuilder::with_turn_timeout), which starts with
     /// the call (a harness that stopped reading fails here too, its
     /// `operation` naming the message it did not take; with no turn timeout,
-    /// each send gives up after 30 seconds);
+    /// a send it has not taken after 30 seconds fails, and ends the session);
     /// [`AntigravityError::ConnectionClosed`] or
     /// [`AntigravityError::WebSocket`] when the connection to the harness
     /// fails, and `ConnectionClosed`, without sending the message, once the
@@ -278,14 +279,15 @@ impl AntigravityAgent {
         let deadline = self
             .turn_timeout
             .and_then(|timeout| tokio::time::Instant::now().checked_add(timeout));
-        // Failing means the driver is gone. The reader goes with the
-        // command then, and the turn says so when it is read.
-        let _ = self.commands.send(Command::Start {
+        let start = Command::Start {
             id,
             input,
             deadline,
             reader,
-        });
+        };
+        if self.commands.send(start).is_err() {
+            return turn.refused(self.life.gone());
+        }
         turn
     }
 
@@ -363,7 +365,7 @@ impl AntigravityAgent {
         if self.commands.send(Command::Shutdown(done)).is_ok() {
             let _ = stopped.await;
         }
-        self.alive.store(false, Ordering::Release);
+        self.life.end();
         match harness.take() {
             Some(harness) => harness.shutdown().await,
             None => Ok(()),

@@ -962,18 +962,24 @@ A cancelled turn ends with a response of what it had produced, not an error.
 A cancel belongs to its turn:
 
 - before the turn's message is sent, it drops the message;
+- once the message is on its way, it cannot be taken back: the turn ends at
+  once, and the harness is halted as it takes the message up;
 - while the turn runs, it aborts the turn's custom tools, refuses the calls
-  the harness still makes for it, and halts the harness;
+  the harness still makes for it or its subagents, however late, and halts
+  the harness;
 - once the turn is over, it does nothing, whatever the agent is doing then.
 
 **Dropping** a `chat` future (an outer `tokio::time::timeout`, a losing
 `select!` branch) or an `AgentTurn` before its end cancels the turn the same
-way. To let a turn run on unread, call `turn.detach()`.
+way. To let a turn run on unread, call `turn.detach()`; an error it then
+fails with is logged with `warn!`, not returned.
 
 The harness has one halt, for the whole session. Stopping a turn therefore
 also stops the timers and background commands the agent has set, daemons
-included, and another turn still waiting on its subagents, which then
-reports `was_cancelled()` too.
+included, and every other turn whose message the harness has and has not
+answered: one waiting on its subagents, or one just sent. Those report
+`was_cancelled()` too, and their custom tools are aborted. Their messages are
+not sent again; send one again yourself if you still want its answer.
 
 An async tool stops at its next `.await`. A tool whose body **blocks its
 thread** (a synchronous `#[tool]` fn doing blocking I/O or
@@ -984,7 +990,10 @@ runtime's workers. Dropping the runtime (the end of `#[tokio::main]`) does
 wait for a blocking tool body, so bound such a tool yourself.
 
 The next message waits until the harness has settled after a halt, five
-seconds at most. The key-free tests in `tests/antigravity_scripted/cancel.rs`
+seconds at most. It also waits for the harness to take up a message whose
+turn was stopped, since the two replies could not be told apart otherwise. A
+harness that is not working and leaves such a message for 30 seconds ends the
+session: what is pending fails with `ConnectionClosed`. The key-free tests in `tests/antigravity_scripted/cancel.rs`
 stop a turn each way, with a tool hanging, a pre-tool hook pending or the
 model slow, and check that the next two chats get their own replies.
 
@@ -1017,6 +1026,11 @@ Messages outside a turn have bounds of their own: the initialization in
 `spawn()` and the session-end request in `shutdown()` 30 seconds each, the
 close in `shutdown()` half a second, and any other send (a halt, a trigger's
 message, a message in a turn with no timeout) 30 seconds.
+
+A message half-taken cannot be withdrawn, and nothing can follow it. So when
+one passes its bound (the turn's deadline, or 30 seconds if that is later),
+the session ends: `is_alive()` turns false, and the turns behind it fail with
+`ConnectionClosed`.
 
 **Turns are bounded by default** — `DEFAULT_TURN_TIMEOUT`, 300s — so you get
 an error rather than a hang without opting in. An unbounded turn does not
@@ -1570,6 +1584,11 @@ let builder = AntigravityAgent::builder()
     ;
 # let _ = builder;
 ```
+
+An inspector is called on the task that reads the harness, so it must not
+block: the harness ends a session left unread for about five seconds. Hand
+slow work to a thread or a channel. One that panics is logged, and the
+session goes on.
 
 The errors of a harness that fails to start or goes away
 (`HandshakeFailed`, `InitFailed`, `ConnectionClosed` and `HarnessExited`)

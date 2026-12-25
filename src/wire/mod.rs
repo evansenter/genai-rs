@@ -301,7 +301,10 @@ impl WireEvent {
 /// Inspectors are registered via
 /// [`ClientBuilder::add_wire_inspector`](crate::ClientBuilder::add_wire_inspector)
 /// and are called synchronously on the request path, so implementations
-/// should be fast and must not block. When no inspectors are installed the
+/// should be fast and must not block. An Antigravity agent calls them on the
+/// task that reads its harness, which ends a session left unread for about
+/// five seconds; there, one that panics is logged and the session goes on.
+/// When no inspectors are installed the
 /// library skips event construction entirely, so there is no cost in the
 /// default configuration.
 pub trait WireInspector: Send + Sync + 'static {

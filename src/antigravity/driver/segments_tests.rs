@@ -42,6 +42,10 @@ struct Session {
     background: Vec<(TurnId, TurnOrigin)>,
     events: Vec<(TurnId, AgentEvent)>,
     sent: Vec<Sender>,
+    withdrawn: Vec<Sender>,
+    /// Leaves each input's write pending, with nothing in the socket.
+    slow_socket: bool,
+    echo_lost: bool,
     halts: Vec<TurnId>,
     aborted: Vec<TurnId>,
     /// Each request's turn, and whether it was refused.
@@ -67,6 +71,9 @@ impl Session {
             background: Vec::new(),
             events: Vec::new(),
             sent: Vec::new(),
+            withdrawn: Vec::new(),
+            slow_socket: false,
+            echo_lost: false,
             halts: Vec::new(),
             aborted: Vec::new(),
             asked: Vec::new(),
@@ -91,18 +98,31 @@ impl Session {
     }
 
     fn drain(&mut self) {
-        for effect in self.segments.take_effects(self.now) {
+        for effect in self.segments.take_effects() {
             match effect {
                 Effect::Event(id, event) => self.events.push((id, event)),
                 Effect::End(id, outcome) => self.ends.push((id, outcome)),
                 Effect::Background(id, origin) => self.background.push((id, origin)),
-                Effect::Send(sender, _) => self.sent.push(sender),
+                Effect::Withdraw(sender) => self.withdrawn.push(sender),
                 Effect::Halt(id) => self.halts.push(id),
                 Effect::AbortWork(id) => self.aborted.push(id),
                 Effect::Answer { turn, refused, .. } => {
                     self.asked.push((turn, refused.is_some()));
                 }
                 Effect::SessionOver(kind) => self.over.push(kind),
+                Effect::EchoLost => self.echo_lost = true,
+            }
+        }
+        // As the driver does, with a socket that takes each message at once.
+        if self.over.is_empty()
+            && let Some(input) = self.segments.next_input(self.now)
+        {
+            self.sent.push(input.sender);
+            if !self.slow_socket {
+                input
+                    .handed
+                    .store(true, std::sync::atomic::Ordering::Release);
+                self.segments.written(input.sender, self.now);
             }
         }
     }
@@ -258,7 +278,7 @@ fn test_a_wake_during_a_chat_gets_a_turn_of_its_own() {
     let second = session.response(2);
     assert!(second.text().starts_with("R2-a"), "{}", second.text());
     assert!(second.shared_with().is_empty());
-    assert!(!second.has_pending_tasks());
+    assert!(second.has_pending_tasks(), "the command ended after it");
 
     assert_eq!(session.background, [(100, task_2())]);
     let woken = session.response(100);
@@ -302,6 +322,8 @@ fn test_a_wake_sharing_a_reply_leaves_it_to_the_chat() {
     session.segments.queue.clear();
     session.segments.awaiting = Some(Awaiting {
         sender: Sender::Turn(2),
+        handed: Arc::new(AtomicBool::new(true)),
+        written: true,
         give_up: None,
         pre_turn: None,
     });
@@ -788,6 +810,76 @@ fn test_a_trigger_taken_back_before_its_send_is_not_sent() {
     assert_eq!(session.sent, [Sender::Turn(1)]);
 }
 
+#[test]
+fn test_a_wake_after_the_answer_says_a_task_was_pending() {
+    // The first of two background commands ends before the run comes to rest.
+    let mut session = Session::at_work();
+    session.answer(1, "started two");
+    session.wake(2, "root/task-1", "done");
+    assert!(session.response(1).has_pending_tasks());
+    // Another sender's says nothing of tasks.
+    let mut session = Session::at_work();
+    session.answer(1, "done");
+    session.wake(2, "automated_trigger", "ping");
+    assert!(!session.response(1).has_pending_tasks());
+}
+
+#[test]
+fn test_a_message_beside_a_delegating_turn_takes_nothing_from_it() {
+    // A subagent's message woke chat 1, which has not answered it, when chat
+    // 2's message joins the run.
+    let mut session = Session::at_work();
+    session.sub("sub", "STATE_RUNNING");
+    session.main("STATE_WAITING_FOR_SUBAGENTS");
+    session.chat(2);
+    session.main("STATE_RUNNING");
+    session.wake(2, "sub", "a report");
+    session.user_echo(3);
+    assert!(session.end(1).is_none(), "its subagent still works");
+    session.answer(4, "two");
+    session.main("STATE_WAITING_FOR_SUBAGENTS");
+    assert_eq!(session.response(2).text(), "two");
+    assert!(session.end(1).is_none());
+}
+
+#[test]
+fn test_a_subagents_report_takes_the_reply_from_the_agents_own_turn() {
+    let mut session = Session::at_work();
+    session.sub("sub", "STATE_RUNNING");
+    session.answer(1, "interim");
+    session.main("STATE_WAITING_FOR_SUBAGENTS");
+    session.main("STATE_RUNNING");
+    session.wake(2, "automated_trigger", "ping");
+    session.sub("sub", "STATE_FULLY_IDLE");
+    session.wake(3, "system", "Subagent sub has gone idle.");
+    session.answer(4, "final");
+    session.main("STATE_FULLY_IDLE");
+    assert_eq!(session.response(1).text(), "final");
+    assert_eq!(session.response(1).shared_with(), [TurnOrigin::Trigger]);
+    assert_eq!(session.response(100).text(), "");
+    assert_eq!(session.response(100).shared_with(), [TurnOrigin::User]);
+}
+
+#[test]
+fn test_a_turn_its_subagent_woke_has_not_answered_yet() {
+    let mut session = Session::at_work();
+    session.sub("sub", "STATE_RUNNING");
+    session.answer(1, "interim");
+    session.main("STATE_WAITING_FOR_SUBAGENTS");
+    session.main("STATE_RUNNING");
+    session.sub("sub", "STATE_FULLY_IDLE");
+    session.wake(2, "system", "Subagent sub has gone idle.");
+    session.main("STATE_WAITING_FOR_TASKS");
+    assert!(
+        session.end(1).is_none(),
+        "the interim answer is not its own"
+    );
+    session.main("STATE_RUNNING");
+    session.answer(3, "final");
+    session.main("STATE_FULLY_IDLE");
+    assert_eq!(session.response(1).text(), "final");
+}
+
 // =============================================================================
 // Trajectories
 // =============================================================================
@@ -994,23 +1086,59 @@ fn test_a_denied_message_fails_from_the_clients_verdict() {
 }
 
 #[test]
-fn test_a_subagents_pre_turn_denial_is_not_the_chats() {
+fn test_a_denied_messages_reason_does_not_fail_the_turn_at_work() {
+    // Chat 1 waits for its subagent when chat 2 is denied.
     let mut session = Session::at_work();
     session.sub("sub", "STATE_RUNNING");
+    session.answer(1, "interim");
+    session.main("STATE_WAITING_FOR_SUBAGENTS");
+    session.chat(2);
     session.receive(OutputPayload::CallHookRequest(Box::new(CallHookRequest {
-        pre_turn_args: Some(PreTurnArgs {
-            trajectory_id: Some("sub".to_string()),
-            ..Default::default()
-        }),
+        pre_turn_args: Some(PreTurnArgs::default()),
         ..Default::default()
     })));
-    assert_eq!(session.asked, [(Some(1), false)]);
-    let denied = Some("no".to_string());
+    let denied = Some("no-9921".to_string());
     session
         .segments
-        .note(Some(1), Note::PreTurn { denied }, session.now);
-    session.drain();
-    assert!(session.end(1).is_none());
+        .note(Some(2), Note::PreTurn { denied }, session.now);
+    session.update(json!({
+        "trajectoryId": "root", "state": "STATE_FULLY_IDLE", "error": "no-9921"
+    }));
+    assert_eq!(session.failure(2), (TurnFailure::Denied, "no-9921"));
+    session.main("STATE_RUNNING");
+    session.sub("sub", "STATE_FULLY_IDLE");
+    session.wake(2, "system", "Subagent sub has gone idle.");
+    session.answer(3, "final");
+    session.main("STATE_FULLY_IDLE");
+    assert_eq!(session.response(1).text(), "final");
+}
+
+#[test]
+fn test_a_subagents_pre_turn_denial_is_not_the_chats() {
+    // Chat 1 waits for its subagent and chat 2's message is on its way when
+    // a subagent's pre-turn hook asks: the announced one's, or one's the
+    // harness has not announced.
+    for asking in ["sub", "unannounced"] {
+        let mut session = Session::at_work();
+        session.sub("sub", "STATE_RUNNING");
+        session.answer(1, "interim");
+        session.main("STATE_WAITING_FOR_SUBAGENTS");
+        session.chat(2);
+        session.receive(OutputPayload::CallHookRequest(Box::new(CallHookRequest {
+            pre_turn_args: Some(PreTurnArgs {
+                trajectory_id: Some(asking.to_string()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })));
+        assert_eq!(session.asked, [(Some(1), false)], "{asking}");
+        let denied = Some("no".to_string());
+        session
+            .segments
+            .note(Some(1), Note::PreTurn { denied }, session.now);
+        session.drain();
+        assert!(session.ends.is_empty(), "{asking}: {:?}", session.ends);
+    }
 }
 
 #[test]
@@ -1190,3 +1318,6 @@ fn test_a_subagents_tokens_go_to_the_turn_that_delegated() {
     assert_eq!(by_trajectory[MAIN].total_token_count, Some(8));
     assert_eq!(by_trajectory[SUB].total_token_count, Some(2));
 }
+
+#[path = "segments/stop_tests.rs"]
+mod stop_tests;

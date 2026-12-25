@@ -8,11 +8,12 @@
 //! nothing here may stop the reading.
 //!
 //! Which turn a message belongs to is decided in `segments.rs`, which asks
-//! for [`Effect`]s; this file carries them out.
+//! for [`Effect`]s; this file carries them out. How a session ends is in
+//! `ending.rs`.
 
 use std::collections::{HashMap, VecDeque};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -21,9 +22,10 @@ use tokio::sync::{oneshot, watch};
 use tokio::task::{AbortHandle, JoinError, JoinSet};
 use tokio::time::Instant;
 
-use self::segments::{Effect, Segments, Sender};
+use self::ending::Life;
+use self::segments::{Effect, Input, Segments, Sender};
 use super::harness_stderr::{StderrRing, lock_ring};
-use super::protocol::{InputEvent, LifecycleHook, OutputEvent, OutputPayload, StepState};
+use super::protocol::{InputEvent, OutputEvent};
 use super::session::{SEND_TIMEOUT, Session};
 use super::turn_requests::{ClientCode, Note, Request, Running};
 use super::usage::UsageLedger;
@@ -31,14 +33,11 @@ use super::{AgentEvent, AgentTurn, AntigravityError, ChatResponse, TurnOrigin};
 use crate::errors::ErrorChain;
 
 mod echo;
+pub(super) mod ending;
 mod segments;
 
 /// Names a turn for the agent's lifetime.
 pub(super) type TurnId = u64;
-
-/// How long shutdown gives the session-end hooks, sending the request to
-/// run them included.
-pub(super) const SESSION_END_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How long after a failed write the reader may still find out why: a
 /// harness that ended its run can have left its last words, and a close, in
@@ -65,6 +64,9 @@ pub(super) enum Command {
     Subscribe(UnboundedSender<AgentTurn>),
     /// End the session and stop, then say so.
     Shutdown(oneshot::Sender<()>),
+    /// Break the driver, as a bug in it would.
+    #[cfg(test)]
+    Panic,
 }
 
 /// What a turn's reader gets.
@@ -130,8 +132,8 @@ pub(super) struct Connection {
 pub(super) struct Shared {
     pub(super) commands: UnboundedSender<Command>,
     pub(super) ids: Arc<AtomicU64>,
-    /// Cleared once the session is over.
-    pub(super) alive: Arc<AtomicBool>,
+    /// Whether the session can still run a turn, and why it cannot.
+    pub(super) life: Arc<Life>,
     /// Whether the agent has nothing to do, for the file watch.
     pub(super) idle: watch::Sender<bool>,
     pub(super) usage: UsageLedger,
@@ -236,7 +238,7 @@ impl Driver {
                 Wake::Command(Some(command)) => self.command(command),
                 Wake::Read(read) => self.read(*read).await,
                 Wake::Worked(done) => self.worked(*done),
-                Wake::Written(written) => self.written(written),
+                Wake::Written(written) => self.written(written).await,
                 Wake::Time => self.time_passed().await,
             }
         }
@@ -278,6 +280,8 @@ impl Driver {
             }
             // Handled by `run`, which it ends.
             Command::Shutdown(_) => {}
+            #[cfg(test)]
+            Command::Panic => panic!("the driver was told to break"),
         }
     }
 
@@ -351,16 +355,19 @@ impl Driver {
         });
     }
 
-    fn written(&mut self, written: Result<(), AntigravityError>) {
-        let Some(Writing { writer, .. }) = self.writing.take() else {
+    async fn written(&mut self, written: Result<(), AntigravityError>) {
+        let Some(Writing { writer, what, .. }) = self.writing.take() else {
             return;
         };
         let error = match written {
             Ok(()) => {
-                if let Writer::Input(Sender::Trigger(number)) = writer
-                    && let Some(written) = self.triggers.remove(&number)
-                {
-                    let _ = written.send(Ok(()));
+                if let Writer::Input(sender) = writer {
+                    self.segments.written(sender, Instant::now());
+                    if let Sender::Trigger(number) = sender
+                        && let Some(written) = self.triggers.remove(&number)
+                    {
+                        let _ = written.send(Ok(()));
+                    }
                 }
                 return;
             }
@@ -373,24 +380,19 @@ impl Driver {
             }
             return;
         }
-        // The harness has stopped reading. Only this message is given up
-        // on: a turn's deadline, or the next write's bound, ends the rest.
+        // The harness has stopped reading, part-way through a message that
+        // it may yet get. Nothing can follow that message, so this is the
+        // session's end.
         tracing::warn!("{}", ErrorChain(&error));
-        match writer {
-            Writer::Input(Sender::Trigger(number)) => {
-                if let Some(written) = self.triggers.remove(&number) {
-                    let _ = written.send(Err(error));
-                }
+        if let Writer::Input(Sender::Trigger(number)) = writer {
+            if let Some(written) = self.triggers.remove(&number) {
+                let _ = written.send(Err(error));
             }
-            Writer::Input(Sender::Turn(_)) | Writer::Answer(_) | Writer::Halt => {
-                if let Some(id) = writer.turn() {
-                    self.segments.fail(id, error, Instant::now());
-                }
-            }
+        } else if let Some(id) = writer.turn() {
+            self.segments.fail(id, error, Instant::now());
         }
-        if let Writer::Input(sender) = writer {
-            self.segments.not_sent(sender);
-        }
+        let why = format!("the harness stopped reading: it did not take {what}; spawn a new agent");
+        self.end_session(&why, &why, None).await;
     }
 
     async fn time_passed(&mut self) {
@@ -401,15 +403,6 @@ impl Driver {
                 timeout: self.turn_timeout.unwrap_or_default(),
             };
             self.segments.fail(id, error, now);
-            // A message the harness did not take goes no further.
-            let input = Writer::Input(Sender::Turn(id));
-            if self.writing.as_ref().is_some_and(|w| w.writer == input) {
-                self.writing = None;
-                self.segments.not_sent(Sender::Turn(id));
-            } else if self.outbox.iter().any(|out| out.writer == input) {
-                self.outbox.retain(|out| out.writer != input);
-                self.segments.not_sent(Sender::Turn(id));
-            }
         }
         self.segments.tick(now);
         if self
@@ -478,7 +471,7 @@ impl Driver {
             self.segments.forget_trigger(number);
         }
         loop {
-            let effects = self.segments.take_effects(Instant::now());
+            let effects = self.segments.take_effects();
             if effects.is_empty() {
                 break;
             }
@@ -496,30 +489,22 @@ impl Driver {
     }
 
     async fn apply(&mut self, effect: Effect) {
+        if self.over.is_some() {
+            // The rest of a batch that ended the session: every turn has
+            // failed, no more of the caller's code runs, and nothing more
+            // goes to the harness.
+            return;
+        }
         match effect {
-            Effect::Event(id, event) => {
-                if let Some(reader) = self.readers.get(&id) {
-                    // Nobody reads a detached turn.
-                    let _ = reader.send(TurnMessage::Event(event));
-                }
-            }
-            Effect::End(id, outcome) => {
-                if let Err(error) = &outcome {
-                    tracing::debug!("Agent turn {id} failed: {}", ErrorChain(error));
-                }
-                if let Some(reader) = self.readers.remove(&id) {
-                    let _ = reader.send(TurnMessage::End(outcome.map(Box::new)));
-                }
-            }
+            Effect::Event(id, event) => self.event(id, event),
+            Effect::End(id, outcome) => self.end_turn(id, outcome),
             Effect::Background(id, origin) => self.deliver(id, origin),
-            Effect::Send(sender, event) => self.outbox.push_back(Outgoing {
-                event,
-                what: match sender {
-                    Sender::Turn(_) => "the message",
-                    Sender::Trigger(_) => "a trigger's message",
-                },
-                writer: Writer::Input(sender),
-            }),
+            Effect::Withdraw(sender) => {
+                // Nothing of it is in the socket, so dropping the write is
+                // enough.
+                self.writing
+                    .take_if(|writing| writing.writer == Writer::Input(sender));
+            }
             Effect::Halt(id) => {
                 // tests/antigravity_scripted/cancel.rs counts halts by this
                 // line.
@@ -546,6 +531,34 @@ impl Driver {
                 let why = format!("an earlier turn ended the session ({kind}); spawn a new agent");
                 self.end_session(&why, &why, None).await;
             }
+            Effect::EchoLost => {
+                let why = "the harness never took up a message whose turn was stopped, so its \
+                           next reply could be that message's; spawn a new agent";
+                self.end_session(why, why, None).await;
+            }
+        }
+    }
+
+    fn event(&self, id: TurnId, event: AgentEvent) {
+        if let Some(reader) = self.readers.get(&id) {
+            // Nobody reads a detached turn.
+            let _ = reader.send(TurnMessage::Event(event));
+        }
+    }
+
+    /// Tells the turn's reader how it ended. A failure nobody reads, a
+    /// detached turn's say, is logged.
+    fn end_turn(&mut self, id: TurnId, outcome: Result<ChatResponse, AntigravityError>) {
+        let end = TurnMessage::End(outcome.map(Box::new));
+        let unread = match self.readers.remove(&id) {
+            Some(reader) => reader.send(end).err().map(|unread| unread.0),
+            None => Some(end),
+        };
+        if let Some(TurnMessage::End(Err(error))) = unread {
+            tracing::warn!(
+                "Agent turn {id}, which nobody reads, failed: {}",
+                ErrorChain(&error)
+            );
         }
     }
 
@@ -595,190 +608,57 @@ impl Driver {
         );
     }
 
-    /// Starts writing the next message, one at a time.
+    /// Starts writing the next message, one at a time: what the outbox
+    /// holds, then the next input. An input stays in its queue until then,
+    /// so one that is stopped before is never sent.
     ///
-    /// A message of a turn with a deadline is bounded by that deadline alone:
-    /// `time_passed` drops it, and says what held the turn. Its own bound
-    /// comes later, for a turn that ends first. Any other message has
-    /// [`SEND_TIMEOUT`].
+    /// A message once in the socket cannot be taken back, so its write goes
+    /// on whatever happens to its turn. Its bound is the point where the
+    /// harness counts as gone (`written`): [`SEND_TIMEOUT`], or the turn's
+    /// deadline if that is later, which then says what held the turn.
     fn start_write(&mut self) {
         if self.writing.is_some() || self.write_failure.is_some() {
             return;
         }
-        let Some(Outgoing {
+        let (outgoing, handed) = if let Some(outgoing) = self.outbox.pop_front() {
+            (outgoing, Arc::default())
+        } else if let Some(input) = self.segments.next_input(Instant::now()) {
+            let Input {
+                sender,
+                event,
+                handed,
+            } = input;
+            let what = match sender {
+                Sender::Turn(_) => "the message",
+                Sender::Trigger(_) => "a trigger's message",
+            };
+            let writer = Writer::Input(sender);
+            (
+                Outgoing {
+                    event,
+                    what,
+                    writer,
+                },
+                handed,
+            )
+        } else {
+            return;
+        };
+        let Outgoing {
             event,
             what,
             writer,
-        }) = self.outbox.pop_front()
-        else {
-            return;
-        };
+        } = outgoing;
         let deadline = writer.turn().and_then(|id| self.segments.deadline(id));
         let bound = Instant::now() + SEND_TIMEOUT;
         let bound = deadline.map_or(bound, |deadline| deadline.max(bound) + LAST_WORDS);
         let sink = self.session.sink_handle();
         self.writing = Some(Writing {
-            done: Box::pin(async move { sink.send_before(&event, bound).await }),
+            done: Box::pin(async move { sink.hand_over(&event, bound, &handed).await }),
             what,
             writer,
         });
     }
-
-    // ---------------------------------------------------------------------
-    // The session's end
-    // ---------------------------------------------------------------------
-
-    fn connection_closed(&self, why: &str) -> AntigravityError {
-        AntigravityError::ConnectionClosed {
-            message: why.to_string(),
-            stderr: lock_ring(&self.stderr).tail(),
-        }
-    }
-
-    /// Fails everything that is pending because of `why`, the turn at work
-    /// with `error` itself if there is one, and refuses what comes later
-    /// because of `afterwards`.
-    async fn end_session(
-        &mut self,
-        why: &str,
-        afterwards: &str,
-        mut error: Option<AntigravityError>,
-    ) {
-        if self.over.is_some() {
-            return;
-        }
-        self.over = Some(afterwards.to_string());
-        self.shared.alive.store(false, Ordering::Release);
-        // What the harness printed as it went is a moment behind.
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        let waiting = self.segments.close();
-        for effect in self.segments.take_effects(Instant::now()) {
-            if let Effect::Event(id, event) = effect
-                && let Some(reader) = self.readers.get(&id)
-            {
-                let _ = reader.send(TurnMessage::Event(event));
-            }
-        }
-        for id in waiting {
-            let error = error.take().unwrap_or_else(|| self.connection_closed(why));
-            if let Some(reader) = self.readers.remove(&id) {
-                let _ = reader.send(TurnMessage::End(Err(error)));
-            }
-        }
-        for (_, written) in std::mem::take(&mut self.triggers) {
-            let _ = written.send(Err(self.connection_closed(why)));
-        }
-        self.readers.clear();
-        self.subscriber = None;
-        self.work.abort_all();
-        self.jobs.clear();
-        self.outbox.clear();
-        self.writing = None;
-    }
-
-    async fn shut_down(&mut self) {
-        let active = self.segments.is_active();
-        self.end_session("the agent was shut down", "the agent was shut down", None)
-            .await;
-        if self.connected && self.client.lifecycle.session_end.is_some() {
-            self.run_session_end_hooks(active).await;
-        }
-        self.session.close().await;
-    }
-
-    /// Asks the harness to end the session and answers its hook calls until
-    /// it confirms. Best-effort and bounded by [`SESSION_END_TIMEOUT`]:
-    /// shutdown proceeds either way. A run under way (`active`) is halted
-    /// first, as nobody waits for it.
-    async fn run_session_end_hooks(&mut self, active: bool) {
-        let deadline = Instant::now() + SESSION_END_TIMEOUT;
-        let halt = active.then_some(InputEvent::HaltRequest(true));
-        for request in halt
-            .into_iter()
-            .chain([InputEvent::SessionEndRequest(true)])
-        {
-            if let Err(e) = self
-                .session
-                .sink_handle()
-                .send_before(&request, deadline)
-                .await
-            {
-                tracing::warn!(
-                    "Could not ask the harness to end the session: {}",
-                    ErrorChain(&e)
-                );
-                return;
-            }
-        }
-        let answered = tokio::time::timeout_at(deadline, async {
-            loop {
-                let payload = match self.session.next_event().await {
-                    Ok(Some(event)) => event.payload,
-                    Ok(None) => return,
-                    Err(e) => {
-                        tracing::debug!(
-                            "Reading the harness's last messages failed: {}",
-                            ErrorChain(&e)
-                        );
-                        return;
-                    }
-                };
-                let Some(payload) = payload else { continue };
-                if payload.is_session_end_response() {
-                    return;
-                }
-                let Some(request) = request_in(payload) else {
-                    continue;
-                };
-                let answer = if is_hook(&request, &LifecycleHook::OnSessionEnd) {
-                    self.client.answer(request, &Running::default()).await.0
-                } else {
-                    ClientCode::refuse(&request, "the agent is shutting down")
-                };
-                if let Err(e) = self
-                    .session
-                    .sink_handle()
-                    .send_before(&answer, deadline)
-                    .await
-                {
-                    tracing::debug!("Could not answer during session end: {}", ErrorChain(&e));
-                }
-            }
-        })
-        .await;
-        if answered.is_err() {
-            tracing::warn!("The session-end hooks did not finish within {SESSION_END_TIMEOUT:?}.");
-        }
-    }
-}
-
-/// The request in a harness message that waits for an answer, for the
-/// exchanges before the first turn and after the last.
-pub(super) fn request_in(payload: OutputPayload) -> Option<Request> {
-    match payload {
-        OutputPayload::CallHookRequest(request) => Some(Request::Hook(request)),
-        OutputPayload::ToolCall(call) => Some(Request::Tool(call)),
-        OutputPayload::PolicyDecisionRequest(request) => Some(Request::Policy(request)),
-        OutputPayload::StepUpdate(step) if step.state == Some(StepState::WaitingForUser) => {
-            if step.tool_confirmation_request.is_some() {
-                Some(Request::Confirmation(step))
-            } else {
-                step.questions_request
-                    .is_some()
-                    .then_some(Request::Questions(step))
-            }
-        }
-        OutputPayload::StepUpdate(_)
-        | OutputPayload::TrajectoryStateUpdate(_)
-        | OutputPayload::InitializeConversationResponse(_)
-        | OutputPayload::SessionEndResponse(_)
-        | OutputPayload::Unknown { .. } => None,
-    }
-}
-
-/// Whether the harness is calling this lifecycle hook.
-pub(super) fn is_hook(request: &Request, hook: &LifecycleHook) -> bool {
-    matches!(request, Request::Hook(request) if request.hook_type.as_ref() == Some(hook))
 }
 
 /// The end of the write in progress; `None` when there is none.

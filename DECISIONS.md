@@ -3434,7 +3434,7 @@ amendment of that date (#578).
 ## D-065 — The Antigravity session's start and end move to `agent/session_lifecycle.rs` (2026-11-09)
 
 **Superseded by D-085 (2026-12-25)**: the start is in `agent/opening.rs` and the
-session-end hooks are in `driver/mod.rs`.
+session-end hooks are in `driver/ending.rs`.
 
 **Context.** `src/antigravity/agent.rs` held 798 of D-014's 800 lines,
 and bounding the harness WebSocket sends by the turn and halt deadlines
@@ -4513,7 +4513,21 @@ because one tool ran at a time.
   everything.
 - After a halt the driver waits for the harness to go idle before it sends
   the next message, for five seconds; then it goes on, since a harness that
-  never answers a halt would otherwise hold every later turn.
+  never answers a halt would otherwise hold every later turn. The run it gave
+  up on may still be going, so what that run asks is refused until the
+  harness is seen idle or a new message reaches the model, and what a stopped
+  turn or its subagents ask is refused for the rest of the session.
+- A message counts as delivered from the moment any of it is in the socket.
+  Before that a stop withdraws it. After it, the message stays owed an echo
+  whatever became of its turn, and nothing else is sent until the echo comes
+  and is halted. Echoes carry no id, so going on without one would give the
+  next caller another message's reply: a harness that never echoes ends the
+  session instead, as does one that leaves a message half-read past its
+  bound.
+- A halt is session-wide, so every turn it stops ends as the cancelled one
+  does, its tools aborted, a message sent but not echoed included. That
+  message is not sent again: the caller may have acted on the cancel, and
+  can send it again knowing what it asked for.
 - `start_turn` does not return a `Result`: every failure is the turn's, so
   there is one place to handle it. `CancelHandle::cancel` is synchronous and
   returns nothing, since the turn itself reports how it ended.
@@ -4536,8 +4550,12 @@ and `tests/antigravity_scripted/background.rs` the bugs above. Per D-011:
 | `CancelHandle`, `src/antigravity/agent.rs` | `src/antigravity/agent_turn.rs` |
 | `AgentEventStream`, `src/antigravity/streaming.rs` | removed; `AgentTurn`, `src/antigravity/agent_turn.rs` |
 | `initialize`, `start_session`, `src/antigravity/agent/session_lifecycle.rs` | `src/antigravity/agent/opening.rs` |
-| `end_session`, `src/antigravity/agent/session_lifecycle.rs` | `src/antigravity/driver/mod.rs` |
+| `end_session`, `src/antigravity/agent/session_lifecycle.rs` | `src/antigravity/driver/ending.rs` |
 | `next_trigger_turn`, `trigger_delivery`, `src/antigravity/agent/trigger_turn.rs` | removed |
+
+Within the driver, for D-014's bar, the session's end is in
+`driver/ending.rs` rather than `driver/mod.rs`, and stopping a turn in
+`driver/segments/stop.rs` rather than `driver/segments.rs`.
 
 ## D-086 — Antigravity settings that would do nothing fail at spawn, and usage is per turn (2026-12-25)
 
