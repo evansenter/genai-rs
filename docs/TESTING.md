@@ -169,7 +169,7 @@ let fake = FakeGemini::start(vec![
     ModelTurn::text("read it"),
 ])
 .await;
-let mut agent = AntigravityAgent::builder()
+let agent = AntigravityAgent::builder()
     .with_api_key("scripted-placeholder-key")
     .with_model(genai_rs::DEFAULT_MODEL)
     .with_gemini_base_url(fake.base_url())

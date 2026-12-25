@@ -22,6 +22,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `VideoProcessing::segment()` picks a video's frames, sound or transcript.
   `with_resolution()` now works on documents too.
 
+- `AntigravityAgent::is_alive()` says whether the session can run another
+  turn, `ChatResponse::has_pending_tasks()` whether the agent has timers or
+  background commands running, and `ChatResponse::shared_with()` which wakes
+  a reply also answered.
+- `AgentEvent::SubagentState` reports a subagent's state as it changes, and
+  the arguments of Antigravity hooks carry the `trajectory_id` of the call.
+
 ### Changed
 
 - **Breaking: `Tool::Function` and `Tool::McpServer` have new fields**
@@ -34,18 +41,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `resolution` and `processing`, and `content_layers`). Migration: build them
   with the `Content` constructors and `VideoProcessing::segment()`, or set the
   new fields to `None`; end a pattern that lists every field with `..`.
-- `AntigravityAgent::next_trigger_turn` halts and discards a turn that never
-  ended before it waits, as `chat` does. It adds half a second to five to
-  that call alone (#537).
+- **Breaking: an Antigravity agent runs on a task of its own, and its turns
+  are values** (#535). The agent reads the harness, and runs its tools, hooks
+  and policies, whether or not your code waits on a turn. Migration:
+  - `chat`, `shutdown` and the rest take `&self`: drop the `mut`, and share
+    an agent in an `Arc`. Messages from several tasks are answered in order.
+    `shutdown` can be called twice.
+  - `agent.send_streaming(x).await?` is `agent.start_turn(x)`. It returns an
+    `AgentTurn`: a stream of events, with `response().await`, `cancel()`,
+    `cancel_handle()`, `origin()` and `detach()`.
+  - `agent.cancel_handle()` is `turn.cancel_handle()`, and `cancel()` is no
+    longer async and returns nothing. A cancel belongs to its turn: it no
+    longer reaches a later one. `ChatResponse::was_cancelled()` reports it.
+  - Dropping a `chat` future or a turn cancels it at once, rather than at the
+    next `chat`. Call `turn.detach()` to let it run on.
+  - `agent.next_trigger_turn(wait)` is `agent.background_turns()`, a stream
+    of the turns the agent starts itself. They run, and are no longer halted
+    by the next `chat`, which waits for them instead.
+  - `AgentEvent::TextDelta(t)` and `ThinkingDelta(t)` are
+    `TextDelta { text, .. }` and `ThinkingDelta { text, .. }`. `ToolAction`'s
+    `trajectory_id` is `trajectory`, a `TrajectoryRef`, which every event of
+    a trajectory now has.
+  - The turn timeout counts the wait behind earlier turns.
+  - `TurnFailure::Hook` is gone: a hook that cannot run is handled as one
+    that panics.
+- **Breaking: a panic in an Antigravity tool or hook no longer reaches the
+  caller.** A tool's is a tool error the model reads; a pre-tool hook's, a
+  pre-turn hook's or a policy's denies; any other hook's is logged.
+- An Antigravity tool call runs on a thread of its own, so one that blocks
+  no longer holds the turn deadline or a runtime worker.
 
 ### Fixed
 
 - **A self-hosted environment's key stays out of logs.** Creating one returns
   a secret `environment_key`, which `Debug` and `LOUD_WIRE` printed. Both now
   print `[REDACTED]`; read it from the new `Environment::environment_key`.
-- **`next_trigger_turn` no longer returns the rest of an abandoned `chat` as
-  a trigger's turn**, or waits behind its hung tool. The turn timeout now
-  covers the trigger turn's first event too (#537).
+- **An Antigravity session no longer ends because nobody read it.** The
+  harness closes a connection left unread for about five seconds, which a
+  trigger's or background command's output between two `chat`s could cause.
+- **A background command that ends between two `chat`s no longer answers the
+  second one.** Its turn is one of `background_turns()`.
+- Two subagents whose tools wait on each other no longer deadlock.
 - The message of an API error whose body could not be read, and the warnings
   for a failed harness connection, name the underlying cause (#568).
 

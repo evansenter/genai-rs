@@ -1583,6 +1583,8 @@ gone.
 
 ## D-041 — The next turn halts an abandoned Antigravity turn; dropping it sends nothing (2026-11-07)
 
+**Superseded by D-083 (2026-12-25)**: dropping a turn cancels it at once.
+
 **Context.** Dropping a `chat` future or a `send_streaming` stream mid-turn
 abandons the turn on this side only. The harness stays inside it, waiting
 for a custom tool's result or a hook's verdict that will never come, so the
@@ -3318,6 +3320,12 @@ source, not `Timeout` (the J-10 amendment). And the first `chat` or
 drain's one `haltRequest` before it refuses (the K-3 amendment): a halt
 into a session that has ended is harmless, and is accepted.
 
+**Amended 2026-12-25 (D-083).** The driver sees every session end as it
+happens, so nothing is drained to find one: every pending turn fails with
+why, every later one with `ConnectionClosed`, unsent, and `is_alive()` turns
+false. No halt goes out first. `TurnFailure::Hook` is gone: a hook that cannot
+run is handled as one that panics.
+
 ---
 
 ## D-063 — A harness path the caller names is used as given (2026-11-09)
@@ -3424,6 +3432,9 @@ amendment of that date (#578).
 ---
 
 ## D-065 — The Antigravity session's start and end move to `agent/session_lifecycle.rs` (2026-11-09)
+
+**Superseded by D-083 (2026-12-25)**: the start is in `agent/opening.rs` and the
+session-end hooks are in `driver/mod.rs`.
 
 **Context.** `src/antigravity/agent.rs` held 798 of D-014's 800 lines,
 and bounding the harness WebSocket sends by the turn and halt deadlines
@@ -4423,6 +4434,8 @@ unchanged. Per D-011:
 
 ## D-082 — The trigger turn code has its own file (2026-12-25)
 
+**Superseded by D-083 (2026-12-25)**: `agent/trigger_turn.rs` is gone.
+
 **Decision.** Halting an abandoned turn in `next_trigger_turn` (#537) put
 `src/antigravity/agent.rs` over D-014's 800 lines, so the trigger turn code
 moved out. Its public path is unchanged. Per D-011:
@@ -4430,3 +4443,58 @@ moved out. Its public path is unchanged. Per D-011:
 | Was in | Now in |
 |--------|--------|
 | `next_trigger_turn`, `trigger_delivery`, `src/antigravity/agent.rs` | `src/antigravity/agent/trigger_turn.rs` |
+
+## D-083 — A driver task owns the Antigravity connection, and turns are cut on echo steps (2026-12-25)
+
+**Context.** #535. The agent read the harness only inside a call, through
+`&mut self`. Probes on harness 0.1.24 showed what that costs: a connection
+left unread for about five seconds is closed by the harness, so a trigger's
+output between two chats ended the session; a daemon command that ended
+between two chats woke the agent, and the next `chat` took that turn's reply
+for its own; and two subagents whose tools need each other deadlocked,
+because one tool ran at a time.
+
+**Decision.**
+
+- One task per agent, the driver, does all reading and writing and holds the
+  turns' state. It never waits on a tool, a hook, a policy or a caller: each
+  call runs beside it, and each turn's events queue without a bound. A bounded
+  queue would bring back the unread socket.
+- Turns are cut on the step in which the harness echoes an input, not on
+  `RUNNING` and `IDLE`, which a wake can share or skip. A user step opens the
+  oldest message sent; a system step names its `sender`, and a trigger's or a
+  task's opens a background turn. A subagent's belongs to the turn that
+  delegated. An unknown sender opens a background turn whose origin keeps it.
+- One message is in flight at a time. A trigger's message followed at once by
+  a user's ended the session in 51 of 60 probe runs.
+- A cancel, a drop and the turn timeout all end a turn one way: its tools are
+  aborted, its later requests refused, and the harness halted. Supersedes
+  D-041, whose reason for doing nothing on drop (a halt sent from a spawned
+  task could land in the next turn) does not hold once one task sends
+  everything.
+- After a halt the driver waits for the harness to go idle before it sends
+  the next message, for five seconds; then it goes on, since a harness that
+  never answers a halt would otherwise hold every later turn.
+- `start_turn` does not return a `Result`: every failure is the turn's, so
+  there is one place to handle it. `CancelHandle::cancel` is synchronous and
+  returns nothing, since the turn itself reports how it ended.
+- A tool call runs on a thread from the blocking pool, not as a plain task. A
+  synchronous body on a worker can hold back the driver queued behind it,
+  and with it the deadline, on any runtime.
+- A panic is contained: a tool's is a tool error, a gate's denies, an
+  observer's is logged.
+
+**Consequences.** Breaking (D-007); the changelog maps the old calls. The
+harness's halt is session-wide, so stopping a turn also stops the agent's
+timers and background commands, and the guide says so. A second
+`background_turns()` call takes over from the first, rather than failing.
+Replays of captured frames (`tests/fixtures/antigravity/`) hold the cutting,
+and `tests/antigravity_scripted/background.rs` the bugs above. Per D-011:
+
+| Was in | Now in |
+|--------|--------|
+| the turn loop and halt-and-drain, `src/antigravity/agent.rs` | `src/antigravity/driver/` |
+| `CancelHandle`, `src/antigravity/agent.rs`; the event stream | `src/antigravity/agent_turn.rs` |
+| `initialize`, `start_session`, `src/antigravity/agent/session_lifecycle.rs` | `src/antigravity/agent/opening.rs` |
+| `end_session`, `src/antigravity/agent/session_lifecycle.rs` | `src/antigravity/driver/mod.rs` |
+| `next_trigger_turn`, `trigger_delivery`, `src/antigravity/agent/trigger_turn.rs` | removed |
