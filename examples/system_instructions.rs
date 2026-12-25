@@ -2,8 +2,13 @@
 //!
 //! A system instruction applies only to the request that carries it. It is
 //! **not** inherited through `previous_interaction_id` (conversation history
-//! is), so a multi-turn conversation must send it on every turn. For
-//! guaranteed JSON, use `with_response_format` (see `structured_output`)
+//! is), so a multi-turn conversation must send it on every turn.
+//!
+//! A *system input* does stay in the conversation: `with_system_input()` gives
+//! new instructions, or adds and removes functions, from that turn on. Newer
+//! models take it, directly before a user input.
+//!
+//! For guaranteed JSON, use `with_response_format` (see `structured_output`)
 //! rather than asking for JSON in the instruction.
 //!
 //! Run with: `cargo run --example system_instructions`
@@ -14,7 +19,7 @@
     reason = "an example may stop on a missing key or a poisoned lock; the library may not"
 )]
 
-use genai_rs::Client;
+use genai_rs::{Client, FunctionDeclaration, SystemInput};
 use std::env;
 use std::error::Error;
 
@@ -75,7 +80,36 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .with_text("Can you give me an example with cookies?")
         .create()
         .await?;
-    println!("Turn 2: {}", second.as_text().ok_or("no text in response")?);
+    println!(
+        "Turn 2: {}\n",
+        second.as_text().ok_or("no text in response")?
+    );
+
+    println!("--- Mid-conversation: new instructions and a function ---");
+    let award_star = FunctionDeclaration::builder("award_star")
+        .with_description("Gives the student a gold star")
+        .add_parameter("reason", serde_json::json!({"type": "string"}))
+        .with_required(vec!["reason".to_string()])
+        .build();
+    let third = client
+        .interaction()
+        .with_model(model)
+        .with_previous_interaction(second.id.as_deref().ok_or("stored interaction has no ID")?)
+        .with_system_input(
+            SystemInput::new()
+                .with_text("You can now award gold stars. Award one for each correct answer.")
+                .add_function(award_star),
+        )
+        .with_text("3 plates with 4 cookies each is 12 cookies!")
+        .create()
+        .await?;
+    let calls = third.function_calls();
+    if calls.is_empty() {
+        return Err("the model did not call the function the system input added".into());
+    }
+    for call in calls {
+        println!("Turn 3 calls {}({})", call.name, call.args);
+    }
 
     Ok(())
 }

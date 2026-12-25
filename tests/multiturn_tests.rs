@@ -18,10 +18,14 @@
 mod common;
 
 use common::{
-    assert_response_semantic, extended_test_timeout, get_client, interaction_builder,
-    stateful_builder, with_timeout,
+    assert_response_semantic, extended_test_timeout, get_client, get_weather_function,
+    interaction_builder, stateful_builder, with_timeout,
 };
-use genai_rs::{FunctionCallingMode, FunctionDeclaration, InteractionStatus, Step};
+use genai_rs::{
+    CallableFunction, FunctionCallingMode, FunctionDeclaration, InteractionResponse,
+    InteractionStatus, Step, SystemInput,
+};
+use genai_rs_macros::tool;
 use serde_json::json;
 
 // =============================================================================
@@ -553,5 +557,213 @@ async fn test_explicit_turns_single_user_message() {
         text,
         "Does this response identify Paris as the capital of France?",
     )
+    .await;
+}
+
+// =============================================================================
+// System input: instructions and functions that change mid-conversation
+// =============================================================================
+
+fn interaction_id(response: &InteractionResponse) -> String {
+    response.id.clone().expect("a stored interaction has an id")
+}
+
+/// Deletes each turn, and the one it follows: the round before, when the
+/// turn ends an auto-function loop.
+async fn delete_interactions(client: &genai_rs::Client, responses: &[&InteractionResponse]) {
+    let ids: std::collections::BTreeSet<&str> = responses
+        .iter()
+        .flat_map(|response| [&response.id, &response.previous_interaction_id])
+        .filter_map(|id| id.as_deref())
+        .collect();
+    for id in ids {
+        if let Err(e) = client.interactions().delete(id).await {
+            println!("interactions().delete({id}) failed (tolerated): {e}");
+        }
+    }
+}
+
+/// A function added by a system input is called with no `tools` on the
+/// request, stays available on the next chained turn, and is gone once a
+/// later one removes it.
+#[tokio::test]
+#[ignore = "Requires API key"]
+async fn test_system_input_adds_and_removes_a_function_mid_conversation() {
+    let Some(client) = get_client() else {
+        println!("Skipping: GEMINI_API_KEY not set");
+        return;
+    };
+
+    with_timeout(extended_test_timeout(), async {
+        let first = retry_request!([client] => {
+            stateful_builder(&client).with_text("Hi, I'm planning a trip.").create().await
+        })
+        .expect("the first turn failed");
+        let previous = interaction_id(&first);
+
+        let added = retry_request!([client, previous] => {
+            stateful_builder(&client)
+                .with_previous_interaction(&previous)
+                .with_system_input(SystemInput::new().add_function(get_weather_function()))
+                .with_text("What is the weather in Paris right now? Use your tool.")
+                .create()
+                .await
+        })
+        .expect("a system input that adds a function was refused");
+        let calls = added.function_calls();
+        assert_eq!(calls.len(), 1, "{}", added.step_summary());
+        assert_eq!(calls[0].name, "get_weather");
+
+        // The stored turn reads back with the step in its place.
+        let stored = client
+            .interactions()
+            .get(&interaction_id(&added))
+            .await
+            .expect("reading the turn back");
+        let at = stored
+            .steps
+            .iter()
+            .position(|step| matches!(step, Step::SystemInput { .. }))
+            .unwrap_or_else(|| panic!("no system_input step stored: {}", stored.step_summary()));
+        assert!(
+            matches!(stored.steps.get(at + 1), Some(Step::UserInput { .. })),
+            "{:?}",
+            stored.steps
+        );
+        assert!(
+            matches!(&stored.steps[at], Step::SystemInput { added_tools, .. }
+                if added_tools[..] == [get_weather_function().into_tool()]),
+            "{:?}",
+            stored.steps[at]
+        );
+
+        let results = vec![Step::function_result(
+            "get_weather",
+            calls[0].id,
+            json!({"temperature_c": 18, "sky": "clear"}),
+        )];
+        let previous = interaction_id(&added);
+        let answered = retry_request!([client, previous, results] => {
+            stateful_builder(&client)
+                .with_previous_interaction(&previous)
+                .with_history(results)
+                .create()
+                .await
+        })
+        .expect("answering the added function failed");
+        assert!(answered.has_text(), "{}", answered.step_summary());
+
+        let previous = interaction_id(&answered);
+        let kept = retry_request!([client, previous] => {
+            stateful_builder(&client)
+                .with_previous_interaction(&previous)
+                .with_text("And in Rome right now? Use your tool.")
+                .create()
+                .await
+        })
+        .expect("the turn after failed");
+        assert!(
+            kept.has_function_calls(),
+            "an added function stays available: {}",
+            kept.step_summary()
+        );
+
+        // A second branch from the same turn, with the function removed.
+        let removed = retry_request!([client, previous] => {
+            stateful_builder(&client)
+                .with_previous_interaction(&previous)
+                .with_system_input(SystemInput::new().remove_function("get_weather"))
+                .with_text(
+                    "And in Rome right now? Use a tool if you have one, else say you have none.",
+                )
+                .create()
+                .await
+        })
+        .expect("a system input that removes a function was refused");
+        assert!(
+            !removed.has_function_calls() && removed.has_text(),
+            "a removed function cannot be called: {}",
+            removed.step_summary()
+        );
+
+        delete_interactions(&client, &[&first, &added, &answered, &kept, &removed]).await;
+    })
+    .await;
+}
+
+/// Instructions given mid-conversation take effect, in a history sent whole.
+#[tokio::test]
+#[ignore = "Requires API key"]
+async fn test_system_input_changes_the_instructions_mid_conversation() {
+    let Some(client) = get_client() else {
+        println!("Skipping: GEMINI_API_KEY not set");
+        return;
+    };
+
+    with_timeout(extended_test_timeout(), async {
+        let response = retry_request!([client] => {
+            interaction_builder(&client)
+                .conversation()
+                .user("Hi!")
+                .model("Hello! How can I help?")
+                .system("From now on, reply only in French, whatever language the user writes in.")
+                .user("What is the capital of Japan? Answer in one full sentence.")
+                .done()
+                .with_store_disabled()
+                .create()
+                .await
+        })
+        .expect("a system input in a history was refused");
+        let text = response.as_text().expect("a text answer").to_string();
+        assert_response_semantic(
+            &client,
+            "The assistant was told to reply only in French.",
+            &text,
+            "Is this reply written in French?",
+        )
+        .await;
+    })
+    .await;
+}
+
+/// Gets the number of parcels waiting at a depot
+#[tool(depot(description = "The depot's name"))]
+fn count_waiting_parcels(depot: String) -> String {
+    format!(r#"{{"depot": "{depot}", "parcels": 4127}}"#)
+}
+
+/// The auto-function loop runs a `#[tool]` function a system input adds, and
+/// does not declare it a second time, which the API refuses.
+#[tokio::test]
+#[ignore = "Requires API key"]
+async fn test_auto_functions_run_a_function_a_system_input_adds() {
+    let Some(client) = get_client() else {
+        println!("Skipping: GEMINI_API_KEY not set");
+        return;
+    };
+
+    with_timeout(extended_test_timeout(), async {
+        let result = retry_request!([client] => {
+            stateful_builder(&client)
+                .with_system_input(
+                    SystemInput::new().add_function(CountWaitingParcelsCallable.declaration()),
+                )
+                .with_text("How many parcels are waiting at the Leeds depot?")
+                .create_with_auto_functions()
+                .await
+        })
+        .expect("auto functions with a system input failed");
+        assert!(
+            result
+                .executions
+                .iter()
+                .any(|run| run.name == "count_waiting_parcels"),
+            "{:?}",
+            result.executions
+        );
+        assert!(result.all_executions_succeeded(), "{:?}", result.executions);
+        assert!(result.response.has_text());
+        delete_interactions(&client, &[&result.response]).await;
+    })
     .await;
 }

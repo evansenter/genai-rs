@@ -212,6 +212,12 @@ pub(super) fn steps() -> Vec<Step> {
             content: contents(),
             extra: Map::new(),
         },
+        Step::SystemInput {
+            content: contents(),
+            added_tools: vec![tools().remove(0)],
+            removed_tools: vec![tools().remove(0)],
+            extra: Map::new(),
+        },
         Step::ModelOutput {
             content: contents(),
             error: Some(crate::steps::StepError {
@@ -398,6 +404,7 @@ pub(super) fn steps() -> Vec<Step> {
     for step in &all {
         match step {
             Step::UserInput { .. }
+            | Step::SystemInput { .. }
             | Step::ModelOutput { .. }
             | Step::Thought { .. }
             | Step::FunctionCall { .. }

@@ -393,6 +393,16 @@ code, add a `Tool::ToolSearch` with `ToolSearchExecution::Client` and a name:
 the model calls that function, and you answer with an ordinary
 `Step::function_result()`.
 
+## Adding a function mid-conversation
+
+`with_system_input(SystemInput::new().add_function(f))` makes a function
+callable from this turn on, and `.remove_function(name)` takes one away,
+without resending `tools`. See
+[Conversations](CONVERSATIONS.md#changing-instructions-or-functions-mid-conversation).
+
+The auto-function loops run an added function when it is a `#[tool]` function
+or one of the `ToolService`'s, and do not declare it a second time.
+
 ## Function calling modes
 
 | Mode | Model behavior | Wire value |

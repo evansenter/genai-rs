@@ -180,3 +180,19 @@ fn test_default_max_function_call_loops() {
     // Documented default used by with_max_function_call_loops() tests
     assert_eq!(DEFAULT_MAX_FUNCTION_CALL_LOOPS, 5);
 }
+
+/// The API refuses a function that is both in `tools` and added by a system
+/// input, so discovery leaves out one the system input adds. It still runs.
+#[test]
+fn test_a_function_a_system_input_adds_is_not_declared_again() {
+    let service: Arc<dyn ToolService> = Arc::new(ClockService);
+    let mut with_system = request();
+    with_system.tools = Some(Vec::new());
+    with_system.input = Some(InteractionInput::Steps(vec![
+        Step::system_input(crate::SystemInput::new().add_function(Clock.declaration())),
+        Step::user_text("What time is it?"),
+    ]));
+    let state = AutoFunctionLoop::new(with_system, Some(&service));
+    assert_eq!(state.request.tools.as_deref(), Some(&[][..]));
+    assert!(state.service_functions.contains_key("get_time"));
+}

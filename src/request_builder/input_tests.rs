@@ -557,3 +557,109 @@ fn test_conversation_builder_preserves_system_instruction() {
     // System instruction should be preserved through conversation builder
     assert!(builder.system_instruction.is_some());
 }
+
+/// The `type` of each input step `build()` composes.
+fn input_types(builder: InteractionBuilder<'_>) -> Vec<String> {
+    let request = builder.with_model(crate::DEFAULT_MODEL).build().unwrap();
+    match request.input {
+        Some(InteractionInput::Steps(steps)) => {
+            steps.iter().map(|s| s.step_type().to_string()).collect()
+        }
+        other => panic!("expected steps, got {other:?}"),
+    }
+}
+
+/// The API takes a system input only directly before a user input, so it
+/// goes there whichever setter gave the user input, and in either order.
+#[test]
+fn test_with_system_input_goes_directly_before_the_user_input() {
+    let client = create_test_client();
+    let history = || vec![Step::user_text("Hi"), Step::model_text("Hello!")];
+    let alone = ["system_input", "user_input"];
+    let after_history = ["user_input", "model_output", "system_input", "user_input"];
+
+    let start = || client.interaction().with_system_input("Reply in French.");
+    assert_eq!(input_types(start().with_text("Hi")), alone);
+    assert_eq!(
+        input_types(client.interaction().with_text("Hi").with_system_input("x")),
+        alone
+    );
+    assert_eq!(
+        input_types(start().with_content(vec![Content::text("Hi")])),
+        alone
+    );
+    assert_eq!(
+        input_types(start().with_history(history()).with_text("And you?")),
+        after_history
+    );
+    assert_eq!(
+        input_types(
+            start()
+                .with_history(history())
+                .with_content(vec![Content::text("And you?")])
+        ),
+        after_history
+    );
+    // A history that ends in this turn's user input.
+    let mut whole = history();
+    whole.push(Step::user_text("And you?"));
+    assert_eq!(input_types(start().with_history(whole)), after_history);
+}
+
+#[test]
+fn test_with_system_input_replaces_an_earlier_one() {
+    let request = create_test_client()
+        .interaction()
+        .with_model(crate::DEFAULT_MODEL)
+        .with_system_input("Reply in German.")
+        .with_system_input(crate::SystemInput::new().with_text("Reply in French."))
+        .with_text("Hi")
+        .build()
+        .unwrap();
+    assert_eq!(
+        request.input,
+        Some(InteractionInput::Steps(vec![
+            Step::system_input("Reply in French."),
+            Step::user_text("Hi"),
+        ]))
+    );
+}
+
+#[test]
+fn test_with_system_input_needs_a_user_input() {
+    let client = create_test_client();
+    let start = || {
+        client
+            .interaction()
+            .with_model(crate::DEFAULT_MODEL)
+            .with_system_input("Reply in French.")
+    };
+    for builder in [
+        start(),
+        start().with_history(vec![Step::function_result("f", "c1", "ok")]),
+    ] {
+        let err = builder.build().unwrap_err();
+        assert!(
+            matches!(&err, crate::GenaiError::InvalidInput(m) if m.contains("with_system_input()")),
+            "{err:?}"
+        );
+    }
+}
+
+#[test]
+fn test_conversation_builder_system() {
+    let client = create_test_client();
+    let builder = client
+        .interaction()
+        .conversation()
+        .user("Hi")
+        .model("Hello!")
+        .system("Reply in French.")
+        .user("And you?")
+        .done();
+    assert_eq!(builder.history[2], Step::system_input("Reply in French."));
+    assert_eq!(
+        input_types(builder),
+        ["user_input", "model_output", "system_input", "user_input"]
+    );
+}

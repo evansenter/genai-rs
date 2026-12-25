@@ -229,6 +229,7 @@ pub(crate) fn arb_generation_config() -> impl Strategy<Value = GenerationConfig>
         proptest::option::of(arb_image_config()),
         proptest::option::of(arb_video_config()),
         proptest::option::of(arb_transcription_config()),
+        proptest::option::of(proptest::bool::ANY),
     );
     (part1, part2).prop_map(
         |(
@@ -241,7 +242,14 @@ pub(crate) fn arb_generation_config() -> impl Strategy<Value = GenerationConfig>
                 stop_sequences,
                 thinking_summaries,
             ),
-            (tool_choice, speech_config, image_config, video_config, transcription_config),
+            (
+                tool_choice,
+                speech_config,
+                image_config,
+                video_config,
+                transcription_config,
+                stream_function_call_arguments,
+            ),
         )| {
             GenerationConfig {
                 temperature,
@@ -260,6 +268,7 @@ pub(crate) fn arb_generation_config() -> impl Strategy<Value = GenerationConfig>
                 image_config,
                 video_config,
                 transcription_config,
+                stream_function_call_arguments,
                 extra: serde_json::Map::new(),
             }
         },

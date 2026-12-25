@@ -821,6 +821,116 @@ async fn test_antigravity_config_accepted() {
     assert_stored("AntigravityConfig", &sent, stored);
 }
 
+/// `max_total_tokens` stops an Antigravity run: the same task ends
+/// `incomplete`, with no answer, under a budget its first model call already
+/// spends, and `completed` without one. The budget is checked between steps,
+/// so a run's usage goes past it; only the gap between the two is asserted.
+#[tokio::test]
+#[ignore = "Requires API key"]
+async fn test_antigravity_token_budget_stops_the_run() {
+    let Some(client) = get_client() else {
+        println!("Skipping: GEMINI_API_KEY not set");
+        return;
+    };
+
+    use genai_rs::{
+        AntigravityConfig, EnvironmentSource, InteractionResponse, InteractionStatus,
+        RemoteEnvironment, Step,
+    };
+
+    let run = async |budget: Option<i64>| -> InteractionResponse {
+        let config = match budget {
+            Some(tokens) => AntigravityConfig::new().with_max_total_tokens(tokens),
+            None => AntigravityConfig::new(),
+        };
+        // Not retried: a lost response would leak a second run and its
+        // environment. The source marks the environment for the janitor.
+        let started = client
+            .interaction()
+            .with_agent(genai_rs::DEFAULT_ANTIGRAVITY_AGENT)
+            .with_text(
+                "In the sandbox, one step at a time: (1) write a Python script that prints the \
+                 first 20 primes and run it, (2) write a second script that prints the first \
+                 20 Fibonacci numbers and run it, (3) reply with both lists.",
+            )
+            .with_background(true)
+            .with_store_enabled()
+            .with_environment(
+                RemoteEnvironment::new().add_source(EnvironmentSource::inline(
+                    "/workspace/motd",
+                    test_source_content("token budget"),
+                )),
+            )
+            .with_agent_config(config)
+            .create()
+            .await
+            .expect("the agent run should start");
+        let id = started.id.clone().expect("stored interaction id");
+        let polled = futures_util::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(
+            common::poll_until_done(&client, &id, std::time::Duration::from_secs(300)),
+        ))
+        .await;
+
+        if polled.is_err() {
+            // Still running, or unreadable: do not leave it going.
+            let _ = client.interactions().cancel(&id).await;
+        }
+        let environment = polled
+            .as_ref()
+            .ok()
+            .and_then(|done| done.environment_id.clone())
+            .or(started.environment_id);
+        if let Err(e) = client.interactions().delete(&id).await {
+            println!("interactions().delete({id}) failed (tolerated): {e}");
+        }
+        match environment {
+            Some(env_id) => {
+                if let Err(e) = client.environments().delete(&env_id).await {
+                    println!("environments().delete({env_id}) failed (tolerated): {e}");
+                }
+            }
+            None => println!("the run named no environment to delete"),
+        }
+        polled.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    };
+
+    let (budgeted, unbudgeted) = tokio::join!(run(Some(2_000)), run(None));
+    let answered = |response: &InteractionResponse| {
+        response
+            .steps
+            .iter()
+            .any(|step| matches!(step, Step::ModelOutput { .. }))
+    };
+    let used = |response: &InteractionResponse| {
+        response
+            .usage
+            .as_ref()
+            .and_then(|usage| usage.total_tokens)
+            .expect("a finished run reports its usage")
+    };
+
+    assert_eq!(
+        unbudgeted.status,
+        InteractionStatus::Completed,
+        "{}",
+        unbudgeted.step_summary()
+    );
+    assert!(answered(&unbudgeted), "{}", unbudgeted.step_summary());
+    assert_eq!(
+        budgeted.status,
+        InteractionStatus::Incomplete,
+        "{}",
+        budgeted.step_summary()
+    );
+    assert!(!answered(&budgeted), "{}", budgeted.step_summary());
+    assert!(
+        used(&budgeted) < used(&unbudgeted),
+        "the budgeted run used {} tokens, the unbudgeted one {}",
+        used(&budgeted),
+        used(&unbudgeted)
+    );
+}
+
 /// The read-back the two agent-config probes rely on: a record that lacks
 /// `agent_config` at first is read again until it holds it, and one that
 /// never does comes back empty once the wait is over. On a paused clock,

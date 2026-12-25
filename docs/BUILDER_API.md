@@ -51,7 +51,8 @@ and `ComputerUseConfig::new().with_excluded_predefined_functions(..)`.
 | `with_text(str)` | A text message | `with_history()`, `with_content()` |
 | `with_history(Vec<Step>)` | Conversation history as steps | `with_text()`, `with_content()` |
 | `with_content(Vec<Content>)` | Multimodal content for one turn | `with_text()`, `with_history()` |
-| `conversation()...done()` | Fluent history builder (`.user()` / `.model()` steps) | — |
+| `with_system_input(impl Into<SystemInput>)` | New instructions or functions, sent directly before this turn's user input | all of the others |
+| `conversation()...done()` | Fluent history builder (`.user()` / `.model()` / `.system()` steps) | — |
 | `with_input(InteractionInput)` | Maps an `InteractionInput` onto the three methods above | — |
 
 ### How inputs compose at build time
@@ -68,6 +69,9 @@ with_content() set?
                                              (continue_decode()) may send none,
                                              else ERROR ("Input is required")
 ```
+
+`with_system_input()` then puts its step directly before the last
+`user_input`, which makes the input `Steps([..., system_input, user_input])`.
 
 A `Content` input is sent on the wire as a single `user_input` step, so
 content after history is the same request as a history whose last step is
@@ -104,9 +108,14 @@ every `create*()`), before any request is sent:
 | `with_content(vec![])` with no `with_text()` | An empty turn; the API would refuse it too (`400 Request has empty input.`) |
 | No input at all, outside a continuation | Nothing to send; without input the API answers a misleading `404 Model ... not found` |
 | A continuation token with no input and no `with_previous_interaction()` | A continuation without input continues a stored interaction by its id (a `store: false` one resends its input) |
+| `with_system_input()` on a turn with no user input, or whose history ends in another step | The API takes it only directly before a user input |
 | `with_store_disabled()` + `with_previous_interaction()` | Chaining needs the previous interaction stored |
 | `with_store_disabled()` + `with_background(true)` | Background results are fetched by id, so they must be stored |
 | `with_store_disabled()` + `create_with_auto_functions()` | The loop chains rounds by `previous_interaction_id` |
+
+One more is found when the request is sent, still without a round trip:
+`with_stream_function_call_arguments(true)` on a call that does not stream
+(`create()`, `create_with_auto_functions()`, `execute()`).
 
 Storage is on by default (the API's default), so `with_store_enabled()` is
 only needed for clarity.

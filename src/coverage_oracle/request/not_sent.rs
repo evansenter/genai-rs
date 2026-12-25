@@ -11,8 +11,6 @@ const ENV_FIELD: &str = "New in the 3.9.0 baseline (environment mode and \
      config): not sent until it is modeled.";
 const CACHE_CONTROL: &str = "New in the 3.9.0 baseline (cache control): \
      not sent until it is modeled.";
-const SYSTEM_INPUT: &str = "New in the 3.9.0 baseline (system-input step): \
-     not sent until it is modeled.";
 const IMAGE_ANNOTATION: &str = "New in the 3.9.0 baseline (image \
      annotations): not sent until it is modeled.";
 const FIELD_BATCH: &str = "New in the 3.9.0 baseline: not sent until it is \
@@ -81,10 +79,6 @@ pub(in crate::coverage_oracle) const NOT_SENT: &[Allowed] = &[
     ),
     ("interactions.Environment.custom_config", ENV_FIELD),
     ("interactions.Environment.mode", ENV_FIELD),
-    (
-        "interactions.GenerationConfig.stream_function_call_arguments",
-        FIELD_BATCH,
-    ),
     ("interactions.ImageConfig.person_generation", FIELD_BATCH),
     ("interactions.ImageConfig.prominent_people", FIELD_BATCH),
     ("interactions.ImageConfig.task", FIELD_BATCH),
@@ -102,10 +96,6 @@ pub(in crate::coverage_oracle) const NOT_SENT: &[Allowed] = &[
     ("interactions.ImageURLCitation.url", IMAGE_ANNOTATION),
     ("interactions.RequestCacheControl.mode", CACHE_CONTROL),
     ("interactions.SpeakerConfig.text_normalization", FIELD_BATCH),
-    ("interactions.SystemInputStep.added_tools", SYSTEM_INPUT),
-    ("interactions.SystemInputStep.content", SYSTEM_INPUT),
-    ("interactions.SystemInputStep.removed_tools", SYSTEM_INPUT),
-    ("interactions.SystemInputStep.type", SYSTEM_INPUT),
     ("interactions.URLCitation.image_url", FIELD_BATCH),
     ("interactions.WordInfo.language_code", FIELD_BATCH),
     (

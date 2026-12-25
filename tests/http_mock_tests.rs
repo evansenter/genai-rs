@@ -894,6 +894,115 @@ async fn streaming_auto_functions_stop_at_max_loops() {
     assert_eq!(stub.requests().len(), 2);
 }
 
+/// One `arguments_delta` SSE event carrying `piece`.
+fn arguments_event(piece: &str) -> String {
+    let event = json!({"event_type": "step.delta", "index": 0,
+        "delta": {"type": "arguments_delta", "arguments": piece}});
+    format!("data: {event}\n\n")
+}
+
+/// `stream_function_call_arguments` splits a call's arguments anywhere. The
+/// loop passes on every piece and runs the function once, on the whole. Each
+/// network read here is 7 bytes, so characters are split across reads too.
+#[tokio::test]
+async fn streaming_auto_functions_join_arguments_that_arrive_in_pieces() {
+    let arguments = r#"{"note":"Tab\t, quote \", \ud83d\ude00 and 日本語 😀"}"#;
+    let mut body = String::from(
+        "data: {\"event_type\":\"step.start\",\"index\":0,\"step\":{\"type\":\"function_call\",\"id\":\"call-1\",\"name\":\"svc_fn\",\"arguments\":{}}}\n\n",
+    );
+    for piece in arguments.chars() {
+        body.push_str(&arguments_event(&piece.to_string()));
+    }
+    body.push_str("data: {\"event_type\":\"step.stop\",\"index\":0}\n\ndata: {\"event_type\":\"interaction.completed\",\"interaction\":{\"id\":\"int-1\",\"status\":\"requires_action\"}}\n\n");
+    let mut first = Reply::sse(&[]);
+    first.parts = body
+        .as_bytes()
+        .chunks(7)
+        .map(|part| (Duration::ZERO, part.to_vec()))
+        .collect();
+    let stub = Stub::replying(vec![
+        first,
+        Reply::sse(&[
+            "data: {\"event_type\":\"interaction.completed\",\"interaction\":{\"id\":\"int-2\",\"status\":\"completed\"}}\n\n",
+        ]),
+    ])
+    .await;
+
+    let events: Vec<_> = stub
+        .client()
+        .interaction()
+        .with_model("test-model")
+        .with_text("hi")
+        .with_tool_service(Arc::new(Service(vec!["svc_fn"])))
+        .with_stream_function_call_arguments(true)
+        .create_stream_with_auto_functions()
+        .map(|event| event.unwrap().chunk)
+        .collect()
+        .await;
+
+    let mut streamed = String::new();
+    let mut executions = Vec::new();
+    for chunk in events {
+        match chunk {
+            AutoFunctionStreamChunk::Delta { delta, .. } => {
+                streamed.push_str(delta.as_arguments_delta().unwrap());
+            }
+            AutoFunctionStreamChunk::FunctionResults(results) => executions.extend(results),
+            _ => {}
+        }
+    }
+    assert_eq!(streamed, arguments);
+    let [execution] = executions.as_slice() else {
+        panic!("expected one execution: {executions:?}");
+    };
+    assert_eq!(
+        execution.args,
+        json!({"note": "Tab\t, quote \", 😀 and 日本語 😀"})
+    );
+    // Both rounds ask for pieces.
+    for request in stub.requests() {
+        let config = &request.json()["generation_config"];
+        assert_eq!(config["stream_function_call_arguments"], true);
+    }
+}
+
+/// The API answers `400 stream_function_call_arguments requires stream:
+/// true`, naming a key the caller cannot set, so the crate says it first.
+#[tokio::test]
+async fn streamed_arguments_outside_a_stream_are_refused_without_a_request() {
+    let stub = Stub::replying(vec![Reply::json(200, text_response("int-1", "hi"))]).await;
+    let client = stub.client();
+    let builder = |stream| {
+        client
+            .interaction()
+            .with_model("test-model")
+            .with_text("hi")
+            .with_stream_function_call_arguments(stream)
+    };
+
+    for err in [
+        builder(true).create().await.unwrap_err(),
+        builder(true)
+            .create_with_auto_functions()
+            .await
+            .unwrap_err(),
+        client
+            .execute(builder(true).build().unwrap())
+            .await
+            .unwrap_err(),
+    ] {
+        assert!(
+            matches!(&err, GenaiError::InvalidInput(m) if m.contains("create_stream()")),
+            "{err:?}"
+        );
+    }
+    assert!(stub.requests().is_empty());
+
+    // `false` is what the API does without it, and it takes it anywhere.
+    builder(false).create().await.unwrap();
+    assert_eq!(stub.requests().len(), 1);
+}
+
 /// Observed live 2026-10-01: on the second user turn of a non-streamed
 /// chain the API names a declared function's call `default_api:<name>`.
 #[tokio::test]

@@ -15,7 +15,7 @@ use crate::request::InteractionRequest;
 use crate::streaming::FunctionExecutionResult;
 use crate::{
     FunctionCallInfo, GenaiError, InteractionInput, InteractionResponse, OwnedFunctionCallInfo,
-    Step, ToolService, UsageMetadata,
+    Step, Tool, ToolService, UsageMetadata,
 };
 
 /// Default maximum iterations for auto function calling.
@@ -202,7 +202,8 @@ impl AutoFunctionLoop {
 /// A tool service was set on purpose, so its functions are always declared,
 /// next to any tools set explicitly (skipping a name already declared).
 /// The global `#[tool]` registry is only consulted when no tools were set;
-/// a service function shadows a registry one of the same name.
+/// a service function shadows a registry one of the same name. A function
+/// that a system input in the request adds is not declared again.
 fn auto_discover_tools(
     request: &mut InteractionRequest,
     service_functions: &HashMap<String, Arc<dyn CallableFunction>>,
@@ -233,16 +234,31 @@ fn auto_discover_tools(
         }
     };
     declarations.extend(service_declarations);
+
+    // A function a system input adds is active already, and the API refuses
+    // one that is also in `tools`.
+    let added: Vec<Tool> = match &request.input {
+        Some(InteractionInput::Steps(steps)) => steps
+            .iter()
+            .filter_map(|step| match step {
+                Step::SystemInput { added_tools, .. } => Some(added_tools),
+                _ => None,
+            })
+            .flatten()
+            .cloned()
+            .collect(),
+        _ => Vec::new(),
+    };
+    let names =
+        |tool: &Tool, wanted: &str| matches!(tool, Tool::Function { name, .. } if name == wanted);
+    declarations.retain(|declaration| !added.iter().any(|tool| names(tool, declaration.name())));
     if declarations.is_empty() {
         return;
     }
 
     let tools = request.tools.get_or_insert_with(Vec::new);
     for declaration in declarations {
-        let declared = tools.iter().any(
-            |tool| matches!(tool, crate::Tool::Function { name, .. } if name == declaration.name()),
-        );
-        if !declared {
+        if !tools.iter().any(|tool| names(tool, declaration.name())) {
             tools.push(declaration.into_tool());
         }
     }

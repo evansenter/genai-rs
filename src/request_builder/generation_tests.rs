@@ -377,3 +377,26 @@ fn test_continue_decode_on_a_response_without_a_token_needs_input() {
         .unwrap_err();
     assert!(err.to_string().contains("Input is required"), "{err}");
 }
+
+#[test]
+fn test_stream_function_call_arguments_setter() {
+    let wire = |stream: bool| {
+        let request = create_test_client()
+            .interaction()
+            .with_model(crate::DEFAULT_MODEL)
+            .with_text("Hi")
+            .with_seed(7)
+            .with_stream_function_call_arguments(!stream)
+            .with_stream_function_call_arguments(stream)
+            .build()
+            .unwrap();
+        serde_json::to_value(&request).unwrap()["generation_config"].clone()
+    };
+    // The last call wins, and the other settings stay.
+    for stream in [true, false] {
+        assert_eq!(
+            wire(stream),
+            serde_json::json!({"seed": 7, "stream_function_call_arguments": stream})
+        );
+    }
+}

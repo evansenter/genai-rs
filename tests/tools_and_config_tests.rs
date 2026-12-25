@@ -802,6 +802,19 @@ mod mcp_server {
         }
     }
 
+    fn mcp_deadline_exceeded() -> GenaiError {
+        api_error(
+            504,
+            "deadline_exceeded: Deadline expired before operation could complete.",
+        )
+    }
+
+    /// The round trip below retries this one, which has come in bursts.
+    #[test]
+    fn an_mcp_deadline_is_transient() {
+        assert!(mcp_deadline_exceeded().is_retryable());
+    }
+
     /// A malformed request used to be tolerated as a skip, so a wire
     /// regression in the MCP tool only ever showed as a warning (#501).
     #[test]
@@ -840,6 +853,8 @@ mod mcp_server {
             ),
             api_error(503, "UNAVAILABLE: The service is currently unavailable."),
             api_error(429, "RESOURCE_EXHAUSTED: quota"),
+            // Live 2026-12-25: 11 of 12 creates in one batch.
+            mcp_deadline_exceeded(),
         ] {
             assert_eq!(
                 classify_mcp_create_error(&e),
@@ -854,14 +869,11 @@ mod mcp_server {
     ///
     /// Loud failures are the ones that are ours: the API rejecting the
     /// request (any 4xx but 429, or an "MCP unsupported" answer;
-    /// [`classify_mcp_create_error`]), an interaction left waiting on a call
-    /// nobody answered, or a call the server ran that `mcp_calls()` cannot
-    /// attribute to its server and tool (#459). Since
-    /// 2026-10-01 the API ends an MCP interaction in `requires_action` even
-    /// after running every MCP call and producing the answer
-    /// (`docs/INTERACTIONS_API_GAP.md`), so that status passes only when no
-    /// call is pending. Two outcomes are what a dead third-party server
-    /// looks like (a 5xx from the API's connection to it, and a completed
+    /// [`classify_mcp_create_error`]), an interaction that does not end
+    /// `completed`, or a call the server ran that `mcp_calls()` cannot
+    /// attribute to its server and tool (#459). Two outcomes are what a dead
+    /// third-party server looks like (a 5xx from the API's connection to it
+    /// that outlasts the retries, and a completed
     /// turn with no evidence the server was called), so they print
     /// `LIVE_TOOL_EVIDENCE_SKIPPED` for CI to count rather than failing on
     /// deepwiki's uptime.
@@ -873,14 +885,16 @@ mod mcp_server {
             return;
         };
 
-        let result = stateful_builder(&client)
-            .with_text(
-                "Using the deepwiki tool, what is the repository structure of \
-                 evansenter/genai-rs? Answer in one sentence.",
-            )
-            .add_tool(McpServerConfig::new("deepwiki", PUBLIC_MCP_SERVER))
-            .create()
-            .await;
+        let result = retry_request!([client] => {
+            stateful_builder(&client)
+                .with_text(
+                    "Using the deepwiki tool, what is the repository structure of \
+                     evansenter/genai-rs? Answer in one sentence.",
+                )
+                .add_tool(McpServerConfig::new("deepwiki", PUBLIC_MCP_SERVER))
+                .create()
+                .await
+        });
 
         let response = match result {
             Ok(response) => response,
@@ -903,14 +917,10 @@ mod mcp_server {
             .iter()
             .map(genai_rs::Step::step_type)
             .collect();
-        let finished = response.status == InteractionStatus::Completed
-            || (response.status == InteractionStatus::RequiresAction
-                && response.pending_function_calls().is_empty()
-                && response.has_text());
-        assert!(
-            finished,
-            "MCP interaction should finish; status {:?}, steps {step_types:?}",
-            response.status
+        assert_eq!(
+            response.status,
+            InteractionStatus::Completed,
+            "MCP interaction should finish; steps {step_types:?}"
         );
 
         // Each MCP call is an `mcp_server_tool_call` (live since 2026-11-05)

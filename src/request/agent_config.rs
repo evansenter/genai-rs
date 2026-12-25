@@ -310,7 +310,13 @@ impl AntigravityConfig {
         self
     }
 
-    /// Cap the total tokens the agent may consume across its whole run.
+    /// Stop the run once it has used about this many tokens in total.
+    ///
+    /// The API checks between steps, so a run goes past the number, by the
+    /// whole first model call when the budget is small. A run it stops ends
+    /// [`Incomplete`](crate::InteractionStatus::Incomplete), with the steps
+    /// so far and no answer. Measured runs are under Agents and environments
+    /// in `docs/INTERACTIONS_API_GAP.md`.
     #[must_use]
     pub fn with_max_total_tokens(mut self, max_total_tokens: i64) -> Self {
         self.max_total_tokens = Some(max_total_tokens);

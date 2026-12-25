@@ -21,6 +21,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   picks a window of a clip; `with_content_layers()` on
   `VideoProcessing::segment()` picks a video's frames, sound or transcript.
   `with_resolution()` now works on documents too.
+- **Change instructions or functions mid-conversation**:
+  `with_system_input()` gives the model new instructions, or a `SystemInput`
+  that adds and removes functions, from this turn on. Later turns keep it
+  without sending it again. In a history, use `Step::system_input()` or
+  `conversation().system()`; it reads back as `Step::SystemInput`. Newer
+  models only: see `docs/CONVERSATIONS.md`.
+- **Function arguments as they are written**:
+  `with_stream_function_call_arguments(true)` streams a long argument in
+  pieces instead of one delta at the end. A call that does not stream returns
+  `GenaiError::InvalidInput`. See `docs/STREAMING_API.md`.
 
 ### Changed
 
@@ -34,6 +44,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `resolution` and `processing`, and `content_layers`). Migration: build them
   with the `Content` constructors and `VideoProcessing::segment()`, or set the
   new fields to `None`; end a pattern that lists every field with `..`.
+- **Breaking: `GenerationConfig` has a new field**,
+  `stream_function_call_arguments`. Migration: end a literal with
+  `..Default::default()`.
 - `AntigravityAgent::next_trigger_turn` halts and discards a turn that never
   ended before it waits, as `chat` does. It adds half a second to five to
   that call alone (#537).

@@ -233,6 +233,7 @@ impl Normalize for Step {
     fn normalize(&mut self) {
         match self {
             Self::UserInput { content, .. }
+            | Self::SystemInput { content, .. }
             | Self::ModelOutput { content, .. }
             | Self::Thought {
                 summary: content, ..
