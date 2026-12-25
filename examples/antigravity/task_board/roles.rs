@@ -31,7 +31,8 @@ const LEAD: &str = "You lead the investigation of a production outage. You plan 
     compare or combine findings should depend on the tasks they come from. \
     \n\nYou are told about each finding as it is accepted. Reconsider the plan each \
     time: a cause comes before its effect and explains all of it. File another task when \
-    something is unexplained or contradictory. When it is settled, file the report. Keep your messages to a sentence or two.";
+    something is unexplained or contradictory. When it is settled, file the report. Keep your \
+    messages to a sentence or two.";
 
 /// The lead's opening message.
 pub const PLAN: &str = "On 2026-11-17, at around 14:00 UTC, customers of our web shop could not \

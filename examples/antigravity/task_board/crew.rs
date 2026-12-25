@@ -27,7 +27,7 @@ use super::view::View;
 
 pub type BoxError = Box<dyn Error + Send + Sync>;
 
-/// What a run may use. Reaching either of the last three ends it as a
+/// What a run may use. Reaching any of the last three ends it as a
 /// failure.
 #[derive(Clone, Copy, Debug)]
 pub struct Ceilings {

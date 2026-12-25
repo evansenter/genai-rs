@@ -34,8 +34,8 @@ one deployed, is not the cause. No single file gives the whole answer.
 | `total_usage()` against a ceiling | `crew.rs` | What the whole team spent, while it is spending it |
 
 `board.rs` is the state machine and its event log, `view.rs` prints it, and
-`checks.rs` holds the answer key and replays the log. None of the three knows
-about agents.
+`checks.rs` holds the answer key and replays the log. None of the three starts
+or talks to an agent.
 
 ## How it proves its claim
 
@@ -79,13 +79,13 @@ request, and this example, live, once a week and on demand.
 - **A model that is thinking gives no sign of life.** No event arrives between
   the start of a model call and its first text or tool call, so a lease has to
   outlast the longest call. Here workers think at `ThinkingLevel::Low` and
-  write short findings; with neither, some calls outlasted the 45 seconds, and
-  healthy workers lost their tasks.
+  write short findings. With neither, a call can outlast the 45 seconds, and a
+  healthy worker loses its task.
 - **Every write to the board shows a token** that only the current lease has.
   A worker that comes back late is refused, not merged.
 - **Check quotes by program.** `submit_finding` looks each one up and refuses
   what is not there, which leaves the reviewer to judge the reasoning.
 - **A trigger's message is written before it is delivered.** If the lead is
-  busy it waits, so it says what happened, not how things stand.
+  busy it waits its turn, so it says what happened, not how things stand.
 - **The harness lets file tools read the system's temporary directory** as
   well as the workspace. The pre-tool hook here allows only the workspace.

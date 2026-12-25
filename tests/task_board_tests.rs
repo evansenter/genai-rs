@@ -1,6 +1,7 @@
 //! The task board example's own parts, tested without an agent or a key: the
 //! board's rules, the checker that replays its log, the view, the tools where
-//! no harness is needed, and the claims the fixture makes. The files are the example's, loaded by path.
+//! no harness is needed, and the claims the fixture makes. The files are the
+//! example's, loaded by path.
 
 #![allow(
     clippy::unwrap_used,
