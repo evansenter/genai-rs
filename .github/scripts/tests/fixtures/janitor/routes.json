@@ -4,6 +4,7 @@
   "GET /v1beta/credentials?page_size=100": "credentials.json",
   "GET /v1beta/webhooks?page_size=100": "webhooks.json",
   "GET /v1beta/agents?page_size=100": "agents.json",
+  "GET /v1beta/agents/templates?page_size=100": "agentTemplates.json",
   "GET /v1beta/triggers?page_size=100": "triggers.json",
   "GET /v1beta/fileSearchStores?pageSize=20": "fileSearchStores.json",
   "GET /v1beta/voices?page_size=50&type=prompted": "voices.prompted.json",

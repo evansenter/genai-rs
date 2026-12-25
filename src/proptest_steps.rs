@@ -329,6 +329,18 @@ pub(super) fn arb_known_step() -> impl Strategy<Value = Step> {
                 signature,
                 extra: Default::default(),
             }),
+        // system_input
+        (
+            prop::collection::vec(arb_content(), 0..3),
+            prop::collection::vec(arb_function_tool(), 0..3),
+            prop::collection::vec(arb_function_tool(), 0..3),
+        )
+            .prop_map(|(content, added_tools, removed_tools)| Step::SystemInput {
+                content,
+                added_tools,
+                removed_tools,
+                extra: Default::default(),
+            }),
         // retrieval_call (wire: nested arguments {queries}) / retrieval_result
         (
             arb_identifier(),

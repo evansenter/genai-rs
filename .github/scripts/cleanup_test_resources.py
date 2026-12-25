@@ -11,7 +11,7 @@ run never pulls a resource out from under a test still using it.
 
 The markers, by kind (`tests/common/mod.rs`, `test_resource_name`):
 
-- credentials, agents: an `id` starting `genai-rs-test`.
+- credentials, agents, agent templates: an `id` starting `genai-rs-test`.
 - webhooks: the test endpoint `https://example.com/genai-rs-test...` as
   `uri`, or a `name` starting `genai-rs-test`.
 - triggers, file search stores, prompted voices: a display name starting
@@ -281,6 +281,19 @@ def trigger_marker(trigger: dict):
     return None
 
 
+def template_id(template: dict) -> str | None:
+    """A template's bare id: the API serves it with a version
+    (`name@v2`), and refuses a delete of one."""
+    served = template.get("id")
+    return served.split("@", 1)[0] if isinstance(served, str) else None
+
+
+def template_created(template: dict):
+    """The time its name embeds, else the newest version's create time (the
+    listing's `create_time` is the version's own)."""
+    return embedded_time(template_id(template)) or create_time(template)
+
+
 def voice_created(voice: dict):
     created = embedded_time(voice.get("display_name"))
     if created:
@@ -331,6 +344,17 @@ KINDS = {
         "marker": lambda r: "a genai-rs-test id" if is_marked(r.get("id")) else None,
         "created": lambda r: embedded_time(r.get("id")),
         "delete": lambda r: (f"/v1beta/agents/{r['id']}", {}),
+    },
+    # After the agents: a template with agents cannot be deleted.
+    "agentTemplates": {
+        "list": [("/v1beta/agents/templates", {})],
+        "items": "agent_templates",
+        "page_size": ("page_size", 100),
+        "token": ("page_token", "next_page_token"),
+        "id": template_id,
+        "marker": lambda r: "a genai-rs-test id" if is_marked(r.get("id")) else None,
+        "created": template_created,
+        "delete": lambda r: (f"/v1beta/agents/templates/{template_id(r)}", {}),
     },
     "triggers": {
         "list": [("/v1beta/triggers", {})],

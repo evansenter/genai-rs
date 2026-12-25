@@ -13,22 +13,12 @@ const LIVE_FIELD: &str = "New in the 3.12.0 baseline, for live sessions, \
 /// Fields and values the crate does not model yet: the next modeling
 /// pass's work list, empty when the crate has caught up with the snapshot.
 pub(super) const GAPS: &[Allowed] = &[
-    ("agents.Agent.environment", GAP_FIELD),
-    ("Agent.environment", GAP_FIELD),
-    ("agents.Agent.environment_id", GAP_FIELD),
-    ("Agent.environment_id", GAP_FIELD),
-    ("agents.Agent.template", GAP_FIELD),
-    ("Agent.template", GAP_FIELD),
     ("environments.Environment.custom_config", GAP_FIELD),
     ("Environment.custom_config", GAP_FIELD),
     ("environments.Environment.mode", GAP_FIELD),
     ("Environment.mode", GAP_FIELD),
     ("interactions.Environment.custom_config", GAP_FIELD),
     ("interactions.Environment.mode", GAP_FIELD),
-    (
-        "interactions.GenerationConfig.stream_function_call_arguments",
-        GAP_FIELD,
-    ),
     ("interactions.ImageConfig.person_generation", GAP_FIELD),
     ("interactions.ImageConfig.prominent_people", GAP_FIELD),
     ("interactions.ImageConfig.task", GAP_FIELD),
@@ -48,8 +38,6 @@ pub(super) const GAPS: &[Allowed] = &[
     ),
     ("interactions.ImageResponseFormat.image_size=8K", GAP_VALUE),
     ("ImageResponseFormat.image_size=8K", GAP_VALUE),
-    ("interactions.SystemInputStep.type=system_input", GAP_VALUE),
-    ("SystemInputStep.type=system_input", GAP_VALUE),
     ("interactions.Function.type=function", GAP_VALUE),
     (
         "interactions.ImageAnnotationDelta.type=image_annotation_delta",

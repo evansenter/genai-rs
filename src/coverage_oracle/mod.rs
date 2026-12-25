@@ -123,13 +123,6 @@ const OPERATION: &str = "A store upload's or import's operation: the crate reads
      src/http/file_search_stores.rs) to find the document, then returns the document \
      read back, whose legacy.Document is a response target.";
 
-/// Agent templates and agent update, added by the 3.9.0 baseline bump: no
-/// verb calls them yet. Enumerated debt, to model after a probe (the
-/// absorption plan's agent-templates phase).
-#[cfg(not(genai_strict_unknown))]
-const TEMPLATE: &str = "Agent templates / agent update, new in the 3.9.0 baseline: \
-     no verb calls it yet; enumerated debt until it is modeled.";
-
 /// Interaction auth tokens, added by the 3.9.0 baseline bump: the gateway to
 /// the live-interaction protocol, unprobed.
 #[cfg(not(genai_strict_unknown))]
@@ -192,11 +185,6 @@ const UNMAPPED: &[Allowed] = &[
         "webhooks.WebhookPingResponse",
         "Empty; `Webhooks::ping` returns `()`.",
     ),
-    ("agents.AgentTemplate", TEMPLATE),
-    ("agents.AgentTemplateCreateParams", TEMPLATE),
-    ("agents.AgentTemplateListResponse", TEMPLATE),
-    ("agents.AgentTemplateUpdate", TEMPLATE),
-    ("agents.AgentUpdate", TEMPLATE),
     ("interactions.CancelInteractionEvent", LIVE_EVENT),
     ("interactions.AudioActivityEnd", LIVE_EVENT),
     ("interactions.AudioActivityStart", LIVE_EVENT),
@@ -306,9 +294,7 @@ fn spec_class(surface: &Surface, target: &response_targets::Target) -> Option<&'
 /// [`request`]), so the request bodies are here.
 #[cfg(not(genai_strict_unknown))]
 const SPEC_UNMAPPED: &[Allowed] = &[
-    ("AgentTemplate", TEMPLATE),
     ("CreateDecisionRequest", REQUEST_BODY),
-    ("ListAgentTemplatesResponse", TEMPLATE),
     ("ChoiceQuestion", REQUEST_BODY),
     ("Criteria", REQUEST_BODY),
     ("NoulQuestion", REQUEST_BODY),

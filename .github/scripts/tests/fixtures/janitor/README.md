@@ -18,6 +18,8 @@ content cut short, the rest verbatim):
 - `voices.prompted.json`: the first entry, a prompted voice made for this
   harness's probe, with its display name's timestamp moved back a day.
 - `agents.json`: the shape of a probe agent; agents carry no timestamp.
+- `agentTemplates.json`: the shape of a probe template, its id served with a
+  version.
 
 Not a test's, written for the harness so that "kept" is exercised: the
 environments named `...user`, `...mixed`, `...gitrepo`, `...holder` (no

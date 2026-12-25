@@ -69,6 +69,12 @@ async fn reserved_characters_in_ids_are_percent_encoded() {
                 None,
                 c.agents().get("team/agent"),
             ),
+            wire(
+                "DELETE",
+                "/v1beta/agents/templates/team%2Freviewer",
+                None,
+                c.agents().templates().delete("team/reviewer"),
+            ),
             // An already-encoded traversal is encoded again, not decoded.
             wire(
                 "DELETE",
@@ -227,6 +233,29 @@ async fn empty_and_dot_segment_ids_are_rejected_before_any_request() {
         ),
         ("agents.get", call(c.agents().get(""))),
         ("agents.delete", call(c.agents().delete("%2e%2e"))),
+        (
+            "agents.update",
+            call(async move { c.agents().update("", &AgentUpdate::new()).await }),
+        ),
+        ("agents.templates.get", call(c.agents().templates().get(""))),
+        // Not `@v1`, which is no empty segment but names no template.
+        (
+            "agents.templates.get_version",
+            call(c.agents().templates().get_version("", 1)),
+        ),
+        (
+            "agents.templates.update",
+            call(async move {
+                c.agents()
+                    .templates()
+                    .update("..", &AgentTemplateUpdate::new())
+                    .await
+            }),
+        ),
+        (
+            "agents.templates.delete",
+            call(c.agents().templates().delete("")),
+        ),
         ("environments.get", call(c.environments().get(""))),
         ("environments.delete", call(c.environments().delete(".."))),
         (

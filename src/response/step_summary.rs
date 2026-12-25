@@ -22,6 +22,8 @@ use crate::steps::Step;
 pub struct StepSummary {
     /// Number of `user_input` steps
     pub user_input_count: usize,
+    /// Number of `system_input` steps
+    pub system_input_count: usize,
     /// Number of `model_output` steps
     pub model_output_count: usize,
     /// Number of text content blocks in model output
@@ -116,8 +118,9 @@ impl fmt::Display for StepSummary {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut parts = Vec::new();
 
-        let fields: [(&str, usize); 29] = [
+        let fields: [(&str, usize); 30] = [
             ("user_input", self.user_input_count),
+            ("system_input", self.system_input_count),
             ("model_output", self.model_output_count),
             ("text", self.text_count),
             ("image", self.image_count),
@@ -200,6 +203,7 @@ impl InteractionResponse {
         for step in &self.steps {
             match step {
                 Step::UserInput { .. } => summary.user_input_count += 1,
+                Step::SystemInput { .. } => summary.system_input_count += 1,
                 Step::ModelOutput { content, .. } => {
                     summary.model_output_count += 1;
                     for c in content {

@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Agent templates**: `client.agents().templates()` creates, reads, lists,
+  updates and deletes versioned agent definitions. `Agent::from_template()`
+  makes an agent that stays on one version (`AgentTemplateRef::pinned(id, 2)`)
+  or follows the newest (`AgentTemplateRef::latest(id)`), and
+  `agents().list().with_template(id)` lists a template's agents. See
+  `docs/AGENTS_AND_BACKGROUND.md` and the `agent_templates` example.
+- `agents().update(id, &AgentUpdate::new()...)` changes an agent, and
+  `with_update_mask()` can clear a field.
+- `Agent::with_environment()` gives an agent an environment of its own, and
+  `Agent::environment_id` and `Agent::template` are read. They used to land
+  in `extra`.
 - **Tool search**: mark functions `with_defer_loading(true)` and add
   `with_tool_search()`, and the model searches them server-side and loads
   only the declarations it needs, so a large tool set does not fill every
@@ -21,6 +32,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   picks a window of a clip; `with_content_layers()` on
   `VideoProcessing::segment()` picks a video's frames, sound or transcript.
   `with_resolution()` now works on documents too.
+- **Change instructions or functions mid-conversation**:
+  `with_system_input()` gives the model new instructions, or a `SystemInput`
+  that adds and removes functions, from this turn on. Later turns keep it
+  without sending it again. In a history, use `Step::system_input()` or
+  `conversation().system()`; it reads back as `Step::SystemInput`. Newer
+  models only: see `docs/CONVERSATIONS.md`. An auto-function turn that has
+  both a system input and a previous interaction, and sets no tools, first
+  reads that interaction and repeats its `tools`, since the API refuses a
+  change of them there: see `docs/FUNCTION_CALLING.md`.
+- **Function arguments as they are written**:
+  `with_stream_function_call_arguments(true)` streams a long argument in
+  pieces instead of one delta at the end. A call that does not stream returns
+  `GenaiError::InvalidInput`. See `docs/STREAMING_API.md`.
 - `AntigravityAgent::is_alive()` says whether the session can run another
   turn, `ChatResponse::has_pending_tasks()` whether the agent has timers or
   background commands running, and `ChatResponse::shared_with()` which wakes
@@ -50,6 +74,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `resolution` and `processing`, and `content_layers`). Migration: build them
   with the `Content` constructors and `VideoProcessing::segment()`, or set the
   new fields to `None`; end a pattern that lists every field with `..`.
+- **Breaking: `GenerationConfig` has a new field**,
+  `stream_function_call_arguments`. Migration: end a literal with
+  `..Default::default()`.
 - **Breaking: an Antigravity agent runs on a task of its own, and its turns
   are values** (#535). The agent reads the harness, and runs its tools, hooks
   and policies, whether or not your code waits on a turn. Migration:

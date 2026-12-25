@@ -216,7 +216,7 @@ fn drop_empty(value: &mut Value, keys: &[&str]) {
 }
 
 /// What an [`Agent`] read from `input` writes back: its
-/// `base_environment` as [`environment_spec`] writes it, an unknown tool
+/// environments as [`environment_spec`] writes them, an unknown tool
 /// with its type tag merged in, as every unknown tagged union does
 /// ([`super::unknown_read_back`]), the strings a tool does not write when
 /// empty left out ([`drop_empty`]), and a retrieval tool's backend configs as
@@ -224,9 +224,13 @@ fn drop_empty(value: &mut Value, keys: &[&str]) {
 /// model is not written back.
 pub(super) fn agent(agent: &Agent, input: &Value) -> Value {
     let mut object = input.as_object().cloned().unwrap_or_default();
-    if let (Some(spec), Some(value)) = (&agent.base_environment, object.get_mut("base_environment"))
-    {
-        *value = environment_spec(spec, value);
+    for (spec, key) in [
+        (&agent.base_environment, "base_environment"),
+        (&agent.environment, "environment"),
+    ] {
+        if let (Some(spec), Some(value)) = (spec, object.get_mut(key)) {
+            *value = environment_spec(spec, value);
+        }
     }
     if let (Some(tools), Some(Value::Array(values))) = (&agent.tools, object.get_mut("tools")) {
         for (tool, value) in tools.iter().zip(values) {

@@ -52,6 +52,7 @@ fn test_generation_config_serialization() {
         image_config: None,
         video_config: None,
         transcription_config: None,
+        stream_function_call_arguments: None,
         extra: Default::default(),
     };
 
@@ -79,6 +80,7 @@ fn test_generation_config_new_fields_serialization() {
         image_config: None,
         video_config: None,
         transcription_config: None,
+        stream_function_call_arguments: None,
         extra: Default::default(),
     };
 
@@ -108,6 +110,7 @@ fn test_generation_config_roundtrip() {
         image_config: None,
         video_config: None,
         transcription_config: None,
+        stream_function_call_arguments: Some(true),
         extra: Default::default(),
     };
 

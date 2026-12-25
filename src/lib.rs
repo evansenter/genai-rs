@@ -183,7 +183,9 @@ pub use content::{
 
 // Step types (revision 2026-05-20 response model)
 pub mod steps;
-pub use steps::{CodeExecutionOutput, FunctionResultPayload, Step, StepDelta, StepError};
+pub use steps::{
+    CodeExecutionOutput, FunctionResultPayload, Step, StepDelta, StepError, SystemInput,
+};
 
 // Request types (includes agent configuration)
 pub mod request;
@@ -234,7 +236,11 @@ pub use safety::{HarmCategory, SafetyMethod, SafetySetting, SafetyThreshold};
 
 // Agents resource (/v1beta/agents)
 pub mod agents;
-pub use agents::{Agent, AgentListResponse, Agents, ListAgents};
+pub use agents::{
+    Agent, AgentListResponse, AgentTemplate, AgentTemplateListResponse, AgentTemplateRef,
+    AgentTemplateUpdate, AgentTemplates, AgentUpdate, Agents, CreateAgentTemplateRequest,
+    ListAgentTemplates, ListAgents,
+};
 
 pub mod credentials;
 pub use credentials::{

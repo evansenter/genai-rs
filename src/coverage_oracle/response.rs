@@ -433,35 +433,30 @@ const FREE_FORM: &[&str] = &[
 ];
 
 /// Classes a step or delta reaches only through a variant the crate does
-/// not model yet (the 3.9.0 system-input step, the image-annotation delta,
-/// and the tool configs inside them): the whole variant reads as `Unknown`, so a new
-/// field there is kept verbatim in that variant, not reported per class.
-/// Each entry goes when its variant is modeled.
+/// not model yet (the audio-timing annotation and the image-annotation
+/// delta): the whole variant reads as `Unknown`, so a new field there is kept
+/// verbatim in that variant, not reported per class. Each entry goes when its
+/// variant is modeled.
 const UNMODELED_VARIANT: &[&str] = &[
-    "interactions.AllowedTools",
     "interactions.AudioTiming",
-    "interactions.CodeExecution",
-    "interactions.ComputerUse",
-    "interactions.ExaAISearchConfig",
-    "interactions.FileSearch",
-    "interactions.Filter",
-    "interactions.GoogleMaps",
-    "interactions.GoogleSearch",
-    "interactions.HybridSearch",
     "interactions.ImageAnnotationDelta",
     "interactions.ImageMetadata",
     "interactions.ImageURLCitation",
-    "interactions.MCPServer",
+];
+
+/// The retrieval tool's configs, which a `system_input` step's tools reach
+/// in the bindings. The crate's types keep no `extra`, so a new field there
+/// is dropped: the Gemini API rejects the tool, and takes only functions in
+/// that step (`SENT_ONLY` in `tests/non_exhaustive_responses.rs`).
+const RETRIEVAL_CONFIG: &[&str] = &[
+    "interactions.ExaAISearchConfig",
+    "interactions.Filter",
+    "interactions.HybridSearch",
     "interactions.ParallelAISearchConfig",
     "interactions.RagResource",
     "interactions.RagRetrievalConfig",
     "interactions.RagStoreConfig",
-    "interactions.RankService",
     "interactions.Ranking",
-    "interactions.Retrieval",
-    "interactions.SystemInputStep",
-    "interactions.ToolSearch",
-    "interactions.URLContext",
     "interactions.VertexAISearchConfig",
 ];
 
@@ -511,9 +506,14 @@ fn a_new_field_on_a_known_variant_is_reported() {
     let mut wrong = Vec::new();
     for class in &classes {
         let site = format!("{class}.brand_new_field");
-        let expected = (!FREE_FORM.contains(&class.as_str())
-            && !UNMODELED_VARIANT.contains(&class.as_str()))
-        .then_some("lands in `extra`: not modeled");
+        let listed = |list: &[&str]| list.contains(&class.as_str());
+        let expected = if listed(FREE_FORM) || listed(UNMODELED_VARIANT) {
+            None
+        } else if listed(RETRIEVAL_CONFIG) {
+            Some("dropped: not modeled, and not kept in `extra`")
+        } else {
+            Some("lands in `extra`: not modeled")
+        };
         let got = reported.get(&site).map(String::as_str);
         if got != expected {
             wrong.push(format!("{site}: expected {expected:?}, got {got:?}"));

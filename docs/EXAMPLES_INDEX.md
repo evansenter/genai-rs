@@ -31,7 +31,7 @@ clean exit means it worked. A cheap subset is smoke-run in CI
 |---------|-------|
 | `simple_interaction` | `create()`, reading text and usage |
 | `streaming` | `create_stream()` and every `StreamChunk` variant; resuming with `interactions().resume_stream(id, last_event_id)` |
-| `system_instructions` | `with_system_instruction()`; resending it each turn, since it is not inherited |
+| `system_instructions` | `with_system_instruction()`; resending it each turn, since it is not inherited; `with_system_input()` to change the instructions and add a function mid-conversation |
 | `retry_with_backoff` | `build()` + `execute()`, `is_retryable()` / `retry_after()` with `backon` |
 
 ## Conversations
@@ -48,7 +48,7 @@ clean exit means it worked. A cheap subset is smoke-run in CI
 | `auto_function_calling` | `#[tool]` (zero-arg, typed, optional + enum params), auto-discovery vs `add_function()`, `FunctionCallingMode::Any` / `None` |
 | `manual_function_calling` | Your own loop: parallel calls run with `join_all`, dependent calls across rounds, `Step::function_result` / `function_result_error` |
 | `tool_service` | `ToolService` for tools that need shared state (`Arc<RwLock<_>>`), errors returned to the model |
-| `streaming_auto_functions` | `create_stream_with_auto_functions()`: streamed text and argument deltas, execution events |
+| `streaming_auto_functions` | `create_stream_with_auto_functions()`: streamed text, a long argument in pieces (`with_stream_function_call_arguments()`), execution events |
 
 ## Built-in Tools
 
@@ -87,6 +87,7 @@ clean exit means it worked. A cheap subset is smoke-run in CI
 | Example | Shows |
 |---------|-------|
 | `deep_research` | `DEFAULT_DEEP_RESEARCH_AGENT` in the background, polled with capped backoff that rides out transient errors and honors `Retry-After`, `interactions().cancel()` when the wait budget runs out |
+| `agent_templates` | `agents().templates()`: a versioned template, one agent pinned to a version and one following the newest, `AgentUpdate` to move the pinned one |
 | `webhooks_and_background` | Webhook CRUD / ping / secret rotation, per-request `webhook_config`, environments CRUD, `triggers().list()`. Without a key it prints the request shapes instead. |
 
 ## Applications

@@ -666,6 +666,10 @@ fn an_api_revision_copy_is_read_from_its_own_line() {
 /// name; the dump spells those out (`fileSearchStores/{}/documents/{}`)
 /// and keeps a name it cannot place (`{operationName}`).
 const ENDPOINTS: &[(&str, &[&str])] = &[
+    (
+        "DELETE /{}/agents/templates/{}",
+        &["AgentTemplates::delete"],
+    ),
     ("DELETE /{}/agents/{}", &["Agents::delete"]),
     ("DELETE /{}/credentials/{}", &["Credentials::delete"]),
     ("DELETE /{}/environments/{}", &["Environments::delete"]),
@@ -686,6 +690,11 @@ const ENDPOINTS: &[(&str, &[&str])] = &[
     ("DELETE /{}/voices/{}", &["Voices::delete"]),
     ("DELETE /{}/webhooks/{}", &["Webhooks::delete"]),
     ("GET /{}/agents", &["Agents::list"]),
+    ("GET /{}/agents/templates", &["AgentTemplates::list"]),
+    (
+        "GET /{}/agents/templates/{}",
+        &["AgentTemplates::get", "AgentTemplates::get_version"],
+    ),
     ("GET /{}/agents/{}", &["Agents::get"]),
     ("GET /{}/credentials", &["Credentials::list"]),
     ("GET /{}/credentials/{}", &["Credentials::get"]),
@@ -742,10 +751,13 @@ const ENDPOINTS: &[(&str, &[&str])] = &[
         "GET /{}/{operationName}",
         &["FileSearchStores::import_file"],
     ),
+    ("PATCH /{}/agents/templates/{}", &["AgentTemplates::update"]),
+    ("PATCH /{}/agents/{}", &["Agents::update"]),
     ("PATCH /{}/credentials/{}", &["Credentials::update"]),
     ("PATCH /{}/triggers/{}", &["Triggers::update"]),
     ("PATCH /{}/webhooks/{}", &["Webhooks::update"]),
     ("POST /{}/agents", &["Agents::create"]),
+    ("POST /{}/agents/templates", &["AgentTemplates::create"]),
     ("POST /{}/credentials", &["Credentials::create"]),
     ("POST /{}/decisions", &["Decisions::create"]),
     ("POST /{}/environments", &["Environments::create"]),
@@ -799,38 +811,8 @@ const ENDPOINTS_WITHOUT_A_VERB: &[(&str, &str)] = &[
          docs/INTERACTIONS_API_GAP.md \"Resource residue\").",
     ),
     (
-        "DELETE /{}/agents/templates/{}",
-        "New in the 3.9.0 baseline (agent templates): no verb calls it yet; enumerated \
-         debt until modeled.",
-    ),
-    (
         "DELETE /{}/interactions/{}/auth_tokens/{}",
         "New in the 3.9.0 baseline (interaction auth tokens): no verb calls it yet; enumerated \
-         debt until modeled.",
-    ),
-    (
-        "GET /{}/agents/templates",
-        "New in the 3.9.0 baseline (agent templates): no verb calls it yet; enumerated \
-         debt until modeled.",
-    ),
-    (
-        "GET /{}/agents/templates/{}",
-        "New in the 3.9.0 baseline (agent templates): no verb calls it yet; enumerated \
-         debt until modeled.",
-    ),
-    (
-        "PATCH /{}/agents/templates/{}",
-        "New in the 3.9.0 baseline (agent templates): no verb calls it yet; enumerated \
-         debt until modeled.",
-    ),
-    (
-        "PATCH /{}/agents/{}",
-        "New in the 3.9.0 baseline (agent update): no verb calls it yet; enumerated \
-         debt until modeled.",
-    ),
-    (
-        "POST /{}/agents/templates",
-        "New in the 3.9.0 baseline (agent templates): no verb calls it yet; enumerated \
          debt until modeled.",
     ),
     (

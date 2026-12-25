@@ -237,7 +237,8 @@ async fn handle_futures_and_list_streams_outlive_their_temporaries() {
 /// The handles the scan must find, so a renamed marker cannot empty it.
 /// (`ci_coverage`'s `resource_handles_carry_the_marker` checks that every
 /// handle carries `source_scan::HANDLE_MARKER`.)
-const HANDLES: [&str; 11] = [
+const HANDLES: [&str; 12] = [
+    "AgentTemplates",
     "Agents",
     "Credentials",
     "EnvironmentFiles",

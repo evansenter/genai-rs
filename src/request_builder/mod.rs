@@ -22,7 +22,7 @@ use tracing::debug;
 use crate::{
     AgentConfig, Content, EnvironmentSpec, GenerationConfig, InteractionInput, InteractionRequest,
     InteractionResponse, ResponseFormatSpec, SafetySetting, ServiceTier, SpeechConfig, Step,
-    StreamEvent, Tool as InternalTool, WebhookConfig,
+    StreamEvent, SystemInput, Tool as InternalTool, WebhookConfig,
 };
 use futures_util::{StreamExt, stream::BoxStream};
 
@@ -102,6 +102,8 @@ pub struct InteractionBuilder<'a> {
     background: Option<bool>,
     store: Option<bool>,
     system_instruction: Option<String>,
+    /// Goes directly before this turn's user input (set by `with_system_input()`)
+    system_input: Option<SystemInput>,
     service_tier: Option<ServiceTier>,
     webhook_config: Option<WebhookConfig>,
     environment: Option<EnvironmentSpec>,
@@ -140,6 +142,7 @@ impl std::fmt::Debug for InteractionBuilder<'_> {
             background,
             store,
             system_instruction,
+            system_input,
             service_tier,
             webhook_config,
             environment,
@@ -169,6 +172,7 @@ impl std::fmt::Debug for InteractionBuilder<'_> {
             .field("background", background)
             .field("store", store)
             .field("system_instruction", system_instruction)
+            .field("system_input", system_input)
             .field("service_tier", service_tier)
             .field("safety_settings", safety_settings)
             .field("labels", labels)
@@ -205,6 +209,7 @@ impl<'a> InteractionBuilder<'a> {
             background: None,
             store: None,
             system_instruction: None,
+            system_input: None,
             service_tier: None,
             webhook_config: None,
             environment: None,
@@ -267,6 +272,11 @@ impl<'a> InteractionBuilder<'a> {
                  or use create() for single-turn function handling."
                     .to_string(),
             ));
+        }
+
+        // Found here, before the loop may read the previous interaction.
+        if self.max_function_call_loops == 0 {
+            return Err(auto_functions::no_loops_allowed());
         }
 
         Ok(())
@@ -446,6 +456,8 @@ impl<'a> InteractionBuilder<'a> {
     /// - A continuation token is set without input and without a previous
     ///   interaction id
     /// - `with_content()` was given no content blocks (and no `with_text()`)
+    /// - `with_system_input()` was set to an empty `SystemInput`, or this turn
+    ///   has no user input, or its history already has a system input there
     /// - Neither model nor agent was specified
     /// - Both model and agent were specified (mutually exclusive)
     pub fn build(self) -> Result<InteractionRequest, GenaiError> {
@@ -498,6 +510,10 @@ impl<'a> InteractionBuilder<'a> {
                     Some(InteractionInput::Steps(steps))
                 }
             }
+        };
+        let input = match self.system_input {
+            Some(system) => Some(place_system_input(input, system)?),
+            None => input,
         };
         // Only a continuation of a stored interaction goes without input
         // (live 2026-11-05). Without one, the API answers with a misleading
@@ -575,6 +591,52 @@ impl<'a> InteractionBuilder<'a> {
             extra: self.extra,
         })
     }
+}
+
+/// Puts the system input directly before this turn's user input, the only
+/// place the API takes one.
+fn place_system_input(
+    input: Option<InteractionInput>,
+    system: SystemInput,
+) -> Result<InteractionInput, GenaiError> {
+    // The API refuses both of these too, a round trip later.
+    if system.is_empty() {
+        return Err(GenaiError::InvalidInput(
+            "with_system_input() was given an empty SystemInput. Give it instructions, or a \
+             function to add or remove, or leave the call out."
+                .to_string(),
+        ));
+    }
+    let system = Step::system_input(system);
+    let steps = match input {
+        Some(InteractionInput::Text(text)) => vec![system, Step::user_text(text)],
+        Some(InteractionInput::Content(content)) => vec![system, Step::user_input(content)],
+        Some(InteractionInput::Steps(mut steps))
+            if matches!(steps.last(), Some(Step::UserInput { .. })) =>
+        {
+            let at = steps.len() - 1;
+            if at > 0 && matches!(steps[at - 1], Step::SystemInput { .. }) {
+                return Err(GenaiError::InvalidInput(
+                    "with_system_input() was set, and the history already has a system input \
+                     directly before this turn's user input. The API takes one per turn: put \
+                     everything in one SystemInput."
+                        .to_string(),
+                ));
+            }
+            steps.insert(at, system);
+            steps
+        }
+        Some(InteractionInput::Steps(_)) | None => {
+            return Err(GenaiError::InvalidInput(
+                "with_system_input() goes directly before this turn's user input, and there \
+                 is none. Set one with with_text(), with_content(), or a user_input step at \
+                 the end of with_history(). A turn that sends function results cannot carry \
+                 a system input; send it with the next user turn."
+                    .to_string(),
+            ));
+        }
+    };
+    Ok(InteractionInput::Steps(steps))
 }
 
 /// Bounds `future` by `timeout` when one is set: the per-request and

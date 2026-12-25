@@ -305,8 +305,14 @@ from here rather than repeated.
 
 - **MCP:** the call and result shapes, and how they changed, are under MCP
   identity in `docs/ENUM_WIRE_FORMATS.md`. An
-  interaction can end in `requires_action` after every MCP call was
-  answered (see [Server-side changes](#server-side-changes-live-2026-10-01)).
+  interaction ends `completed` once the server has answered (19 of 19 on
+  2026-12-25; it once ended otherwise, see
+  [Server-side changes](#server-side-changes-live-2026-10-01)). In the same
+  probes 11 of the first 12 creates failed after 13 to 16 s with `504
+  Deadline expired before operation could complete.` (`deadline_exceeded`),
+  and minutes later 18 of 18 answered in 5 to 14 s. The MCP server itself
+  answered a direct `initialize` in about 0.5 s in between; the cause was
+  not found.
   A create whose `mcp_server` the API cannot use fails with a status that
   says why (2026-11-05): a server it cannot reach is `500 An internal error
   occurred while connecting to the MCP server.`, a URL that is no MCP
@@ -316,7 +322,7 @@ from here rather than repeated.
   with an error should get it too; that case was not observed. It is
   the one 501 that can pass, which is why `docs/RELIABILITY.md` and
   `docs/ERROR_HANDLING.md` single it out. `classify_mcp_create_error` in
-  `tests/tools_and_config_tests.rs` sorts the three.
+  `tests/tools_and_config_tests.rs` sorts these.
 - **File search** can't be combined with `google_search` or `url_context`
   (2026-08-16: `400 '<other>' and 'file_search' cannot be combined in the
   same request. Please choose one to continue.`); `code_execution` is
@@ -413,6 +419,81 @@ from here rather than repeated.
   answered with the same 400, so the check runs before the retirement does.
   The full agent runs in the live tests that use it (`credentials_tests`,
   `webhooks_and_agents_tests`), green on main's push run of 2026-11-14.
+- **Agent templates** (2026-12-25), under `/v1beta/agents/templates`:
+  create, get, list, patch and delete are all served.
+  - Create takes `base_agent`, or `from_agent` to copy an agent: all but
+    its description, and `400 'from_agent' cannot be combined with
+    'system_instruction'` beside a copied field; `description` is accepted
+    there. Without an `id` (or with an empty one) the API assigns a UUID; an
+    `id` with an `@` is `400 Template ID cannot contain a version suffix`,
+    and one in use a 409. `environment` must be a definition: an ID is
+    `400 'environment' must be a EnvironmentConfig`.
+  - Every PATCH makes a version, `@v2` and on, with its own `create_time`.
+    GET takes a bare ID or `@latest` (the newest), or `@v1`; `@v9` that was
+    never made is a 404, and `@1`, `@v01` or `@bogus` a `400 Invalid
+    template version suffix`. PATCH and DELETE refuse any suffix. The list
+    holds each template once, at its newest version.
+  - DELETE of a template an agent refers to is `400 Cannot delete agent
+    template ... still referenced by one or more agents`, and a second
+    DELETE is a 404. (DELETE of an agent ID that was never created is
+    `200 {}`.)
+  - Running a template is `400 '...' is an AgentTemplate, not an Agent.`
+- **Agents from a template** (2026-12-25): `template` with a bare ID is
+  stored as `@latest`. After a template update, the agent on `@latest` had
+  the new instruction and answered by it, and the one on `@v1` kept the old.
+  - Any field beside `template` but `description` is `400 Templated agents
+    cannot specify ...` (`base_agent` and `system_instruction` tried) or,
+    for `environment`, `400 'environment' cannot be specified when creating
+    an agent from a 'template'.`
+  - The agent reports the template's fields as its own, an `environment_id`,
+    and a `base_environment` holding the template's environment with
+    `mode: on_demand`, which reads into `RemoteEnvironment::extra`.
+  - The environment is made once, at the agent's create. After a PATCH of
+    the template's `environment`, the agent on `@latest`, and one on `@v1`
+    moved to `@v2`, showed the new sources in `base_environment` with
+    `environment_id` unchanged, and that environment still held the old
+    file, which an interaction with either agent printed.
+  - To get the new environment without a new agent: DELETE the agent's
+    environment, after which the agent has no `environment_id` (and none
+    from a PATCH of `template`), and an interaction with no `environment` is
+    `400 Missing required field 'environment'`. An interaction with
+    `{"type": "remote"}` then makes one from the current definition, and its
+    ID appears in `base_environment.environment_id`. Later interactions,
+    with `{"type": "remote"}` or no `environment`, run in it, after another
+    template update too, and deleting the agent deletes it.
+  - Other routes: an upload with `overwrite` into the agent's environment
+    was read by its next interaction, and an interaction given another
+    environment's ID ran there. A PATCH of the agent's `environment_id` is
+    `400 'environment_id' cannot be updated.`, and an interaction whose
+    `environment` has `sources` a `400 Request contains an invalid
+    argument.`
+  - `GET /agents?template=` filters: a bare ID lists every agent of the
+    template, `ID@latest` and `ID@v2` those holding that reference, and an
+    unknown one lists nothing.
+- **Agent update** (2026-12-25): PATCH applies the fields in the body. A
+  templated agent takes `template`, to change version only (`400 Cannot
+  change template ID of an existing agent.`), and `description`; a
+  standalone one refuses `template` (`400 Cannot set 'template' on a
+  standalone agent.`). `environment` is `400 'environment' cannot be
+  updated.`, and an empty body `400 At least one field to update must be
+  provided.` A standalone agent's new `base_environment` does take effect:
+  each interaction with `{"type": "remote"}` made an environment from the
+  definition current at the time.
+- **`update_mask` on agents and templates** (2026-12-25) is applied, where a
+  webhook's is ignored: a field in the body but not in the mask is ignored,
+  and one in the mask but not in the body is cleared, an empty body
+  included. `tools: []` without a mask counts as no field. A mask naming no
+  field of the resource is `400 Invalid update_mask`, and `template` and
+  `base_agent` cannot be cleared.
+- **`environment` on agent create** (2026-12-25) gives the agent an
+  environment, reported as `environment_id` (the field itself is not echoed).
+  An environment's ID, bare or in a definition, gives it a copy holding the
+  same files, and an unknown one is a 404. Beside `base_environment` it is
+  `400 Only one of 'environment' or 'base_environment' can be specified.` An
+  interaction with no `environment` ran in the agent's, and one with
+  `{"type": "remote"}` in a new one; a templated agent's ran in the agent's
+  own with `{"type": "remote"}` too. Deleting the agent deletes the
+  environment. `environment_id` sent on create is accepted and ignored.
 - **Environments** do not expire in practice: on 2026-11-01 environments
   created in July and August were still `active`, three months after last
   use.
@@ -428,12 +509,30 @@ from here rather than repeated.
   with `mode: self_hosted` returns a secret `environment_key`. Only the
   create response carries it: `get` and `list` leave it out. `mode` itself
   is not modeled yet, so send it through `CreateEnvironmentRequest::extra`.
-- **`agent_config.max_total_tokens`** (2026-11-07): an Antigravity run
-  with a budget of 1,000 stopped after one code execution step, at 4,976
-  total tokens, and ended `incomplete`, not with the spec's
-  `budget_exceeded` (deprecated in v1beta). That is one run with no
-  unbudgeted run beside it, so it does not show that the budget stopped
-  it.
+- **`agent_config.max_total_tokens`** stops an Antigravity run (2026-12-25).
+  It is a threshold checked between steps, not a hard cap. One prompt,
+  three background runs at each budget, by total tokens:
+
+  | Budget | Ended | Total tokens |
+  |---|---|---|
+  | none | `completed`, 3 of 3 | 53,408, 53,915, 69,369 |
+  | 20,000 | `completed`, 1 of 3 | 31,450 |
+  | 20,000 | `incomplete`, 2 of 3 | 43,432, 42,602 |
+  | 2,000 | `incomplete`, 3 of 3 | 5,997, 6,051, 5,986 |
+
+  A run it stops has no `errors` and no `model_output`; the spec's
+  `budget_exceeded` (deprecated in v1beta) never came. The first model call
+  alone read 5,564 input tokens. What counts toward the budget is not
+  known: total minus cached tokens fits these runs (18,254 for the 20,000
+  run that finished, 21,138 and 20,460 for the two that stopped), but three
+  runs do not settle it. `test_antigravity_token_budget_stops_the_run` pairs
+  a budgeted run with an unbudgeted one (#540).
+- **A refused agent request leaves an environment behind** (2026-12-25): an
+  interaction on `DEFAULT_ANTIGRAVITY_AGENT` with `environment: {"type":
+  "remote"}` that was refused with a 400 for its `system_input` step still
+  created an empty, active environment, 2 of 2. The 400 does not name it, so
+  only a listing finds it. A 400 for an unknown parameter
+  (`generation_config`) left none.
 - **`cancel` on `DEFAULT_ANTIGRAVITY_AGENT`** fails; see
   [Server-side changes](#server-side-changes-live-2026-10-01).
 - **The retired agent:** `antigravity-preview-09-2026` replaced
@@ -743,11 +842,12 @@ Not in the changelog or the bindings; each reproduces with raw HTTP.
   streamed, the function result was rejected with `400 Please ensure that
   function response turn comes immediately after a function call turn`.
   `test_multiturn_streaming_auto_functions` streams both turns again.
-- **An MCP interaction ends in `requires_action` (server bug, still present
-  2026-11-01)** after the server has run every MCP call and produced the
-  final `model_output`. `test_mcp_server_tool_round_trip` accepts that
-  status only when no call is pending. Not reproduced on 2026-11-04: three
-  MCP interactions (two non-streamed, one streamed) ended `completed`.
+- **An MCP interaction ended in `requires_action` (server bug, fixed by
+  2026-11-04)** after the server had run every MCP call and produced the
+  final `model_output`; still present on 2026-11-01. Three MCP interactions
+  on 2026-11-04 (two non-streamed, one streamed) and 19 non-streamed ones on
+  2026-12-25 (10 on `gemini-helium`, 9 on `gemini-3.8-flash`) all ended
+  `completed`, so `test_mcp_server_tool_round_trip` requires that again.
 - **`cancel` fails on `antigravity-preview-09-2026`** with `400 There was a
   problem processing your request` (the retired 05-2026 agent accepted it).
 - **google_search loops under a response schema too** (2026-12-24,
@@ -758,7 +858,7 @@ Not in the changelog or the bindings; each reproduces with raw HTTP.
   `test_structured_output_with_google_search` sends `low`, as the
   url_context test does.
 - **url_context loops under a response schema (server bug, 2026-11-01; still
-  present 2026-11-07).** With `response_format` set to a JSON schema,
+  present 2026-12-25).** With `response_format` set to a JSON schema,
   `url_context` fetches the same page again and again, each fetch a
   `success`, until the API gives up with `400 too_many_tool_calls` after
   about two minutes: 8 of 12 requests on 2026-11-01. A loop ends after 60
@@ -784,7 +884,10 @@ Not in the changelog or the bindings; each reproduces with raw HTTP.
   `test_structured_output_with_url_context` sends `low`, once, and fails on
   a loop. Until 2026-11-07 it retried the loop up to 4 times at the default
   level instead: 41 of its 69 CI runs from 2026-11-01 needed a second
-  attempt, and 6 looped on all 4.
+  attempt, and 6 looped on all 4. On 2026-12-25, at the default level, 5 of
+  12 requests looped on `gemini-3.8-flash` and a sixth answered only after 30
+  fetches; on `gemini-helium` 12 of 12 answered, 11 after one fetch and one
+  after 15.
 - **Uploaded environment files carry no `size_bytes`** (2026-10-06), in the
   upload response or in listings; files from environment sources still
   report it.
@@ -840,6 +943,77 @@ In the bindings since google-genai 3.9.0; probed on `gemini-helium` and
 - **On an MCP server**, `defer_loading` is unverified: the public server
   tried answered 504.
 - A stored interaction serves `defer_loading` and the tool back as sent.
+
+## System input (live 2026-12-25)
+
+The `system_input` step, in the bindings since google-genai 3.9.0. Its shape
+is under Step in `docs/ENUM_WIRE_FORMATS.md`.
+
+- **Models:** accepted on `gemini-helium`, `gemini-4-carbon`,
+  `gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-argon` and
+  `gemini-4-helium`. Refused on `gemini-3.8-flash`, `gemini-3.5-flash-lite`
+  and `gemini-2.5-flash` (`400 Role 'developer' is not supported. Please use
+  a valid role: MODEL, USER.`), on `gemini-3.1-pro-preview` (`400
+  system_input is not supported for model ...`) and on the Antigravity agent
+  (`400 system_input is not supported for agent ...`).
+- **Position:** directly before a `user_input`: first, mid-history or on a
+  chained turn. Anywhere else, or with a `function_result` in the same turn:
+  `400 system_input must come directly before a user_input step and can't be
+  sent with function_result steps.` Function results in earlier turns of a
+  stateless history are fine. Two in a row: `400 Exactly one system_input
+  step permitted per turn.` No content and no tools: `400 system_input
+  content cannot be empty.`
+- **Instructions** (`gemini-helium`): "reply only in French" worked in 2 of
+  2, beat a `system_instruction` of "Reply only in German" in 2 of 2, and
+  held on the next chained turn without being resent.
+- **Functions** (`gemini-helium`): an added function was called with no
+  `tools` on the request (4 of 4), and still on later chained turns that did
+  not send it. A removed one was not called (4 of 4, against 2 of 2 without
+  the step), and stayed removed on the next chained turn although `tools`
+  still declared it (2 of 2). A stored turn's own `tools` do not list what the
+  step added.
+- **Refusals:** a tool that is not a function (`400 system_input added_tools
+  and removed_tools only support function tools.`); a function already in
+  `tools` or added before (`400 added_tools contains 'get_weather', which is
+  already active.`); removing one that is not active (`400 removed_tools
+  contains 'nope', which is not a declared tool.`); on a chained turn,
+  `tools` that differ from the previous turn's (`400 Cannot change top-level
+  tools when using system_input with previous_interaction_id. ...`). A
+  chained turn without a system input may declare an added function in
+  `tools`.
+- **What counts as different `tools`**: the same functions in another order,
+  one left out, a changed description, an empty or absent list after a
+  declared one, a declared one after none, and the functions without the
+  `google_search` declared beside them were each refused. "Previous" is the
+  turn chained on, not the conversation: after a turn sent without `tools`,
+  only none is accepted. `GET /interactions/{id}` serves the turn's `tools`
+  as sent (functions, deferred ones, `tool_search`, `google_search`,
+  `url_context`, `code_execution`, `mcp_server` with its `headers`), and
+  sending that list back was accepted every time. The auto-function loops do
+  this when a chained turn has a system input and sets no tools.
+- **A removed function stays removed** even when the next turn, without a
+  system input, declares it in `tools` for the first time (2 of 2): the model
+  did not call it.
+
+## Streamed function arguments (live 2026-12-25)
+
+`generation_config.stream_function_call_arguments`, in the bindings since
+google-genai 3.9.0.
+
+- **Models:** works on all seven tried: `gemini-helium`, `gemini-3.8-flash`,
+  `gemini-4-carbon`, `gemini-4-hydrogen`, `gemini-3.5-flash-lite`,
+  `gemini-3.1-pro-preview` and `gemini-2.5-flash`. An argument of 1,300 to
+  1,700 characters came whole in one delta without it, and in 16 to 20 with
+  it, mostly of 100 to 150 characters.
+- **Parallel calls** are not interleaved: each has its own step index and
+  stops before the next starts.
+- **Outside a stream** `true` is `400 stream_function_call_arguments requires
+  stream: true`, in the background too; `false` is accepted. The crate
+  refuses `true` there before sending, since it sets `stream` itself.
+- **Stored** and served in `generation_config`.
+- **The managed Antigravity agent** refuses `generation_config` whole (`400
+  Unknown parameter 'generation_config'.`) and streams each call's arguments
+  in one delta.
 
 ## Sweep 3.0.0 → 3.3.0 (2026-11-14)
 

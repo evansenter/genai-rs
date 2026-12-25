@@ -520,11 +520,10 @@ don't try to run them. The oldest shape, a generic
 is counted by `tool_calls()` and `step_summary().tool_call_count`, not by
 `mcp_calls()` (#459).
 
-An MCP interaction has ended in `RequiresAction` even after every call was
-answered (a server bug, tracked in #473, not reproduced in the latest checks; see
-[Server-side changes](INTERACTIONS_API_GAP.md#server-side-changes-live-2026-10-01)).
-Treat `RequiresAction` with an empty `pending_function_calls()` and a text
-answer as finished.
+An MCP interaction ends `Completed` once the server has answered. A create
+can fail with a `504 Deadline expired before operation could complete.`, which
+has come in bursts and passes: `is_retryable()` is `true` for it
+([live record](INTERACTIONS_API_GAP.md#tools)).
 
 ## Combining Tools
 

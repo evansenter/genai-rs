@@ -11,6 +11,7 @@ macro_rules! known_variants {
     (Step, $value:expr, $field:ident => $body:expr, else $default:expr) => {
         match $value {
             Step::UserInput { $field, .. }
+            | Step::SystemInput { $field, .. }
             | Step::ModelOutput { $field, .. }
             | Step::Thought { $field, .. }
             | Step::FunctionCall { $field, .. }

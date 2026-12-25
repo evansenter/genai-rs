@@ -40,6 +40,7 @@ macro_rules! resource_markers {
 }
 
 resource_markers! {
+    ForAgentTemplate => "AgentTemplate",
     ForTrigger => "Trigger",
     ForTriggerExecution => "TriggerExecution",
     ForEnvironment => "Environment",

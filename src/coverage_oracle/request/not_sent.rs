@@ -5,13 +5,9 @@ use super::super::Allowed;
 /// Fields the 3.9.0 baseline bump added and the crate does not send yet,
 /// grouped by the absorption phase that models them. Enumerated debt: each
 /// entry goes when its field is modeled.
-const AGENT_FIELD: &str = "New in the 3.9.0 baseline, with agent templates: \
-     not sent until that resource is modeled.";
 const ENV_FIELD: &str = "New in the 3.9.0 baseline (environment mode and \
      config): not sent until it is modeled.";
 const CACHE_CONTROL: &str = "New in the 3.9.0 baseline (cache control): \
-     not sent until it is modeled.";
-const SYSTEM_INPUT: &str = "New in the 3.9.0 baseline (system-input step): \
      not sent until it is modeled.";
 const IMAGE_ANNOTATION: &str = "New in the 3.9.0 baseline (image \
      annotations): not sent until it is modeled.";
@@ -62,9 +58,6 @@ pub(in crate::coverage_oracle) const NOT_SENT: &[Allowed] = &[
         "Output only: a sample sent on create is ignored, and the response carries \
          one the API generated (live 2026-11-05). Read on `Voice::sample_audio`.",
     ),
-    ("agents.Agent.environment", AGENT_FIELD),
-    ("agents.Agent.environment_id", AGENT_FIELD),
-    ("agents.Agent.template", AGENT_FIELD),
     (
         "environments.CreateEnvironmentRequest.custom_config",
         ENV_FIELD,
@@ -81,10 +74,6 @@ pub(in crate::coverage_oracle) const NOT_SENT: &[Allowed] = &[
     ),
     ("interactions.Environment.custom_config", ENV_FIELD),
     ("interactions.Environment.mode", ENV_FIELD),
-    (
-        "interactions.GenerationConfig.stream_function_call_arguments",
-        FIELD_BATCH,
-    ),
     ("interactions.ImageConfig.person_generation", FIELD_BATCH),
     ("interactions.ImageConfig.prominent_people", FIELD_BATCH),
     ("interactions.ImageConfig.task", FIELD_BATCH),
@@ -102,10 +91,6 @@ pub(in crate::coverage_oracle) const NOT_SENT: &[Allowed] = &[
     ("interactions.ImageURLCitation.url", IMAGE_ANNOTATION),
     ("interactions.RequestCacheControl.mode", CACHE_CONTROL),
     ("interactions.SpeakerConfig.text_normalization", FIELD_BATCH),
-    ("interactions.SystemInputStep.added_tools", SYSTEM_INPUT),
-    ("interactions.SystemInputStep.content", SYSTEM_INPUT),
-    ("interactions.SystemInputStep.removed_tools", SYSTEM_INPUT),
-    ("interactions.SystemInputStep.type", SYSTEM_INPUT),
     ("interactions.URLCitation.image_url", FIELD_BATCH),
     ("interactions.WordInfo.language_code", FIELD_BATCH),
     (

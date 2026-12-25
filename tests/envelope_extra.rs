@@ -49,6 +49,7 @@ macro_rules! assert_envelope_keeps_unknown_fields {
 #[test]
 fn list_envelopes_keep_unknown_fields() {
     assert_envelope_keeps_unknown_fields!(genai_rs::AgentListResponse, "next_page_token");
+    assert_envelope_keeps_unknown_fields!(genai_rs::AgentTemplateListResponse, "next_page_token");
     assert_envelope_keeps_unknown_fields!(genai_rs::CredentialListResponse, "next_page_token");
     assert_envelope_keeps_unknown_fields!(genai_rs::EnvironmentListResponse, "next_page_token");
     assert_envelope_keeps_unknown_fields!(genai_rs::TriggerListResponse, "next_page_token");

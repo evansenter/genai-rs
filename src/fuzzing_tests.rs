@@ -452,6 +452,7 @@ fn regression_round_trip_findings() {
     ] {
         resource(spec.as_bytes());
         resource(format!(r#"{{"id":"a","base_environment":{spec}}}"#).as_bytes());
+        resource(format!(r#"{{"id":"a","environment":{spec}}}"#).as_bytes());
     }
     // A domain-less allowlist entry written back with `"domain":""`.
     resource(br#"{"type":"remote","network":{"allowlist":[{"mode":"disabled","zz":1}]}}"#);
@@ -459,6 +460,14 @@ fn regression_round_trip_findings() {
     // The forms an environment normalizes, which the check expects.
     resource(br#"{"environment_id":"e","env":[{"A":{"value":"x"}},{"B":{"credential":"c"}}]}"#);
     resource(br#"{"type":null,"network":{"allowlist":[{"mode":"disabled"}]}}"#);
+    for key in ["base_environment", "environment"] {
+        resource(
+            format!(
+                r#"{{"id":"a","{key}":{{"environment_id":"e","env":[{{"A":{{"value":"x"}}}}]}}}}"#
+            )
+            .as_bytes(),
+        );
+    }
     resource(br#"{"tools":[{"x":1},{"type":"brand_new"}],"base_environment":"env-1"}"#);
     // An f32 beyond its range, read as an infinity and written as `null`.
     interaction_response(br#"{"status":"completed","generation_config":{"temperature":1e39}}"#);
