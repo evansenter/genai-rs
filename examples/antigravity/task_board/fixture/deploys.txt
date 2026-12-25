@@ -1,0 +1,9 @@
+# Production deploys, all times UTC. A rollback is a deploy of an earlier version.
+# id      finished              service    version  change
+d-2286  2026-11-17T08:47:12Z  gateway    2.31.0   log the upstream of every request
+d-2287  2026-11-17T10:15:40Z  inventory  5.17.3   return 404 for a retired sku
+d-2288  2026-11-17T11:32:05Z  payments   3.9.1    mask card numbers in error reports
+d-2290  2026-11-17T13:41:33Z  orders     8.2.0    drop the unused coupon column
+d-2291  2026-11-17T13:57:27Z  inventory  5.18.0   audit: count stock and open reservations together
+d-2292  2026-11-17T13:59:12Z  payments   3.9.2    acquirer client: reuse connections between authorizations
+d-2293  2026-11-17T14:02:54Z  payments   3.9.1    roll back 3.9.2, checkouts are failing on payment timeouts

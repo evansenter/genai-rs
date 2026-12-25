@@ -102,9 +102,10 @@ Located in [`examples/real_world/`](../examples/real_world/):
 ### Antigravity Harness
 
 Located in [`examples/antigravity/`](../examples/antigravity/), grouped the
-way `src/antigravity/` is. All ten need the `antigravity` feature **and**
-the `localharness` binary (`pip install google-antigravity==0.1.24`), and
-all ten are smoke-run in CI:
+way `src/antigravity/` is. All eleven need the `antigravity` feature **and**
+the `localharness` binary (`pip install google-antigravity==0.1.24`). CI
+smoke-runs ten of them on each push, and `task_board`, a whole team and
+too costly for that, once a week and on demand:
 
 | Example | Description | Difficulty |
 |---------|-------------|------------|
@@ -118,6 +119,7 @@ all ten are smoke-run in CI:
 | [`lifecycle_hooks/`](../examples/antigravity/lifecycle_hooks/) | A definition of done the agent cannot skip — `on_stop` keeping a turn going, the session and turn hooks in the order they fire | Advanced |
 | [`file_watcher/`](../examples/antigravity/file_watcher/) | An agent that reacts to files — `triggers::on_file_change`, `add_custom_trigger`, `background_turns` yielding the turn a change starts | Advanced |
 | [`command_guard/`](../examples/antigravity/command_guard/) | A shell that can read but not change anything — `Policy::when` conditions, `with_reason`, policy precedence, `ToolAction::Denied` | Advanced |
+| [`task_board/`](../examples/antigravity/task_board/) | A team investigating an outage on a shared board — several agents at once, a `ToolService` per agent, a lead woken through `background_turns`, leases that survive a killed worker, a checked result | Advanced |
 
 ## Prerequisites
 

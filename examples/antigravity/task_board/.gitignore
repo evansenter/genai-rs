@@ -1,0 +1,2 @@
+# Many global ignore files list *.log, and search tools honor them too.
+!fixture/*.log

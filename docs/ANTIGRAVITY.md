@@ -1480,6 +1480,9 @@ if let Some(turn) = verdicts.next().await {
 A [subagent](#subagents) is the lighter choice when one agent delegates and
 waits: it shares the agent's process, its tools and its gates.
 
+`examples/antigravity/task_board` is a whole team: a lead woken by a shared
+board, workers whose leases outlive a crash, and reviewers.
+
 ## Session persistence and resume
 
 ```rust,no_run

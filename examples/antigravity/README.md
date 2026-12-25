@@ -27,9 +27,12 @@ README explaining what it demonstrates and what to look for in the output.
 | [`lifecycle_hooks/`](./lifecycle_hooks/) | A definition of done the agent cannot skip | `on_stop` / `StopDecision::continue_with`, session and turn hooks |
 | [`file_watcher/`](./file_watcher/) | An agent that reacts to files | `triggers::on_file_change`, `background_turns` |
 | [`command_guard/`](./command_guard/) | A shell that can read but not change anything | `Policy::when`, `with_reason`, policy precedence |
+| [`task_board/`](./task_board/) | A team of agents that plans, shares and reviews its work | Several agents, a `ToolService` per agent, `background_turns` on board events, `on_stop`, leases |
 
-Every one of these is smoke-run in CI on each push, so a change that
-breaks one is caught by the run rather than by the next person to try it.
+Every one of these is smoke-run in CI, so a change that breaks one is caught
+by the run rather than by the next person to try it. `task_board` is a whole
+team and costs too much for each push: it runs live once a week and on demand,
+and on scripted models (`tests/antigravity_scripted/task_board.rs`) otherwise.
 
 ## Seeing the wire
 

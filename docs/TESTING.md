@@ -14,6 +14,7 @@ follow.
 | Captured responses | `tests/captured_fixtures.rs` over `tests/fixtures/captured/` (see [Captured fixtures](#captured-fixtures)) | No | `make test` |
 | Coverage oracle | `src/coverage_oracle/`, `tests/request_wire_oracle.rs` (see [Coverage oracle](#coverage-oracle)) | No | `make test` |
 | Guards | `tests/ci_coverage.rs` (with `tests/live_verbs/`, the workflow guards in `tests/ci_workflows/` and the doc guards in `tests/doc_guards/`), `tests/error_chain_guard.rs` (a log line names an error's cause), `tests/model_literals.rs`, `tests/module_size.rs` (D-014's size bars), `tests/non_exhaustive_responses.rs` (structs: `#[non_exhaustive]` and a flattened `extra`; enums: `#[non_exhaustive]`, an `Unknown` variant, and `extra` on each known variant of a union, each exemption named with its reason), `tests/redaction_guards.rs` (no `"[REDACTED]"` outside `src/redact.rs`, no derived `Debug` over a field the wire redacts, and a hand-written one that redacts, or prints a type whose `Debug` does, destructures its type; D-067), `tests/setter_convention.rs` (a `with_*` replaces, an `add_*` appends) | No | `make test` |
+| Example parts | `tests/task_board_tests.rs` (and `tests/task_board/`: the `task_board` example's rules, log checker, view, tools and fixture, loaded by path; its whole team is a scripted harness test) | No | `make test` |
 | CI scripts | `.github/scripts/tests/*.sh`, one harness per script, plus shellcheck, and `check_dated_facts.sh` over the checkout (D-032's homes, a reason above every `ignore` fence, and every Rust block compiled or `ignore`d with its reason, `CHANGELOG.md`'s history aside) | No | `make test-scripts` (bash, jq, python3; PyYAML for the workflow parse check, skipped without it locally) |
 | Compile-time (trybuild) | `tests/ui/` via `tests/ui_tests.rs` | No | `cargo test --test ui_tests` |
 | Live integration | In `tests/`: `agents_tests.rs`, `api_canary_tests.rs`, `binding_parity_tests.rs`, `credentials_tests.rs`, `decisions_tests.rs`, `environment_files_tests.rs`, `error_handling_tests.rs`, `file_search_stores_tests.rs`, `files_api_tests.rs`, `function_calling_tests.rs`, `interactions_api_tests.rs`, `media_processing_tests.rs`, `multimodal_tests.rs`, `multiturn_tests.rs`, `processing_steps_tests.rs`, `streaming_multiturn_tests.rs`, `streaming_resume_tests.rs`, `temp_file_tests.rs`, `tool_search_tests.rs`, `tool_service_tests.rs`, `tools_and_config_tests.rs`, `voices_tests.rs`, `webhooks_and_agents_tests.rs`. Each live test is `#[ignore = "Requires API key"]`; a file's offline tests run in `make test` | Yes | `make test-all` |
@@ -382,7 +383,8 @@ checks each in the text of the workflows, the composite actions and
 `.config/nextest.toml`; a script a step runs is not read (D-058). The
 report reads only `rust.yml`'s runs, so `release.yml`'s two live steps,
 which retry too, are not counted: their live tests are the ones
-`rust.yml`'s live jobs run. The example smoke loops retry by
+`rust.yml`'s live jobs run. The example smoke loops and
+the weekly `task-board` job (the `task_board` example, live) retry by
 hand, since `cargo run` has none, and print `EXAMPLE_RETRIED <name> <failed
 tries>` when an example passed only on a retry. The daily
 `ci-flakiness-report.yml` reads the retry jobs' logs from every finished run
