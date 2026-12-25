@@ -89,12 +89,12 @@ fn view_file(path: &str) -> ModelTurn {
 
 /// Drives one streamed turn, collecting tool actions and the response.
 async fn streamed_turn(
-    agent: &mut AntigravityAgent,
+    agent: &AntigravityAgent,
     prompt: &str,
 ) -> (Vec<(String, ToolDecision)>, Vec<AgentEvent>, ChatResponse) {
     let mut actions = Vec::new();
     let mut events = Vec::new();
-    let mut stream = agent.send_streaming(prompt).await.expect("stream starts");
+    let mut stream = agent.start_turn(prompt);
     while let Some(event) = stream.next().await {
         match event.expect("stream event") {
             AgentEvent::ToolAction {
@@ -117,6 +117,8 @@ fn function_response_text(fake: &FakeGemini, n: usize) -> String {
 }
 
 // Option, hook, policy and trigger tests, by feature (#493).
+#[path = "antigravity_scripted/background.rs"]
+mod background;
 #[path = "antigravity_scripted/cancel.rs"]
 mod cancel;
 #[path = "antigravity_scripted/hooks.rs"]
@@ -149,7 +151,7 @@ mod triggers;
 #[ignore = "Requires localharness binary"]
 async fn test_scripted_text_turn_round_trips_through_the_harness() {
     let fake = FakeGemini::start(vec![ModelTurn::text("scripted-reply-7781")]).await;
-    let mut agent = scripted_agent(&fake).spawn().await.expect("spawn");
+    let agent = scripted_agent(&fake).spawn().await.expect("spawn");
 
     let response = agent
         .chat("hello from the scripted suite")
@@ -213,7 +215,7 @@ async fn test_scripted_builtin_call_allowed_by_the_pre_tool_hook_runs() {
 
     let seen: Arc<Mutex<Vec<ToolInvocation>>> = Arc::default();
     let hook_seen = Arc::clone(&seen);
-    let mut agent = scripted_agent(&fake)
+    let agent = scripted_agent(&fake)
         .add_workspace(workspace.path().to_string_lossy())
         .on_pre_tool(move |invocation| {
             hook_seen.lock().unwrap().push(invocation.clone());
@@ -223,7 +225,7 @@ async fn test_scripted_builtin_call_allowed_by_the_pre_tool_hook_runs() {
         .await
         .expect("spawn");
 
-    let (actions, _, response) = streamed_turn(&mut agent, "read the file").await;
+    let (actions, _, response) = streamed_turn(&agent, "read the file").await;
     assert_eq!(response.text(), "read it");
 
     // The hook judged the call by its real name and arguments...
@@ -258,7 +260,7 @@ async fn test_scripted_builtin_call_denied_by_the_pre_tool_hook_never_runs() {
     let path = write_file(&workspace, "inside.txt", "denied-content-8813");
     let fake = FakeGemini::start(vec![view_file(&path), ModelTurn::text("could not read")]).await;
 
-    let mut agent = scripted_agent(&fake)
+    let agent = scripted_agent(&fake)
         .add_workspace(workspace.path().to_string_lossy())
         .on_pre_tool(|invocation| {
             if invocation.name == "view_file" {
@@ -271,7 +273,7 @@ async fn test_scripted_builtin_call_denied_by_the_pre_tool_hook_never_runs() {
         .await
         .expect("spawn");
 
-    let (actions, _, response) = streamed_turn(&mut agent, "read the file").await;
+    let (actions, _, response) = streamed_turn(&agent, "read the file").await;
     assert_eq!(response.text(), "could not read");
     // The harness turns a hook denial into an error step with no action
     // payload, so the action is named "error"; the decision carries the
@@ -322,13 +324,13 @@ async fn test_scripted_custom_tool_runs_and_a_policy_can_deny_it() {
     let outcomes: Arc<Mutex<Vec<ToolOutcome>>> = Arc::default();
     let hook_outcomes = Arc::clone(&outcomes);
     let before = SCRIPTED_TOOL_CALLS.load(Ordering::SeqCst);
-    let mut agent = scripted_agent(&fake)
+    let agent = scripted_agent(&fake)
         .add_tool(ScriptedLookupCallable.declaration())
         .on_post_tool(move |outcome| hook_outcomes.lock().unwrap().push(outcome.clone()))
         .spawn()
         .await
         .expect("spawn");
-    let (_, events, response) = streamed_turn(&mut agent, "look up alpha").await;
+    let (_, events, response) = streamed_turn(&agent, "look up alpha").await;
     assert_eq!(response.text(), "looked up");
     assert!(
         events.iter().any(|e| matches!(e, AgentEvent::ToolCallDispatched { name, .. } if name == "scripted_lookup")),
@@ -352,7 +354,7 @@ async fn test_scripted_custom_tool_runs_and_a_policy_can_deny_it() {
         ModelTurn::text("denied"),
     ])
     .await;
-    let mut agent = scripted_agent(&fake)
+    let agent = scripted_agent(&fake)
         .add_tool(ScriptedLookupCallable.declaration())
         .add_policy(policy::deny("scripted_lookup"))
         .spawn()
@@ -408,7 +410,7 @@ async fn test_scripted_custom_host_harness_has_no_key_in_its_environment() {
         ModelTurn::text("checked"),
     ])
     .await;
-    let mut agent = scripted_agent(&fake)
+    let agent = scripted_agent(&fake)
         .add_workspace(ws.to_string_lossy())
         .with_capabilities(Capabilities::read_only().enable(BuiltinTool::RunCommand))
         .add_policy(policy::allow_all())
@@ -446,7 +448,7 @@ async fn test_scripted_workspace_containment_denies_a_read_outside_the_workspace
     // Contained (the default with a workspace): the harness refuses the
     // read, and the content never reaches the model.
     let fake = FakeGemini::start(vec![view_file(&secret), ModelTurn::text("done")]).await;
-    let mut agent = scripted_agent(&fake)
+    let agent = scripted_agent(&fake)
         .add_workspace(workspace.path().to_string_lossy())
         .spawn()
         .await
@@ -466,7 +468,7 @@ async fn test_scripted_workspace_containment_denies_a_read_outside_the_workspace
     // Opted out: the same read succeeds, which pins that the refusal above
     // came from the containment this crate asks for.
     let fake = FakeGemini::start(vec![view_file(&secret), ModelTurn::text("done")]).await;
-    let mut agent = scripted_agent(&fake)
+    let agent = scripted_agent(&fake)
         .add_workspace(workspace.path().to_string_lossy())
         .with_workspace_containment(false)
         .spawn()
@@ -497,9 +499,11 @@ async fn test_scripted_cancel_halts_a_turn_waiting_on_the_model() {
         ])
         .await,
     );
-    let mut agent = scripted_agent(&fake).spawn().await.expect("spawn");
+    let agent = scripted_agent(&fake).spawn().await.expect("spawn");
 
-    let cancel = agent.cancel_handle();
+    let start = Instant::now();
+    let turn = agent.start_turn("this will be cancelled");
+    let cancel = turn.cancel_handle();
     let watcher = Arc::clone(&fake);
     let canceller = tokio::spawn(async move {
         // Cancel only once the turn is provably in flight.
@@ -507,15 +511,15 @@ async fn test_scripted_cancel_halts_a_turn_waiting_on_the_model() {
             watcher.wait_for_requests(1, Duration::from_secs(20)).await,
             "the turn never reached the model"
         );
-        cancel.cancel().await.expect("cancel");
+        cancel.cancel();
     });
 
-    let start = Instant::now();
-    let response = agent.chat("this will be cancelled").await;
+    let response = turn.response().await;
     canceller.await.expect("canceller");
     let elapsed = start.elapsed();
     // A halted turn resolves normally with what it had (see CancelHandle).
     let response = response.expect("a cancelled turn resolves, not fails");
+    assert!(response.was_cancelled());
     assert!(
         !response.text().contains("too-late-1450"),
         "the delayed reply cannot have arrived: {}",
@@ -535,7 +539,7 @@ async fn test_scripted_cancel_halts_a_turn_waiting_on_the_model() {
 #[ignore = "Requires localharness binary"]
 async fn test_scripted_trigger_turn_reaches_the_model_and_chat_still_works() {
     let fake = FakeGemini::start(vec![ModelTurn::text("ack-3020")]).await;
-    let mut agent = scripted_agent(&fake)
+    let agent = scripted_agent(&fake)
         .add_trigger(TriggerConfig::new(
             "trigger-tick-6612",
             Duration::from_secs(1),
@@ -553,7 +557,7 @@ async fn test_scripted_trigger_turn_reaches_the_model_and_chat_still_works() {
     let first = fake.request_json(0).unwrap().to_string();
     assert!(first.contains("trigger-tick-6612"), "{first}");
 
-    // The trigger turn is discarded before the user's, which completes.
+    // The user's turn waits for the trigger's, and completes.
     let response = agent.chat("user-turn-after-trigger").await.expect("turn");
     assert_eq!(response.text(), "ack-3020");
     assert!(
@@ -574,7 +578,7 @@ async fn test_scripted_model_bad_request_fails_the_turn_and_ends_the_session() {
             ModelTurn::text("never-reached-8812"),
         ])
         .await;
-        let mut agent = scripted_agent(&fake).spawn().await.expect("spawn");
+        let agent = scripted_agent(&fake).spawn().await.expect("spawn");
 
         let err = agent.chat("this request is bad").await.unwrap_err();
         let AntigravityError::Turn { kind, message } = &err else {
@@ -622,13 +626,13 @@ async fn test_scripted_failed_builtin_surfaces_an_error_event_and_continues() {
         ModelTurn::text("no such file"),
     ])
     .await;
-    let mut agent = scripted_agent(&fake)
+    let agent = scripted_agent(&fake)
         .add_workspace(workspace.path().to_string_lossy())
         .spawn()
         .await
         .expect("spawn");
 
-    let (_, events, response) = streamed_turn(&mut agent, "read a missing file").await;
+    let (_, events, response) = streamed_turn(&agent, "read a missing file").await;
     assert_eq!(response.text(), "no such file");
     let errors: Vec<_> = events
         .iter()
@@ -656,8 +660,8 @@ const DEADLINE_BUDGETS: [Duration; 3] = [
     Duration::from_secs(20),
 ];
 
-/// What a timed-out turn may take beyond its budget: the bounded
-/// halt-and-drain (5s) plus slack. Every tool or hook below blocks for
+/// What a timed-out turn may take beyond its budget, and the next may wait
+/// for the harness to stop (5s at most) plus slack. Every tool or hook below blocks for
 /// longer than the largest budget plus this, so a turn that ends within it
 /// was ended by the deadline.
 const HALT_SLACK: Duration = Duration::from_secs(18);
@@ -722,7 +726,7 @@ async fn test_scripted_turn_deadline_bounds_a_hung_custom_tool() {
             ModelTurn::text("recovered-9120"),
         ])
         .await;
-        let mut agent = scripted_agent(&fake)
+        let agent = scripted_agent(&fake)
             .add_tool_service(Arc::new(HangingService(started.clone())))
             .with_turn_timeout(budget)
             .spawn()
@@ -744,11 +748,10 @@ async fn test_scripted_turn_deadline_bounds_a_hung_custom_tool() {
             operation.contains("custom tool 'hanging_tool'"),
             "the timeout must name what held the turn: {operation}"
         );
-        // The budget plus the bounded halt-and-drain, nowhere near the
-        // tool's 600s.
+        // The budget, nowhere near the tool's 600s.
         assert!(elapsed < budget + HALT_SLACK, "took {elapsed:?}");
 
-        // The halt-and-drain left the agent usable: the abandoned call's
+        // The halt left the agent usable: the abandoned call's
         // events don't leak into the next turn, which completes.
         let next = agent.chat("are you still there?").await.expect("next turn");
         assert_eq!(next.text(), "recovered-9120");
@@ -779,14 +782,13 @@ fn blocking_scripted_tool(key: String) -> String {
     key
 }
 
-// Two workers: only workers drive the timer, so on a current-thread runtime,
-// or a multi-thread one with a single worker, a blocking tool body holds the
-// only one and no deadline can fire until it returns (docs/ANTIGRAVITY.md).
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+// On a current-thread runtime, where a body that blocked the test's own
+// thread would hold everything.
+#[tokio::test]
 #[ignore = "Requires localharness binary"]
 async fn test_scripted_turn_deadline_bounds_a_blocking_sync_tool() {
     // Regression: a sync `#[tool]` body runs inside the tool's `call`, which
-    // was awaited on the turn's own task. A body that blocked held the poll
+    // ran on one of the runtime's workers. A body that blocked held the poll
     // the deadline timer needed, so a 2s turn lasted as long as the tool.
     for budget in DEADLINE_BUDGETS {
         // Each attempt calls the tool with a key of its own, so releasing
@@ -797,7 +799,7 @@ async fn test_scripted_turn_deadline_bounds_a_blocking_sync_tool() {
             ModelTurn::text("recovered-3307"),
         ])
         .await;
-        let mut agent = scripted_agent(&fake)
+        let agent = scripted_agent(&fake)
             .add_tool(BlockingScriptedToolCallable.declaration())
             .with_turn_timeout(budget)
             .spawn()
@@ -848,7 +850,7 @@ async fn test_scripted_turn_deadline_bounds_a_blocking_pre_tool_hook() {
         let (release, blocked) = std::sync::mpsc::channel::<()>();
         let blocked = Mutex::new(blocked);
         let hook_started = started.clone();
-        let mut agent = scripted_agent(&fake)
+        let agent = scripted_agent(&fake)
             .add_workspace(workspace.path().to_string_lossy())
             .with_turn_timeout(budget)
             .on_pre_tool(move |_| {
@@ -935,7 +937,7 @@ async fn test_scripted_dropping_the_agent_kills_its_run_command_processes() {
         ModelTurn::text("started"),
     ])
     .await;
-    let mut agent = scripted_agent(&fake)
+    let agent = scripted_agent(&fake)
         .add_workspace(ws.to_string_lossy())
         .with_capabilities(Capabilities::read_only().enable(BuiltinTool::RunCommand))
         .add_policy(policy::allow_all())
@@ -943,24 +945,14 @@ async fn test_scripted_dropping_the_agent_kills_its_run_command_processes() {
         .await
         .expect("spawn");
 
-    // The turn does not end while the command runs (the harness waits in
-    // STATE_WAITING_FOR_TASKS), so drive the stream, which answers the
-    // pre-tool hook, only until the command is up.
+    // The turn ends with the command still running in the background.
+    let response = agent.chat("start the long command").await.expect("turn");
+    assert!(response.has_pending_tasks());
     let mut pids = Vec::new();
-    {
-        let mut stream = agent
-            .send_streaming("start the long command")
-            .await
-            .expect("stream");
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while pids.is_empty() && Instant::now() < deadline {
-            if let Ok(Some(event)) =
-                tokio::time::timeout(Duration::from_millis(200), stream.next()).await
-            {
-                event.expect("stream event");
-            }
-            pids = pids_matching(&command);
-        }
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while pids.is_empty() && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        pids = pids_matching(&command);
     }
     assert!(!pids.is_empty(), "the command never started");
     // On macOS (0.1.23, 2026-11-04) the command leads a group of its own,

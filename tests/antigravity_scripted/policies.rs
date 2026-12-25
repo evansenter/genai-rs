@@ -7,11 +7,11 @@ use super::*;
 /// Drives one streamed turn, keeping each tool action's name, arguments and
 /// decision.
 async fn turn_actions(
-    agent: &mut AntigravityAgent,
+    agent: &AntigravityAgent,
     prompt: &str,
 ) -> (Vec<(String, Value, ToolDecision)>, ChatResponse) {
     let mut actions = Vec::new();
-    let mut stream = agent.send_streaming(prompt).await.expect("stream starts");
+    let mut stream = agent.start_turn(prompt);
     while let Some(event) = stream.next().await {
         match event.expect("stream event") {
             AgentEvent::ToolAction {
@@ -36,7 +36,7 @@ async fn test_scripted_when_condition_denies_only_the_calls_it_matches() {
         ModelTurn::text("done"),
     ])
     .await;
-    let mut agent = scripted_agent(&fake)
+    let agent = scripted_agent(&fake)
         .add_workspace(workspace.path().to_string_lossy())
         .add_policy(policy::allow_all())
         .add_policy(
@@ -51,7 +51,7 @@ async fn test_scripted_when_condition_denies_only_the_calls_it_matches() {
         .spawn()
         .await
         .expect("spawn");
-    let (actions, _) = turn_actions(&mut agent, "read both").await;
+    let (actions, _) = turn_actions(&agent, "read both").await;
     let after_first = function_response_text(&fake, 1);
     assert!(after_first.contains("WHEN-DENIED-7703"), "{after_first}");
     assert!(
@@ -88,7 +88,7 @@ async fn test_scripted_ask_user_handler_approves_and_refuses() {
     .await;
     let asked: Arc<Mutex<Vec<String>>> = Arc::default();
     let log = Arc::clone(&asked);
-    let mut agent = scripted_agent(&fake)
+    let agent = scripted_agent(&fake)
         .add_workspace(workspace.path().to_string_lossy())
         .add_policy(
             policy::ask_user("view_file", move |call, reason| {
@@ -168,7 +168,7 @@ async fn test_scripted_a_question_is_gated_like_any_tool_call() {
                 PreToolDecision::Allow
             });
         }
-        let mut agent = builder.spawn().await.expect("spawn");
+        let agent = builder.spawn().await.expect("spawn");
         agent.chat("ask me").await.expect("turn");
         let log = log.lock().unwrap().clone();
         let answer = function_response_text(&fake, 1);
@@ -262,7 +262,7 @@ async fn test_scripted_auto_policy_asks_the_handler_about_a_flagged_call() {
     let fake = auto_policy_model(command.clone(), ws.to_string_lossy().into_owned()).await;
     let flagged: Arc<Mutex<Vec<String>>> = Arc::default();
     let log = Arc::clone(&flagged);
-    let mut agent = scripted_agent(&fake)
+    let agent = scripted_agent(&fake)
         .add_workspace(ws.to_string_lossy())
         .with_capabilities(Capabilities::read_only().enable(BuiltinTool::RunCommand))
         .add_policy(policy::allow_all())
@@ -275,7 +275,7 @@ async fn test_scripted_auto_policy_asks_the_handler_about_a_flagged_call() {
         .spawn()
         .await
         .expect("spawn");
-    let (actions, _) = turn_actions(&mut agent, "clean up").await;
+    let (actions, _) = turn_actions(&agent, "clean up").await;
     let flagged = flagged.lock().unwrap().clone();
     assert_eq!(
         flagged.len(),
@@ -301,7 +301,7 @@ async fn test_scripted_auto_policy_asks_the_handler_about_a_flagged_call() {
     let fake = auto_policy_model(command.clone(), ws.to_string_lossy().into_owned()).await;
     let asked = Arc::new(AtomicUsize::new(0));
     let count = Arc::clone(&asked);
-    let mut agent = scripted_agent(&fake)
+    let agent = scripted_agent(&fake)
         .with_capabilities(Capabilities::read_only().enable(BuiltinTool::InvokeSubagent))
         .add_subagent(
             genai_rs::antigravity::Subagent::new("cleaner")
@@ -325,7 +325,7 @@ async fn test_scripted_auto_policy_asks_the_handler_about_a_flagged_call() {
 
     // Approved: the same command runs.
     let fake = auto_policy_model(command, ws.to_string_lossy().into_owned()).await;
-    let mut agent = scripted_agent(&fake)
+    let agent = scripted_agent(&fake)
         .add_workspace(ws.to_string_lossy())
         .with_capabilities(Capabilities::read_only().enable(BuiltinTool::RunCommand))
         .add_policy(policy::allow_all())
@@ -346,7 +346,7 @@ async fn test_scripted_policy_precedence_matches_the_harness() {
     let workspace = scratch_dir("agy-scripted-order");
     let path = write_file(&workspace, "f.txt", "order-content-7731");
     let fake = FakeGemini::start(vec![view_file(&path), ModelTurn::text("done")]).await;
-    let mut agent = scripted_agent(&fake)
+    let agent = scripted_agent(&fake)
         .add_workspace(workspace.path().to_string_lossy())
         .add_policy(policy::deny_all())
         .add_policy(policy::allow("view_file"))
@@ -354,7 +354,7 @@ async fn test_scripted_policy_precedence_matches_the_harness() {
         .spawn()
         .await
         .expect("spawn");
-    let (actions, _) = turn_actions(&mut agent, "read").await;
+    let (actions, _) = turn_actions(&agent, "read").await;
     let told = function_response_text(&fake, 1);
     assert!(told.contains("second-deny"), "{told}");
     assert!(matches!(
@@ -384,7 +384,7 @@ async fn test_scripted_server_wide_rule_covers_its_server_only() {
         ModelTurn::text("done"),
     ])
     .await;
-    let mut agent = scripted_agent(&fake)
+    let agent = scripted_agent(&fake)
         .add_mcp_server(server("widgets"))
         .add_mcp_server(server("widgets_admin"))
         .add_policy(policy::deny_all())
@@ -392,7 +392,7 @@ async fn test_scripted_server_wide_rule_covers_its_server_only() {
         .spawn()
         .await
         .expect("spawn");
-    let (actions, _) = turn_actions(&mut agent, "look it up twice").await;
+    let (actions, _) = turn_actions(&agent, "look it up twice").await;
     let decisions: Vec<_> = actions
         .iter()
         .map(|(name, _, decision)| {

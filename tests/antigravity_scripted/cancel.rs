@@ -1,7 +1,7 @@
 //! Cancel safety (G1, #504 WP12): a turn abandoned while this client's own
-//! work is in flight — an outer timeout on `chat`, or a `send_streaming`
-//! stream dropped mid-turn, while a custom tool hangs or the pre-tool hook
-//! the harness waits on is still running.
+//! work is in flight (an outer timeout on `chat`, or an `AgentTurn` dropped
+//! mid-turn, while a custom tool hangs or the pre-tool hook the harness
+//! waits on is still running).
 //!
 //! The harness is still inside that turn, waiting for a result that will
 //! never come. Before the fix, the next `chat` hung until its turn timeout
@@ -11,20 +11,17 @@
 //! on the model, which recovered before the fix too, is held to the same
 //! bar.
 //!
-//! The halt is not free (half a second of draining at least), so these
-//! tests also count halts: only the turn after an unfinished one sends
-//! one. The turn after one that finished, one the harness itself failed,
-//! or a turn timeout whose own halt drained the harness sends none.
+//! A halt is session-wide, so these tests also count halts: a turn dropped
+//! or timed out while it runs is halted once, by its own end, and no other
+//! turn sends one.
 
 use super::*;
-use genai_rs::antigravity::TurnDecision;
+use genai_rs::antigravity::{TurnDecision, TurnOrigin};
 
-/// The start of the debug line each halt-and-drain logs.
-const HALT_LINE: &str = "Halting and draining the harness turn";
+/// The start of the debug line each halt logs.
+const HALT_LINE: &str = "Halting the harness to stop agent turn";
 
-/// Records the halts the agent sends, by the debug line each halt-and-drain
-/// logs, so a test can tell a turn that halted the one before it from one
-/// that did not.
+/// Records the halts the agent sends, by the debug line each logs.
 #[derive(Clone, Default)]
 struct Halts(Arc<Mutex<Vec<String>>>);
 
@@ -86,8 +83,8 @@ const UNEXPECTED_REPLY: &str = "unexpected-request-6299";
 
 /// How long the work the first turn blocks on may take to start.
 const START_LIMIT: Duration = Duration::from_secs(30);
-/// How long each turn after the abandoned one may take: halting and
-/// draining the abandoned turn (at most 5s) plus one model round trip. A
+/// How long each turn after the abandoned one may take: stopping the
+/// abandoned turn (at most 5s) plus one model round trip. A
 /// desynced turn instead waits for the agent's 60s turn timeout.
 const NEXT_TURN_LIMIT: Duration = Duration::from_secs(15);
 /// How often the first turn is polled while waiting for its work to start.
@@ -109,7 +106,7 @@ enum Blocker {
 enum Abandon {
     /// `tokio::time::timeout` around `chat` fires.
     OuterTimeout,
-    /// The `send_streaming` stream is dropped mid-turn.
+    /// The `AgentTurn` is dropped mid-turn.
     DroppedStream,
 }
 
@@ -151,7 +148,7 @@ where
 
 /// Starts the first turn, abandons it `abandon`'s way once it is blocked on
 /// `blocker`, then checks that the next two chats each get their own reply
-/// within [`NEXT_TURN_LIMIT`], and that only the first of them halts.
+/// within [`NEXT_TURN_LIMIT`], and that the abandoned turn is halted once.
 async fn assert_next_turns_survive(blocker: Blocker, abandon: Abandon) {
     let halts = Halts::default();
     let _recording = halts.install();
@@ -191,7 +188,7 @@ async fn assert_next_turns_survive(blocker: Blocker, abandon: Abandon) {
         }
         Blocker::SlowModel => builder,
     };
-    let mut agent = builder.spawn().await.expect("spawn");
+    let agent = builder.spawn().await.expect("spawn");
 
     match abandon {
         Abandon::OuterTimeout => {
@@ -206,7 +203,7 @@ async fn assert_next_turns_survive(blocker: Blocker, abandon: Abandon) {
             );
         }
         Abandon::DroppedStream => {
-            let mut stream = agent.send_streaming(FIRST).await.expect("stream starts");
+            let mut stream = agent.start_turn(FIRST);
             {
                 let consume = async {
                     while let Some(event) = stream.next().await {
@@ -232,8 +229,8 @@ async fn assert_next_turns_survive(blocker: Blocker, abandon: Abandon) {
         "{blocker:?}/{abandon:?}: the first turn has nothing to halt"
     );
 
-    // The turn after the abandoned one halts it; the one after that
-    // follows a finished turn and sends no halt.
+    // The abandoned turn is halted while the next waits for it, and the
+    // one after that follows a finished turn.
     for (prompt, reply, expected_halts) in [(SECOND, SECOND_REPLY, 1), (THIRD, THIRD_REPLY, 0)] {
         let turn_start = Instant::now();
         let response = tokio::time::timeout(NEXT_TURN_LIMIT, agent.chat(prompt))
@@ -267,19 +264,18 @@ async fn assert_next_turns_survive(blocker: Blocker, abandon: Abandon) {
     agent.shutdown().await.expect("shutdown");
 }
 
-/// `next_trigger_turn` after an abandoned turn halts it and waits for a
-/// trigger's (#537): it returned what was left of the abandoned one, or, as
-/// here, waited on its hung tool while triggers stayed blocked.
+/// A trigger that fires while an abandoned turn is being stopped gets its
+/// own turn (#537): the abandoned turn's remainder is not taken for it.
 #[tokio::test]
 #[ignore = "Requires localharness binary"]
-async fn test_scripted_next_trigger_turn_after_an_abandoned_chat_returns_the_triggers() {
+async fn test_scripted_a_trigger_after_an_abandoned_chat_gets_its_own_turn() {
     let halts = Halts::default();
     let _recording = halts.install();
     let started = Started::default();
     let hanging_call = ModelTurn::call("hanging_tool", json!({}));
     let fake = FakeGemini::routed(move |request, _| reply_to(&request.json(), &hanging_call)).await;
     let (fire, fired) = tokio::sync::oneshot::channel::<()>();
-    let mut agent = scripted_agent(&fake)
+    let agent = scripted_agent(&fake)
         .add_tool_service(Arc::new(HangingService(started.clone())))
         .add_custom_trigger(|ctx| async move {
             let _ = fired.await;
@@ -288,29 +284,20 @@ async fn test_scripted_next_trigger_turn_after_an_abandoned_chat_returns_the_tri
         .spawn()
         .await
         .expect("spawn");
+    let mut turns = agent.background_turns();
     {
         let mut chat = std::pin::pin!(agent.chat(FIRST));
         poll_until_started(chat.as_mut(), &started).await;
+        fire.send(()).unwrap();
     }
-    assert_eq!(halts.take(), Vec::<String>::new());
-
-    // No trigger has fired: the abandoned turn is discarded, not returned.
-    let turn = agent
-        .next_trigger_turn(Duration::from_millis(100))
+    let turn = tokio::time::timeout(NEXT_TURN_LIMIT, turns.next())
         .await
-        .expect("no error");
-    assert!(turn.is_none(), "{turn:?}");
-    assert_eq!(halts.take().len(), 1);
-
-    // The trigger's own turn comes back, with no second halt.
-    fire.send(()).unwrap();
-    let response = agent
-        .next_trigger_turn(NEXT_TURN_LIMIT)
-        .await
-        .expect("trigger turn")
-        .expect("the trigger started a turn");
+        .expect("the trigger's turn starts")
+        .expect("the session goes on");
+    assert_eq!(turn.origin(), &TurnOrigin::Trigger);
+    let response = turn.response().await.expect("trigger turn");
     assert_eq!(response.text(), SECOND_REPLY);
-    assert_eq!(halts.take(), Vec::<String>::new());
+    assert_eq!(halts.take().len(), 1, "the abandoned turn's");
     agent.shutdown().await.expect("shutdown");
 }
 
@@ -323,7 +310,7 @@ async fn test_scripted_a_turn_the_harness_failed_is_not_halted_again() {
     let halts = Halts::default();
     let _recording = halts.install();
     let fake = FakeGemini::start(vec![ModelTurn::text(SECOND_REPLY)]).await;
-    let mut agent = scripted_agent(&fake)
+    let agent = scripted_agent(&fake)
         .on_pre_turn(|turn| {
             if turn.text.contains(FIRST) {
                 TurnDecision::deny("pre-turn-denied-6301")
@@ -356,11 +343,11 @@ async fn test_scripted_a_turn_the_harness_failed_is_not_halted_again() {
     agent.shutdown().await.expect("shutdown");
 }
 
-/// A turn timeout halts and drains its own turn. Once that drain goes
-/// quiet the turn is over, and the next chat sends no second halt.
+/// A turn timeout halts its own turn, and the next chat sends no second
+/// halt.
 #[tokio::test]
 #[ignore = "Requires localharness binary"]
-async fn test_scripted_a_drained_turn_timeout_is_not_halted_again() {
+async fn test_scripted_a_turn_timeout_halts_its_turn_once() {
     let halts = Halts::default();
     let _recording = halts.install();
     let started = Started::default();
@@ -368,7 +355,7 @@ async fn test_scripted_a_drained_turn_timeout_is_not_halted_again() {
     let fake = FakeGemini::routed(move |request, _| reply_to(&request.json(), &hanging_call)).await;
     // Room for one model round trip on a slow runner, so the turn after
     // the timeout completes under the same budget.
-    let mut agent = scripted_agent(&fake)
+    let agent = scripted_agent(&fake)
         .add_tool_service(Arc::new(HangingService(started)))
         .with_turn_timeout(Duration::from_secs(5))
         .spawn()
@@ -379,7 +366,7 @@ async fn test_scripted_a_drained_turn_timeout_is_not_halted_again() {
     assert!(matches!(err, AntigravityError::Timeout { .. }), "{err:?}");
     let sent = halts.take();
     assert!(
-        sent.len() == 1 && sent[0].contains("turn timeout"),
+        sent.len() == 1,
         "the timeout halts its own turn once: {sent:?}"
     );
     let response = agent
@@ -390,7 +377,7 @@ async fn test_scripted_a_drained_turn_timeout_is_not_halted_again() {
     assert_eq!(
         halts.take(),
         Vec::<String>::new(),
-        "a turn the timeout drained needs no second halt"
+        "a turn the timeout halted needs no second halt"
     );
     agent.shutdown().await.expect("shutdown");
 }

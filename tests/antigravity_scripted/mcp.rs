@@ -128,7 +128,7 @@ async fn test_scripted_mcp_http_server_gets_its_headers_on_every_request() {
         ModelTurn::text("done"),
     ])
     .await;
-    let mut agent = scripted_agent(&fake)
+    let agent = scripted_agent(&fake)
         .add_mcp_server(
             McpServer::http(format!("{}/mcp", server.base_url))
                 .with_name("remote")
@@ -200,7 +200,7 @@ async fn test_scripted_mcp_enabled_and_disabled_tools_choose_what_the_model_sees
     ];
     for (server, expected) in cases {
         let fake = FakeGemini::start(vec![ModelTurn::text("ok")]).await;
-        let mut agent = scripted_agent(&fake)
+        let agent = scripted_agent(&fake)
             .add_mcp_server(server)
             .add_policy(policy::allow_all())
             .spawn()
@@ -227,7 +227,7 @@ async fn test_scripted_mcp_stdio_env_reaches_the_server() {
             ModelTurn::text("done"),
         ])
         .await;
-        let mut agent = scripted_agent(&fake)
+        let agent = scripted_agent(&fake)
             .add_mcp_server(server)
             .add_policy(policy::allow_all())
             .spawn()
@@ -252,7 +252,7 @@ async fn test_scripted_mcp_timeout_bounds_listing_tools_and_each_call() {
             Some(seconds) => server.with_timeout_seconds(seconds),
             None => server,
         };
-        let mut agent = scripted_agent(&fake)
+        let agent = scripted_agent(&fake)
             .add_mcp_server(server)
             .add_policy(policy::allow_all())
             .spawn()
@@ -291,7 +291,7 @@ async fn test_scripted_mcp_timeout_bounds_listing_tools_and_each_call() {
         ModelTurn::text("done"),
     ])
     .await;
-    let mut agent = scripted_agent(&fake)
+    let agent = scripted_agent(&fake)
         .add_mcp_server(
             stdio_probe()
                 .add_env("AGY_MCP_SLOW_CALL", "3")
@@ -313,7 +313,7 @@ async fn test_scripted_mcp_timeout_bounds_listing_tools_and_each_call() {
 async fn test_scripted_mcp_eager_tools_and_output_cap() {
     // Default: the server's tools sit behind call_mcp_tool.
     let fake = FakeGemini::start(vec![ModelTurn::text("ok")]).await;
-    let mut agent = scripted_agent(&fake)
+    let agent = scripted_agent(&fake)
         .add_mcp_server(widgets_server())
         .add_policy(policy::allow_all())
         .spawn()
@@ -335,7 +335,7 @@ async fn test_scripted_mcp_eager_tools_and_output_cap() {
         ModelTurn::text("done"),
     ])
     .await;
-    let mut agent = scripted_agent(&fake)
+    let agent = scripted_agent(&fake)
         .add_mcp_server(widgets_server().with_force_all_tools_eager(true))
         .with_mcp_max_output_bytes(5)
         .add_policy(policy::allow_all())

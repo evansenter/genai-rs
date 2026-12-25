@@ -75,7 +75,7 @@ async fn test_scripted_a_harness_killed_mid_turn_fails_the_turn_at_once() {
         .await,
     );
     let pid = Arc::new(HarnessPid::default());
-    let mut agent = agent_with_pid(&fake, &pid).await;
+    let agent = agent_with_pid(&fake, &pid).await;
     let harness = pid.get();
     let watcher = Arc::clone(&fake);
     let killer = tokio::spawn(async move {
@@ -104,30 +104,28 @@ async fn test_scripted_a_harness_killed_mid_turn_fails_the_turn_at_once() {
 
 #[tokio::test]
 #[ignore = "Requires localharness binary"]
-async fn test_scripted_a_harness_killed_while_next_trigger_turn_waits_fails_it_at_once() {
-    let fake = FakeGemini::start(vec![ModelTurn::text("no-trigger-turn-5502")]).await;
+async fn test_scripted_a_harness_killed_between_turns_ends_the_session_at_once() {
+    let fake = FakeGemini::start(vec![ModelTurn::text("no-turn-5502")]).await;
     let pid = Arc::new(HarnessPid::default());
-    let mut agent = agent_with_pid(&fake, &pid).await;
+    let agent = agent_with_pid(&fake, &pid).await;
+    let mut turns = agent.background_turns();
     let harness = pid.get();
     let killer = tokio::spawn(async move {
-        // Long enough for next_trigger_turn to be waiting.
+        // Long enough for the stream to be waiting.
         tokio::time::sleep(Duration::from_millis(500)).await;
         kill_harness(harness);
     });
 
-    let start = Instant::now();
-    let err = agent
-        .next_trigger_turn(Duration::from_secs(60))
+    // No call is needed to notice: the stream of turns ends.
+    let turn = tokio::time::timeout(Duration::from_secs(20), turns.next())
         .await
-        .expect_err("the harness died while the agent waited");
+        .expect("the stream ends when the harness dies");
+    assert!(turn.is_none(), "{turn:?}");
     killer.await.expect("killer");
-    let elapsed = start.elapsed();
+    assert!(!agent.is_alive());
+    let err = agent.chat("anyone there?").await.unwrap_err();
     let message = connection_closed(&err);
-    assert!(message.contains("waiting for a trigger turn"), "{message}");
-    assert!(
-        elapsed < Duration::from_secs(20),
-        "next_trigger_turn failed after {elapsed:?}, waiting on a dead harness"
-    );
+    assert!(message.contains("spawn a new agent"), "{message}");
     assert!(fake.requests().is_empty(), "no turn started");
     drop(agent);
 }

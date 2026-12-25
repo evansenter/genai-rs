@@ -28,7 +28,7 @@ async fn test_scripted_lifecycle_hooks_fire_in_order_and_steer_the_turn() {
         record(&log),
         record(&log),
     );
-    let mut agent = scripted_agent(&fake)
+    let agent = scripted_agent(&fake)
         .add_workspace(workspace.path().to_string_lossy())
         .on_session_start(move || start("session_start".into()))
         .on_session_end(move || end("session_end".into()))
@@ -92,7 +92,7 @@ async fn test_scripted_lifecycle_hooks_fire_in_order_and_steer_the_turn() {
 #[ignore = "Requires localharness binary"]
 async fn test_scripted_pre_turn_hook_can_refuse_a_turn() {
     let fake = FakeGemini::start(vec![ModelTurn::text("allowed-turn-9921")]).await;
-    let mut agent = scripted_agent(&fake)
+    let agent = scripted_agent(&fake)
         .on_pre_turn(|turn| {
             if turn.text.contains("forbidden") {
                 TurnDecision::deny("PRE-TURN-DENIED-9920")
@@ -125,7 +125,7 @@ async fn test_scripted_pre_tool_hook_can_modify_arguments() {
     let swapped = write_file(&workspace, "swapped.txt", "swapped-content-4402");
     let fake = FakeGemini::start(vec![view_file(&asked), ModelTurn::text("read")]).await;
     let target = swapped.clone();
-    let mut agent = scripted_agent(&fake)
+    let agent = scripted_agent(&fake)
         .add_workspace(workspace.path().to_string_lossy())
         .on_pre_tool(move |call| {
             if call.name == "view_file" {
@@ -166,7 +166,7 @@ async fn test_scripted_custom_tool_consults_the_pre_tool_hook_once_and_runs_its_
     .await;
     let consulted = Arc::new(AtomicUsize::new(0));
     let count = Arc::clone(&consulted);
-    let mut agent = scripted_agent(&fake)
+    let agent = scripted_agent(&fake)
         .add_tool(ScriptedEchoCallable.declaration())
         .on_pre_tool(move |call| {
             if call.name == "scripted_echo" {
@@ -202,7 +202,7 @@ async fn test_scripted_hook_can_block_on_async_work() {
     let workspace = scratch_dir("agy-scripted-async-hook");
     let path = write_file(&workspace, "f.txt", "async-hook-content-5501");
     let fake = FakeGemini::start(vec![view_file(&path), ModelTurn::text("ok")]).await;
-    let mut agent = scripted_agent(&fake)
+    let agent = scripted_agent(&fake)
         .add_workspace(workspace.path().to_string_lossy())
         .on_pre_tool(|_| {
             tokio::runtime::Handle::current().block_on(async {
@@ -218,13 +218,12 @@ async fn test_scripted_hook_can_block_on_async_work() {
     agent.shutdown().await.expect("shutdown");
 }
 
-/// A turn that hits its deadline is halted and drained with no one to
-/// consume it, so its per-turn hooks don't run for it: the drain answers
-/// them as if no hook were set (a stop hook's `Continue` would otherwise
-/// keep the halted turn going). The next turn runs them as usual.
+/// A turn that hits its deadline is over, so its per-turn hooks don't run
+/// for it: each is answered without a call (a stop hook's `Continue` would
+/// otherwise keep the halted turn going). The next turn runs them as usual.
 #[tokio::test]
 #[ignore = "Requires localharness binary"]
-async fn test_scripted_lifecycle_hooks_skip_a_drained_turn() {
+async fn test_scripted_lifecycle_hooks_skip_a_halted_turn() {
     for budget in DEADLINE_BUDGETS {
         let started = Started::default();
         let fake = FakeGemini::start(vec![
@@ -234,7 +233,7 @@ async fn test_scripted_lifecycle_hooks_skip_a_drained_turn() {
         .await;
         let log: Arc<Mutex<Vec<String>>> = Arc::default();
         let (post, stop) = (Arc::clone(&log), Arc::clone(&log));
-        let mut agent = scripted_agent(&fake)
+        let agent = scripted_agent(&fake)
             .add_tool_service(Arc::new(HangingService(started.clone())))
             .with_turn_timeout(budget)
             .on_post_turn(move |turn| {
@@ -265,7 +264,7 @@ async fn test_scripted_lifecycle_hooks_skip_a_drained_turn() {
         }
         assert!(
             log.lock().unwrap().is_empty(),
-            "the drained turn ran a lifecycle hook: {:?}",
+            "the halted turn ran a lifecycle hook: {:?}",
             log.lock().unwrap()
         );
 

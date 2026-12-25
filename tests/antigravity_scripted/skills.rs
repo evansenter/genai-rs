@@ -38,7 +38,7 @@ async fn test_scripted_skill_metadata_and_dependent_skills_change_what_the_model
     // `visibility: hidden` keeps a skill out of the prompt's list, and
     // the model can still look it up.
     let fake = FakeGemini::start(looks_up_the_skill()).await;
-    let mut agent = scripted_agent(&fake)
+    let agent = scripted_agent(&fake)
         .add_inline_skill(probe_skill().add_metadata("visibility", "hidden"))
         .add_inline_skill(other_skill())
         .spawn()
@@ -60,7 +60,7 @@ async fn test_scripted_skill_metadata_and_dependent_skills_change_what_the_model
         if dependent {
             skill = skill.add_dependent_skill("other-skill");
         }
-        let mut agent = scripted_agent(&fake)
+        let agent = scripted_agent(&fake)
             .add_inline_skill(skill)
             .add_inline_skill(other_skill())
             .spawn()
@@ -93,7 +93,7 @@ async fn test_scripted_skill_allowed_and_dependent_tools_change_nothing_on_this_
     let widgets =
         McpServer::stdio("python3", [fixture.to_string_lossy().to_string()]).with_name("widgets");
     let fake = FakeGemini::start(looks_up_the_skill()).await;
-    let mut agent = scripted_agent(&fake)
+    let agent = scripted_agent(&fake)
         .add_mcp_server(widgets)
         .add_policy(policy::allow_all())
         .add_inline_skill(probe_skill().add_dependent_tool("mcp_widgets_lookup_widget_code"))
@@ -129,7 +129,7 @@ async fn test_scripted_skill_allowed_and_dependent_tools_change_nothing_on_this_
                 .add_policy(policy::allow_all())
                 .add_inline_skill(probe_skill().add_allowed_tool("list_dir"))
         };
-        let mut agent = builder.spawn().await.expect("spawn");
+        let agent = builder.spawn().await.expect("spawn");
         agent.chat("use the skill").await.expect("turn");
         let told = function_response_text(&fake, 2);
         if on_the_list {

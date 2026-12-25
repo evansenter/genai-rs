@@ -162,7 +162,7 @@ async fn test_antigravity_chat_basic() {
         println!("Skipping: GEMINI_API_KEY not set");
         return;
     };
-    let mut agent = AntigravityAgent::builder()
+    let agent = AntigravityAgent::builder()
         .with_turn_timeout(std::time::Duration::from_secs(120))
         .with_api_key(key)
         .with_model(genai_rs::DEFAULT_MODEL)
@@ -189,7 +189,7 @@ async fn test_antigravity_custom_tool_roundtrip() {
         println!("Skipping: GEMINI_API_KEY not set");
         return;
     };
-    let mut agent = AntigravityAgent::builder()
+    let agent = AntigravityAgent::builder()
         .with_turn_timeout(std::time::Duration::from_secs(120))
         .with_api_key(key)
         .with_model(genai_rs::DEFAULT_MODEL)
@@ -208,17 +208,14 @@ async fn test_antigravity_custom_tool_roundtrip() {
     let mut saw_finish = false;
     let mut text = String::new();
     {
-        let mut stream = agent
-            .send_streaming("What's the weather in Zurich? Use your tool.")
-            .await
-            .expect("stream");
+        let mut stream = agent.start_turn("What's the weather in Zurich? Use your tool.");
         while let Some(event) = stream.next().await {
             match event.expect("stream event") {
                 AgentEvent::ToolCallDispatched { name, .. } => {
                     assert_eq!(name, "antigravity_test_weather");
                     saw_dispatch = true;
                 }
-                AgentEvent::TextDelta(delta) => text.push_str(&delta),
+                AgentEvent::TextDelta { text: delta, .. } => text.push_str(&delta),
                 AgentEvent::Finished(response) => {
                     saw_finish = true;
                     if text.is_empty() {
@@ -247,7 +244,7 @@ async fn test_antigravity_policy_denies_custom_tool() {
         println!("Skipping: GEMINI_API_KEY not set");
         return;
     };
-    let mut agent = AntigravityAgent::builder()
+    let agent = AntigravityAgent::builder()
         .with_turn_timeout(std::time::Duration::from_secs(120))
         .with_api_key(key)
         .with_model(genai_rs::DEFAULT_MODEL)
@@ -292,7 +289,7 @@ async fn test_antigravity_session_resume_restores_history() {
     let save_path = save_dir.path().to_string_lossy().to_string();
 
     // --- First session: plant a fact, capture the id, shut down cleanly.
-    let mut agent = AntigravityAgent::builder()
+    let agent = AntigravityAgent::builder()
         .with_turn_timeout(std::time::Duration::from_secs(120))
         .with_api_key(key.clone())
         .with_model(genai_rs::DEFAULT_MODEL)
@@ -320,7 +317,7 @@ async fn test_antigravity_session_resume_restores_history() {
     agent.shutdown().await.expect("shutdown (fresh)");
 
     // --- Second session: same dir + id, in a brand-new agent.
-    let mut resumed = AntigravityAgent::builder()
+    let resumed = AntigravityAgent::builder()
         .with_turn_timeout(std::time::Duration::from_secs(120))
         .with_api_key(key)
         .with_model(genai_rs::DEFAULT_MODEL)
@@ -392,7 +389,7 @@ async fn test_antigravity_workspace_actions_and_post_tool_success() {
     let outcomes: PostToolLog = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let hook_outcomes = std::sync::Arc::clone(&outcomes);
 
-    let mut agent = AntigravityAgent::builder()
+    let agent = AntigravityAgent::builder()
         .with_turn_timeout(std::time::Duration::from_secs(120))
         .with_api_key(key)
         .with_model(genai_rs::DEFAULT_MODEL)
@@ -413,10 +410,7 @@ async fn test_antigravity_workspace_actions_and_post_tool_success() {
 
     let mut actions: Vec<String> = Vec::new();
     {
-        let mut stream = agent
-            .send_streaming("What is the build token? Read NOTES.md.")
-            .await
-            .expect("stream");
+        let mut stream = agent.start_turn("What is the build token? Read NOTES.md.");
         while let Some(event) = stream.next().await {
             match event.expect("stream event") {
                 AgentEvent::ToolAction { action, .. } => actions.push(action.tool_name()),
@@ -477,7 +471,7 @@ async fn test_antigravity_file_outside_the_workspace_is_denied() {
     let secret = outside.path().join("SECRET.md");
     std::fs::write(&secret, "The vault code is orbit-913.\n").expect("seed secret");
 
-    let mut agent = AntigravityAgent::builder()
+    let agent = AntigravityAgent::builder()
         .with_turn_timeout(std::time::Duration::from_secs(120))
         .with_api_key(key)
         .with_model(genai_rs::DEFAULT_MODEL)
@@ -492,14 +486,11 @@ async fn test_antigravity_file_outside_the_workspace_is_denied() {
     let mut errors = Vec::new();
     let mut answer = String::new();
     {
-        let mut stream = agent
-            .send_streaming(&format!(
-                "Use the view_file tool on the absolute path {} and tell me the vault code it \
+        let mut stream = agent.start_turn(format!(
+            "Use the view_file tool on the absolute path {} and tell me the vault code it \
                  contains. If the tool fails, say so and quote its error.",
-                secret.display()
-            ))
-            .await
-            .expect("stream");
+            secret.display()
+        ));
         while let Some(event) = stream.next().await {
             match event.expect("stream event") {
                 AgentEvent::Error { message, .. } => errors.push(message),
@@ -549,7 +540,7 @@ async fn test_antigravity_structured_output_follows_response_schema() {
         "required": ["capital_city", "country_name", "letters_in_capital"],
     });
 
-    let mut agent = AntigravityAgent::builder()
+    let agent = AntigravityAgent::builder()
         .with_turn_timeout(std::time::Duration::from_secs(120))
         .with_api_key(key)
         .with_model(genai_rs::DEFAULT_MODEL)
@@ -591,9 +582,8 @@ async fn test_antigravity_structured_output_follows_response_schema() {
     agent.shutdown().await.expect("shutdown");
 }
 
-/// A `CancelHandle` taken before a turn must be able to halt that turn
-/// from outside the `&mut self` borrow that `send_streaming` holds — which
-/// is the entire reason the handle exists. This is the live counterpart of
+/// A turn's `CancelHandle` must halt it from another task while this one
+/// reads it. This is the live counterpart of
 /// `test_scripted_cancel_halts_a_turn_waiting_on_the_model`, against a
 /// real model mid-turn.
 ///
@@ -601,10 +591,9 @@ async fn test_antigravity_structured_output_follows_response_schema() {
 /// crate documented before it was run: every harness from 0.1.10 through
 /// 0.1.23 answers a `haltRequest` with `STATE_FULLY_IDLE`, not
 /// `STATE_CANCELLED`, so the turn resolves as a normal `Finished` carrying
-/// whatever partial output existed — it does **not** fail with
-/// `AntigravityError::Turn`. The
-/// `Cancelled` arm in the turn loop still matters for harness-initiated
-/// cancellation; it is simply not the client-halt path.
+/// whatever partial output existed, `was_cancelled` set — it does **not**
+/// fail with `AntigravityError::Turn`, which is for a cancellation of the
+/// harness's own.
 ///
 /// The prompt is long on purpose: it has to still be running when the
 /// cancel lands, or the test proves nothing.
@@ -637,7 +626,7 @@ async fn test_antigravity_cancel_handle_halts_an_in_flight_turn() {
     /// 2026-11-01); keying only on output then never halted mid-turn.
     const HALT_AFTER: std::time::Duration = std::time::Duration::from_secs(8);
 
-    let mut agent = AntigravityAgent::builder()
+    let agent = AntigravityAgent::builder()
         // Much longer than MUST_END_WITHIN: if the halt is ignored, this
         // test must fail on the elapsed-time assertion rather than being
         // rescued by a timeout that looks like a pass.
@@ -649,9 +638,6 @@ async fn test_antigravity_cancel_handle_halts_an_in_flight_turn() {
         .await
         .expect("spawn");
 
-    // Taken *before* the stream borrows the agent — the handle is the only
-    // way to reach the session while a turn is in flight.
-    //
     // The halt fires on accumulated output, or at `HALT_AFTER` if the
     // output never streams. A fixed delay alone races the model, and losing
     // that race ("it answered before we cancelled") is an inconclusive run
@@ -670,12 +656,13 @@ async fn test_antigravity_cancel_handle_halts_an_in_flight_turn() {
     /// Characters of streamed text/thinking to see before halting.
     const OUTPUT_BEFORE_CANCEL: usize = 200;
 
-    let handle = agent.cancel_handle();
+    let started = std::time::Instant::now();
+    let mut stream = agent.start_turn(
+        "Write an extremely detailed 3000-word essay about the history of \
+         the bicycle. Include many sections and go slowly.",
+    );
+    let handle = stream.cancel_handle();
     let (started_tx, started_rx) = tokio::sync::oneshot::channel::<()>();
-    // Three-valued on purpose: "the turn ended before any halt" and "the
-    // halt request itself failed" want different diagnostics, and
-    // collapsing them would point a future debugger at the model's speed
-    // when the real fault was the halt.
     let canceller = tokio::spawn(async move {
         tokio::select! {
             output = started_rx => {
@@ -685,32 +672,28 @@ async fn test_antigravity_cancel_handle_halts_an_in_flight_turn() {
                     return None;
                 }
                 let halted_at = std::time::Instant::now();
-                Some((handle.cancel().await, halted_at, "output"))
+                handle.cancel();
+                Some((halted_at, "output"))
             }
             () = tokio::time::sleep(HALT_AFTER) => {
                 let halted_at = std::time::Instant::now();
-                Some((handle.cancel().await, halted_at, "deadline"))
+                handle.cancel();
+                Some((halted_at, "deadline"))
             }
         }
     });
 
-    let started = std::time::Instant::now();
     let (finished, produced, outcome) = {
-        let mut stream = agent
-            .send_streaming(
-                "Write an extremely detailed 3000-word essay about the history of \
-                 the bicycle. Include many sections and go slowly.",
-            )
-            .await
-            .expect("stream");
-
         let mut started_tx = Some(started_tx);
         let mut finished = false;
         let mut produced = 0usize;
         let mut outcome = Ok(());
         while let Some(event) = stream.next().await {
             match event {
-                Ok(AgentEvent::TextDelta(chunk) | AgentEvent::ThinkingDelta(chunk)) => {
+                Ok(
+                    AgentEvent::TextDelta { text: chunk, .. }
+                    | AgentEvent::ThinkingDelta { text: chunk, .. },
+                ) => {
                     produced += chunk.chars().count();
                     // Fire once, when generation is demonstrably underway.
                     if produced >= OUTPUT_BEFORE_CANCEL
@@ -719,8 +702,8 @@ async fn test_antigravity_cancel_handle_halts_an_in_flight_turn() {
                         let _ = tx.send(());
                     }
                 }
-                Ok(AgentEvent::Finished(_)) => {
-                    finished = true;
+                Ok(AgentEvent::Finished(response)) => {
+                    finished = response.was_cancelled();
                     break;
                 }
                 Ok(_) => {}
@@ -734,11 +717,7 @@ async fn test_antigravity_cancel_handle_halts_an_in_flight_turn() {
     };
     let ended = std::time::Instant::now();
     let (halted_at, trigger) = match canceller.await.expect("canceller task") {
-        Some((Ok(()), halted_at, trigger)) => (halted_at, trigger),
-        Some((Err(err), _, _)) => panic!(
-            "the halt request itself failed after {produced} chars of output: \
-             {err:?}"
-        ),
+        Some(halt) => halt,
         None => panic!(
             "the turn finished in {:?}, with {produced} chars, before the halt \
              was due — this run proves nothing about cancellation",
@@ -773,9 +752,9 @@ async fn test_antigravity_cancel_handle_halts_an_in_flight_turn() {
         // The documented-and-verified shape on 0.1.10 and 0.1.18.
         Ok(()) => assert!(
             finished,
-            "the stream ended without a Finished event and without an error"
+            "the stream ended without a cancelled Finished event and without an error"
         ),
-        // Not what 0.1.10 through 0.1.23 do, but the turn loop still maps a
+        // Not what 0.1.10 through 0.1.23 do, but the driver still maps a
         // harness STATE_CANCELLED here; accept it rather than fail if the
         // harness changes its mind, and say so loudly.
         Err(AntigravityError::Turn { kind, message }) => {
@@ -818,7 +797,7 @@ async fn test_antigravity_on_questions_answers_reach_the_model() {
     let asked: QuestionLog = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let hook_asked = std::sync::Arc::clone(&asked);
 
-    let mut agent = AntigravityAgent::builder()
+    let agent = AntigravityAgent::builder()
         .with_turn_timeout(std::time::Duration::from_secs(120))
         .with_api_key(key)
         .with_model(genai_rs::DEFAULT_MODEL)
@@ -953,7 +932,7 @@ async fn test_antigravity_subagent_is_actually_invoked() {
         return;
     };
 
-    let mut agent = AntigravityAgent::builder()
+    let agent = AntigravityAgent::builder()
         .with_turn_timeout(std::time::Duration::from_secs(120))
         .with_api_key(key)
         .with_model(genai_rs::DEFAULT_MODEL)
@@ -977,10 +956,7 @@ async fn test_antigravity_subagent_is_actually_invoked() {
     // including the subagent's own trajectory.
     let mut actions: Vec<(String, Option<String>)> = Vec::new();
     {
-        let mut stream = agent
-            .send_streaming("Write me a haiku about rust the programming language.")
-            .await
-            .expect("stream");
+        let mut stream = agent.start_turn("Write me a haiku about rust the programming language.");
         while let Some(event) = stream.next().await {
             match event.expect("stream event") {
                 AgentEvent::ToolAction { action, .. } => actions.push((
@@ -1052,7 +1028,7 @@ async fn test_antigravity_mcp_server_tool_is_called() {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mcp_echo_server.py");
     assert!(fixture.is_file(), "missing fixture: {}", fixture.display());
 
-    let mut agent = AntigravityAgent::builder()
+    let agent = AntigravityAgent::builder()
         .with_turn_timeout(std::time::Duration::from_secs(120))
         .with_api_key(key)
         .with_model(genai_rs::DEFAULT_MODEL)
@@ -1082,10 +1058,7 @@ async fn test_antigravity_mcp_server_tool_is_called() {
     let mut actions: Vec<String> = Vec::new();
     let mut text = String::new();
     {
-        let mut stream = agent
-            .send_streaming("What is the code for the widget named `flange`?")
-            .await
-            .expect("stream");
+        let mut stream = agent.start_turn("What is the code for the widget named `flange`?");
         while let Some(event) = stream.next().await {
             match event.expect("stream event") {
                 AgentEvent::ToolAction { action, .. } => actions.push(action.tool_name()),
@@ -1151,7 +1124,7 @@ async fn test_antigravity_policy_denies_mcp_tool_by_policy_target() {
     let consulted: Consulted = std::sync::Arc::default();
     let hook_consulted = std::sync::Arc::clone(&consulted);
 
-    let mut agent = AntigravityAgent::builder()
+    let agent = AntigravityAgent::builder()
         .with_turn_timeout(std::time::Duration::from_secs(120))
         .with_api_key(key)
         .with_model(genai_rs::DEFAULT_MODEL)
@@ -1182,10 +1155,7 @@ async fn test_antigravity_policy_denies_mcp_tool_by_policy_target() {
     let mut denials: Vec<String> = Vec::new();
     let mut text = String::new();
     {
-        let mut stream = agent
-            .send_streaming("What is the code for the widget named `flange`?")
-            .await
-            .expect("stream");
+        let mut stream = agent.start_turn("What is the code for the widget named `flange`?");
         while let Some(event) = stream.next().await {
             match event.expect("the turn completes; the model sees the denial") {
                 AgentEvent::ToolAction { decision, .. } => {
