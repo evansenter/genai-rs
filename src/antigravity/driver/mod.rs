@@ -67,7 +67,8 @@ pub(super) enum Command {
     /// End the session and stop, then say so.
     Shutdown(oneshot::Sender<()>),
     /// Break the driver, as a bug in it would.
-    #[cfg(all(test, unix))]
+    #[cfg(test)]
+    #[cfg(unix)]
     Panic,
 }
 
@@ -294,7 +295,8 @@ impl Driver {
             }
             // Handled by `run`, which it ends.
             Command::Shutdown(_) => {}
-            #[cfg(all(test, unix))]
+            #[cfg(test)]
+            #[cfg(unix)]
             Command::Panic => panic!("the driver was told to break"),
         }
     }
